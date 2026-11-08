@@ -355,6 +355,9 @@ Text with a non-plain type is ignored.
 | `FLOODMAX [<any> <unscoped> <advert>\|DEFAULT]` | Hops a flood may have crossed before it is not relayed, each 1-64. Default `64 64 8`.                                             |
 | `IDENTITY` (alias `ID`)                         | Node id, type, name and public key; with a relay alias, its first four bytes.                                                     |
 | `HYBRID [ON\|OFF]`                              | Hybrid receive sync word on SX126x and LR11x0. RAM only; `OFF` does not hear MeshCore until reboot.                               |
+| `PASS <target> <password>`                      | Save a repeater or room password in RAM. `/mtc SAVE` persists it.                                                                 |
+| `CMD <target> <text>`                           | Log in to a repeater or room and run one CLI command, for example `tx 22`.                                                        |
+| `ADMIN [HEARD\|DEL <target>]`                   | The nodes with a saved password (never the passwords), the repeaters and rooms heard lately, or forget one password.             |
 | `RESET`                                         | Relay `AUTO`, default ADVERT period, 2-byte path hash, default flood limits and the firewall off (drop rules, `MCGAP`, `MCRATE`). |
 
 `HELP` lists the rest: `STATS`, `NODES`, `CONTACTS`, `REPEATERS`, `NODE`, `PATH`, `TRACE`, `SEND`, `DROP`, `UNDROP`, `DROPS`, `REGION`, `VECINOS`, `DESCUBRIR`, `FAV`, `KEY`, `PPING` and `PING`.
@@ -373,6 +376,43 @@ Text with a non-plain type is ignored.
 
 That is the shape ZephCore answers with: the sender first (none on a DM), one `↓name` line per hop (hex when no node claims it, `?` after a name several nodes share), and `(RSSI/SNR)` stuck to the last hop; a direct ping reads `@[Ana] direct (-88/-3.2)`. Meshtastic carries only the last relay: `@[Ana] 2 hops, last Montjuic, SNR -3.2 dB`. With `FREQERR` on, a `Δf` line closes the answer. 
 The `CMD` / `TRIGGER` value is the same trigger `/mtc PPING CMD` sets: any leading character is accepted (`.ping` works, there is no `/` requirement), the incoming text must match it exactly, it is at most 15 characters, and `MESHCORE PING <target>` sends it as the ping body.
+
+### Repeater and room administration
+
+`PASS` and `CMD` accept the target first: `/mtc MCORE PASS <target> <password>` and `/mtc MCORE CMD <target> <command>`. The verb-first forms (`PASS <target> ...`, `CMD <target> ...`) are also accepted. A target is a name (case-insensitive), an even-length 2-8 hex prefix of the public key, or an 8 hex node number; a leading `!` is optional. If it matches more than one node the command is refused.
+
+A repeater or room becomes a target once its ADVERT has been heard and verified: the repeater table keeps only 3 bytes of a key and a login needs all 32, so the admin keeps the whole key of the last 12 it heard (RAM only, the least recently heard gives way). `ADMIN HEARD` lists them, with a `+` on those that already have a password. Rooms are not contacts and take no slot in the contact table or the node DB.
+
+`ADMIN` lists the nodes that have a password (name, `rpt` or `room`, the first four bytes of the key, and `*` while an admin session is open); `ADMIN DEL <target>` forgets one. A node with a saved password stays a valid target after it leaves the heard list.
+
+`PASS` stores at most 8 passwords, each up to 15 bytes, in RAM; the same password again changes nothing. They are written to flash only by `/mtc SAVE`, as plaintext, in `/prefs/meshcore_admin.bin`, and only when something changed since the last save: a device that never sets a password has no file. There is no read-back command. `CMD` requires a stored password and a valid wall-clock time. It reuses a successful admin session for 10 minutes; otherwise it logs in first. The command text is limited to 160 bytes and the reply to one line.
+
+The exchange is asynchronous. The immediate reply is `login sent` or `command sent`; the result arrives later as `<target>: <output>`. A repeater does not answer a wrong password, so a login with no answer is reported after 45 seconds. A command with no answer is sent once more after 30 seconds with the same timestamp and no new login: the repeater runs a command once per timestamp, so this cannot run it twice, but it cannot bring back a reply that was lost either. A second silence is reported as `no command reply ... may have run` and forgets the session, so the next `CMD` logs in again. A command that prints nothing looks the same as a lost reply. A node that accepts the login but grants no admin rights is reported as `not admin`, and no command is sent. Only one admin operation runs at a time.
+
+Admin support is compiled with `MESHTASTIC_ENABLE_MESHCORE_ADMIN`, on by default: the companion build on ESP32 or on a screenless nRF52. The CLI output buffer is shared with Nexus, so a long answer is truncated.
+
+`MESHCORE PPING` (alias `MCORE PPING`) and `/mtc PPING` are independent: `PPING ON|OFF` under MESHCORE only switches the MeshCore ping channels (`MC:#bot`), and `/mtc PPING ON|OFF` only switches the Meshtastic public ping (`public_ping`). A MeshCore ping is answered whenever its channel is on, whatever `public_ping` says. The reporting settings (`RSSI`, `SNR`, `FREQERR`, `EMOJI`, `CMD`, `FLAGS`, `ALLOWDM`, `CHAN`, `HEX`, `GETHEX`) are one shared set, and the route line of a MeshCore reply prints only the metrics that are on. `HEADER` is the exception: the custom text is shared, but the mode it applies is per layer, so `MESHCORE PPING HEADER NONE` leaves the Meshtastic header where it was. A MeshCore reply ships with no header at all (`NONE`), since its first line already carries the hop count:
+
+```
+@[Ana] 2 hops
+↓Montjuic RPT
+↓Tibidabo RPT(-88/-3.2)
+```
+
+That is the shape ZephCore answers with: the sender first (none on a DM), one `↓name` line per hop (hex when no node claims it, `?` after a name several nodes share), and `(RSSI/SNR)` stuck to the last hop; a direct ping reads `@[Ana] direct (-88/-3.2)`. Meshtastic carries only the last relay: `@[Ana] 2 hops, last Montjuic, SNR -3.2 dB`. With `FREQERR` on, a `Δf` line closes the answer. 
+The `CMD` / `TRIGGER` value is the same trigger `/mtc PPING CMD` sets: any leading character is accepted (`.ping` works, there is no `/` requirement), the incoming text must match it exactly, it is at most 15 characters, and `MESHCORE PING <target>` sends it as the ping body.
+
+### Repeater and room administration
+
+`PASS` and `CMD` accept the target first: `/mtc MCORE PASS <target> <password>` and `/mtc MCORE CMD <target> <command>`. The verb-first forms (`PASS <target> ...`, `CMD <target> ...`) are also accepted. A target is a contact name (case-insensitive), an even-length 2-8 hex prefix of its public key, or an 8 hex node number; a leading `!` is optional. The target must resolve to exactly one REPEATER or ROOM contact. If the name or prefix matches more than one, the command is refused.
+
+`PASS` stores at most 8 passwords, each up to 15 bytes, in RAM. The password is written to flash only by `/mtc SAVE`, as plaintext, in `/prefs/meshcore_admin.bin`; there is no read-back command. `CMD` requires a stored password and a valid wall-clock time. It reuses a successful admin session for 10 minutes; otherwise it logs in first. The command text is limited to 160 bytes and the reply to one line.
+
+The exchange is asynchronous. The immediate reply is `login sent` or `command sent`; the result arrives later as `<target>: <output>`. A login that the repeater does not answer is reported after 45 seconds. A command that produces no reply is retried once with a fresh login after 30 seconds, then reported as `no command reply`. A repeater that accepts the login but grants no admin rights is reported as `not admin`, and no command is sent. Only one admin operation runs at a time.
+
+Admin support is compiled with `MESHTASTIC_ENABLE_MESHCORE_ADMIN`, on by default: the companion build on ESP32 or on a screenless nRF52. The CLI output buffer is shared with Nexus, so a long answer is truncated.
+
+`MESHCORE PPING` (alias `MCORE PPING`) and `/mtc PPING` are independent: `PPING ON|OFF` under MESHCORE only switches the MeshCore ping channels (`MC:#bot`), and `/mtc PPING ON|OFF` only switches the Meshtastic public ping (`public_ping`). A MeshCore ping is answered whenever its channel is on, whatever `public_ping` says. The reporting settings (`RSSI`, `SNR`, `FREQERR`, `HEADER`, `EMOJI`, `CMD`, `FLAGS`, `ALLOWDM`, `CHAN`, `SETHEX`, `GETHEX`) are one shared set, and the route line of a MeshCore reply prints only the metrics that are on.
 
 ## Threads, timers and coexistence
 
@@ -394,6 +434,7 @@ All time comparisons use `Throttle`, so deadlines survive the 32-bit `millis()` 
 | `/prefs/meshcore_identity.bin` | 32-byte Ed25519 seed, written atomically with `SafeFile`.                                                                                   |
 | `/prefs/meshcore_contacts.bin` | Magic `MCN`, version 4: the 16 contacts worth keeping (99-byte records), then the repeater table. Versions 3, 2 and the old `MCC` 1 still load. |
 | `/prefs/meshcore_config.bin`   | Magic `MCF`, version 2 (version 1 is still read): relay mode, ADVERT hours, path hash size and the three flood limits; zero is the default. |
+| `/prefs/meshcore_admin.bin`    | Magic `MCA`, version 1: up to 8 records of public key, node type, name and plaintext password; CRC32 at the end.                            |
 
 The repeater tail of version 4 is a count byte, the bytes of name a record holds, then the records oldest first: key prefix (3), type (1), node number (4), name, SNR in quarter dB and hops plus one. Version 3 records were 13 bytes (8 of name, no type or node number) and load as repeaters whose node number is learned again with their next advert. A name wider than the build keeps is cut on a UTF-8 boundary.
 
@@ -417,9 +458,9 @@ A relay built without the companion keeps its direct neighbours in the same comp
 - **Hybrid sync loss**: the register value is measured, not characterised. Sensitivity and packet loss versus a normal build are unknown.
 - **SX126x only**: the hybrid receive is a register feature of that family. Other radios can run the code, but will not hear MeshCore with a Meshtastic sync word.
 - **No region scoping**: MeshCore repeaters can enforce region scoping through transport codes. This relay has no region map and forwards scoped floods like any other.
-- **No runtime configuration**: identity, advert intervals and relay on/off are build flags. The MeshCore side has no admin or config surface in the client yet.
+- **Admin scope**: remote administration is limited to a saved login password and one CLI command per request on REPEATER and ROOM contacts. Channel, region and advert settings are not exposed through it.
 - **Wall-clock time required**: group text, direct messages and ADVERTs are postponed until a valid time is available.
-- **Filesystem required for continuity**: without `FSCom`, the identity is regenerated at boot and contacts are not persisted.
+- **Filesystem required for continuity**: without `FSCom`, the identity is regenerated at boot, and contacts and admin credentials are not persisted.
 - **XEdDSA required for DMs**: excluding it disables key exchange, so direct messages cannot be sent or received.
 - **Flash wear**: the identity is written once; contacts are rate-limited to one write per 10 minutes.
 
@@ -429,6 +470,7 @@ Native tests:
 
 - `test/test_meshcore_repeater` covers parsing and the Meshtastic veto, deduplication and path independence, flood bounds, queue ordering and eviction, adaptive delay bounds and contention factor, duplicate postponement, wrap safety, stale drops, direct/TRACE/MULTIPART/CONTROL handling, path rewriting, ADVERT signing and verification, and role mapping.
 - `test/test_meshcore_companion` covers channel hashes and interoperability vectors, group text round trips, MAC and tamper rejection, UTF-8 truncation, key normalisation, ECDH symmetry, direct text and ACK hashes, PATH ACK decoding, contact LRU and persistence, and node numbering.
+- `test/test_meshcore_admin` covers the credential file, target resolution, the ANON_REQ login and PATH response exchange, room `sync_since`, CLI text and reply decoding, non-admin refusal, login timeout, and the single command retry.
 
 Run them with the rest of the suite:
 
@@ -453,6 +495,8 @@ Useful log lines: `MeshCore frame:` (classification), `MeshCore relay queued:` (
 | `src/mesh/MeshCoreDedup.h`          | Fixed ring of seen frame hashes.                                                          |
 | `src/mesh/MeshCoreCompanion.h/.cpp` | Group and direct text codecs, contacts, ACKs, injection into the Meshtastic router.       |
 | `src/mesh/MeshCoreContacts.h`       | LRU contact table and node numbering.                                                     |
+| `src/mesh/MeshCoreAdmin.h/.cpp`     | Saved repeater/room passwords, login session and CLI exchange.                            |
+| `src/mesh/MeshCoreAdminFile.h`      | Persistent credential image format.                                                       |
 | `src/mesh/Channels.cpp`             | `MC:` channel detection, key normalisation and default seeding.                           |
 | `src/mesh/MeshService.cpp`          | Intercepts outbound text and routes it to the MeshCore bridge.                            |
 | `src/mesh/Router.cpp`               | `decodesOnOurChannels()`, the Meshtastic-first trial decrypt.                             |

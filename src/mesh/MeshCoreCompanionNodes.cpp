@@ -19,6 +19,9 @@
 #include "gps/RTC.h"
 #include "mesh-pb-constants.h"
 #include "meshUtils.h"
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+#include "MeshCoreAdmin.h"
+#endif
 #include <AES.h>
 #include <Curve25519.h>
 #include <SHA256.h>
@@ -228,6 +231,9 @@ void MeshCoreCompanion::setIdentity(const uint8_t seed[32], const uint8_t pub[32
     identityReady = true;
     aliasReady = false; // a new seed means a new alias; the radio installs the derived one on its next service tick
     secrets.clear();    // they were derived for another identity
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    meshCoreAdmin.abort(); // a login or command in flight was sealed for the old identity
+#endif
 }
 
 void MeshCoreCompanion::setRelayAliasPub(const uint8_t pub[32])
