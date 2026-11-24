@@ -50,6 +50,7 @@ uint32_t NotificationRenderer::alertBannerUntil = 0;  // 0 is a special case mea
 uint8_t NotificationRenderer::alertBannerOptions = 0; // last x lines are selectable options
 const char **NotificationRenderer::optionsArrayPtr = nullptr;
 const int *NotificationRenderer::optionsEnumPtr = nullptr;
+void (*NotificationRenderer::optionLabelGenerator)(int, char *, size_t) = nullptr;
 std::function<void(int)> NotificationRenderer::alertBannerCallback = NULL;
 bool NotificationRenderer::pauseBanner = false;
 notificationTypeEnum NotificationRenderer::current_notification_type = notificationTypeEnum::none;
@@ -203,6 +204,14 @@ void NotificationRenderer::drawSSLScreen(OLEDDisplay *display, OLEDDisplayUiStat
     }
 }
 
+const char *NotificationRenderer::optionText(int index, char *buf, size_t bufLen)
+{
+    if (!optionLabelGenerator)
+        return optionsArrayPtr[index];
+    optionLabelGenerator(index, buf, bufLen);
+    return buf;
+}
+
 void NotificationRenderer::resetBanner()
 {
     notificationTypeEnum previousType = current_notification_type;
@@ -216,6 +225,7 @@ void NotificationRenderer::resetBanner()
     alertBannerOptions = 0; // last x lines are selectable options
     optionsArrayPtr = nullptr;
     optionsEnumPtr = nullptr;
+    optionLabelGenerator = nullptr;
     alertBannerCallback = NULL;
     pauseBanner = false;
     numDigits = 0;
@@ -547,7 +557,9 @@ void NotificationRenderer::drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisp
     // Measure option widths
     display->setFont(FONT_SMALL);
     for (int i = 0; i < alertBannerOptions; i++) {
-        optionWidths[i] = display->getStringWidth(optionsArrayPtr[i], strlen(optionsArrayPtr[i]), true);
+        char label[OPTION_LABEL_LEN];
+        const char *text = optionText(i, label, sizeof(label));
+        optionWidths[i] = display->getStringWidth(text, strlen(text), true);
         if (optionWidths[i] > maxWidth)
             maxWidth = optionWidths[i];
         if (optionWidths[i] + arrowsWidth > maxWidth)
@@ -626,13 +638,15 @@ void NotificationRenderer::drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisp
     /* LOG_WARN("alertBannerOptions: %u, curSelected: %u, visibleTotalLines: %u, lineCount: %u, firstOptionToShow: %u",
              alertBannerOptions, curSelected, visibleTotalLines, lineCount, firstOptionToShow); */
 
+    char generatedLabels[visibleTotalLines + 1][OPTION_LABEL_LEN]; // one per shown line: they must live until drawn
     for (int i = firstOptionToShow; i < alertBannerOptions && linesShown < visibleTotalLines; i++, linesShown++) {
+        const char *text = optionText(i, generatedLabels[linesShown], sizeof(generatedLabels[linesShown]));
         if (i == curSelected) {
             snprintf(lineBuffer, sizeof(lineBuffer), (currentResolution == ScreenResolution::High) ? "> %s <" : ">%s<",
-                     optionsArrayPtr[i]);
+                     text);
             linePointers[linesShown] = lineBuffer;
         } else {
-            linePointers[linesShown] = optionsArrayPtr[i];
+            linePointers[linesShown] = text;
         }
     }
     if (alertBannerOptions > 0) {
