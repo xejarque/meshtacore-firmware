@@ -4285,7 +4285,7 @@ bool NexusModule::parsePosArgs(const char *cmd, int offset,
     // 2. Positional double args (coord triples, or coord-range min/max
     //    quintuples for the random-position variant)
     for (int i = 0; i < numArgs; i++) {
-        outArgs[i] = strtod(p, (char**)&p);
+        outArgs[i] = parseDecimal(p, &p);
         while (*p == ' ') p++;
     }
 

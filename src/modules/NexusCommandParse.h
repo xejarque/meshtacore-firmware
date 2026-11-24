@@ -2,6 +2,8 @@
 // See LICENSE for the full license text.
 #pragma once
 
+#include "DecimalParse.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -131,15 +133,15 @@ inline bool parseUInt(const char *p, uint32_t &out, uint32_t maxValue = UINT32_M
     return true;
 }
 
+// Plain decimals only (see parseDecimal()): an exponent, inf or nan is refused like any other non-number.
 inline bool parseFloat(const char *p, float &out, float minValue, float maxValue)
 {
     p = skipSpaces(p);
     if (*p == '\0')
         return false;
-    char *end = nullptr;
-    errno = 0;
-    const float v = strtof(p, &end);
-    if (errno != 0 || end == p || *skipSpaces(end) != '\0' || !(v >= minValue && v <= maxValue))
+    const char *end = nullptr;
+    const float v = static_cast<float>(parseDecimal(p, &end));
+    if (end == p || *skipSpaces(end) != '\0' || !(v >= minValue && v <= maxValue))
         return false;
     out = v;
     return true;

@@ -707,6 +707,18 @@ static const LoRaPresetDef s_loraPresets[] = {
     {{"MINI8", "MICRO8", nullptr}, 6, 31, 5, 867.5812f, meshtastic_Config_LoRaConfig_RegionCode_EU_866},
 };
 
+// "YYYY-MM-DD" and "YYYY-MM-DD HH:MM:SS" by hand: strftime() would pull about 3 KB of newlib time formatting into the image.
+static void formatDate(char *out, size_t outLen, const struct tm &t)
+{
+    snprintf(out, outLen, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+}
+
+static void formatDateTime(char *out, size_t outLen, const struct tm &t)
+{
+    snprintf(out, outLen, "%04d-%02d-%02d %02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
+             t.tm_sec);
+}
+
 // === END FILE-SCOPE HELPERS ===
 
 // === BEGIN handleNexusCommand (from NexusModule.cpp:1651-8873) ===
@@ -7726,9 +7738,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         RTCQuality q = getRTCQuality();
 
         time_t t_local = (time_t)local;
-        struct tm *tm_local = gmtime(&t_local);
-        char timeStr[32];
-        strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", tm_local);
+        char timeStr[32] = "unknown";
+        if (const struct tm *tm_local = gmtime(&t_local))
+            formatDateTime(timeStr, sizeof(timeStr), *tm_local);
 
         snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TIME (%s):\nUTC: %u\nLOC: %s",
                  RtcName(q), (unsigned int)utc, timeStr);
@@ -7784,7 +7796,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #ifdef BUILD_EPOCH
         time_t be = (time_t)BUILD_EPOCH;
         char buildDate[16] = "unknown";
-        if (struct tm *btm = gmtime(&be)) strftime(buildDate, sizeof(buildDate), "%Y-%m-%d", btm);
+        if (const struct tm *btm = gmtime(&be)) formatDate(buildDate, sizeof(buildDate), *btm);
 #else
         const char *buildDate = "unknown";
 #endif

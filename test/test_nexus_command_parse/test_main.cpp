@@ -107,6 +107,20 @@ static void test_float_takes_a_whole_in_range_number()
     TEST_ASSERT_EQUAL_FLOAT(7.0f, v);
 }
 
+// parseFloat() reads plain decimals only (parseDecimal(), no newlib strtof): an exponent or inf is refused like any other
+// non-number, while ".5" and "5." still read as strtof read them.
+static void test_float_refuses_exponent_and_inf()
+{
+    float v = 7;
+    TEST_ASSERT_FALSE(parseFloat("1e1", v, -90.0f, 90.0f));
+    TEST_ASSERT_FALSE(parseFloat("inf", v, -1e9f, 1e9f));
+    TEST_ASSERT_EQUAL_FLOAT(7.0f, v);
+    TEST_ASSERT_TRUE(parseFloat(".5", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, v);
+    TEST_ASSERT_TRUE(parseFloat("5.", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(5.0f, v);
+}
+
 static void test_hex_byte_accepts_plain_star_and_0x_forms()
 {
     uint8_t v = 0;
@@ -298,6 +312,7 @@ void setup()
     RUN_TEST(test_uint_takes_a_whole_in_range_number);
     RUN_TEST(test_uint_rejects_garbage_overflow_and_leaves_the_value);
     RUN_TEST(test_float_takes_a_whole_in_range_number);
+    RUN_TEST(test_float_refuses_exponent_and_inf);
     RUN_TEST(test_hex_byte_accepts_plain_star_and_0x_forms);
     RUN_TEST(test_hex_byte_rejects_garbage_and_oversize_leaving_the_value);
     RUN_TEST(test_take_uint_walks_a_multi_argument_line);
