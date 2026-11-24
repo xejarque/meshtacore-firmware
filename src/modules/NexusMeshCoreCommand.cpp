@@ -486,7 +486,8 @@ static bool collectMeshCoreNeighbors(NexusModule::DirectNeighborEntry *entries, 
     return true;
 #elif MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS
     RadioLibInterface *radio = RadioLibInterface::instance;
-    static MeshCoreRepeater::NeighborView heard[MeshCoreRepeater::NEIGHBOR_MAX]; // 8 B each: pointers into the relay table
+    Scratch::Frame buffers(scratch);
+    auto &heard = buffers.take<MeshCoreRepeater::NeighborView[MeshCoreRepeater::NEIGHBOR_MAX]>(); // 8 B each: pointers into the relay table
     *count = radio ? radio->getMeshCoreRepeater().copyNeighbors(heard, MeshCoreRepeater::NEIGHBOR_MAX) : 0;
     const uint32_t now = getTime(false);
     for (size_t i = 0; i < *count; i++)
@@ -898,9 +899,10 @@ static void formatKey(const char *hex, char *reply, size_t replyLen)
         snprintf(reply, replyLen, MTC_NAME " KEY: pon los 32 digitos hex que MeshCore muestra como clave del canal");
 }
 
-static void formatRegionTree(const MeshCoreRegionMap &map, char *reply, size_t replyLen)
+void NexusModule::formatRegionTree(const MeshCoreRegionMap &map, char *reply, size_t replyLen)
 {
-    static char tree[256];
+    Scratch::Frame buffers(scratch);
+    auto &tree = buffers.take<char[256]>();
     size_t len = map.exportTo(tree, sizeof(tree));
     if (len == 0) {
         snprintf(reply, replyLen, MTC_NAME " REGION: tree empty");
@@ -940,7 +942,8 @@ void NexusModule::handleRegionCommand(const char *args, char *reply, size_t repl
     } else if (strcasecmp(subcmd, "LIST") == 0) {
         char mode[16];
         takeWord(rest, mode, sizeof(mode));
-        static char listBuf[160];
+        Scratch::Frame buffers(scratch);
+        auto &listBuf = buffers.take<char[160]>();
         if (strcasecmp(mode, "ALLOWED") == 0) {
             int count = map.exportNamesTo(listBuf, sizeof(listBuf), REGION_DENY_FLOOD, false);
             snprintf(reply, replyLen, MTC_NAME " REGION ALLOWED (%d): %s", count, count > 0 ? listBuf : "-none-");
@@ -1112,7 +1115,7 @@ void NexusModule::handleRegionCommand(const char *args, char *reply, size_t repl
     }
 }
 
-static void handleMeshCorePathCommand(const char *arg, char *reply, size_t replyLen)
+void NexusModule::handleMeshCorePathCommand(const char *arg, char *reply, size_t replyLen)
 {
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
     // The companion tables are written by the radio thread too: hold them for the whole command.
@@ -1142,7 +1145,8 @@ static void handleMeshCorePathCommand(const char *arg, char *reply, size_t reply
         snprintf(reply, replyLen, MTC_NAME ": no route heard for %s", contact->name);
         return;
     }
-    static char line[NEXUS_MAX_REPLY];
+    Scratch::Frame buffers(scratch);
+    auto &line = buffers.take<char[NEXUS_MAX_REPLY]>();
     if (meshCoreCompanion.formatRouteLine(*route, line, sizeof(line), 0.0f,
                                           MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI)) {
         snprintf(reply, replyLen, MTC_NAME ": %s › %s", contact->name, line);

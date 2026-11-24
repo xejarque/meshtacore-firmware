@@ -16,15 +16,21 @@
 #include "mesh/generated/meshtastic/mesh.pb.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusRuntime.h"
+#include "modules/NexusScratch.h"
 #include "modules/NexusSurvivalWatch.h"
 #include "modules/NexusVoltRuleCheck.h"
 #include <vector>
+
+class MeshCoreRegionMap;
 
 namespace meshtastic {
 
 // Meshtastic carries 233 payload bytes; 230 leaves room for the "Pn: " part header.
 static constexpr size_t NEXUS_MAX_REPLY = 230;
 static constexpr size_t NEXUS_MAX_REPLY_BODY = NEXUS_MAX_REPLY - 1;
+// The deepest chain: an entry buffer (160 B), the CONFIG handler (1.3 KB) and the receive-path buffers a reply can wake
+// (0.6 KB). /mtcl RAM shows the peak; a buffer past it comes from the heap.
+static constexpr size_t NEXUS_SCRATCH_BYTES = 2048;
 
 // Nexus v66: Feature toggles (uint64 bitmask, persisted in NexusVault::features_mask).
 // Bit semantics — stable IDs; new bits append at the high end, never reuse a bit number.
@@ -192,6 +198,9 @@ private:
                                uint32_t replyId = 0, bool toPhoneOnly = false);
     // /mtc MESHCORE REGION [...] or /mtc REGION [...] (NexusMeshCoreCommand.cpp): MeshCore region management.
     void handleRegionCommand(const char *args, char *reply, size_t replyLen);
+    void formatRegionTree(const MeshCoreRegionMap &map, char *reply, size_t replyLen);
+    // /mtc MESHCORE PATH <contact>: the last route heard from a MeshCore contact.
+    void handleMeshCorePathCommand(const char *arg, char *reply, size_t replyLen);
     // The MeshCore settings follow SAVE and LOAD, in their own flash file.
     void saveMeshCoreSettings();
     void loadMeshCoreSettings();
@@ -1154,11 +1163,13 @@ private:
     // Nexus: cmdBuf and replyMsg are class members because they are
     // shared between handleReceived / handleLocal / handleNexusCommand
     // and must survive across calls (they are the only cross-call
-    // buffers the firmware relies on). All other scratch buffers are
-    // declared 'static' inside the handlers themselves to keep them
-    // out of loopTask's stack without polluting the public ABI.
+    // buffers the firmware relies on).
     char cmdBuf[sizeof(((meshtastic_Data *)nullptr)->payload.bytes) + 1] = {0};
     char replyMsg[NEXUS_MAX_REPLY] = {0};
+    // Every other handler buffer: taken through a Scratch::Frame, so it stays off loopTask's stack and holds RAM only while
+    // its handler runs.
+    using Scratch = nexus::ScratchArena;
+    nexus::FixedScratchArena<NEXUS_SCRATCH_BYTES> scratch;
 
     // Deferred LoRa config (replaces blocking loop drain)
     uint32_t pendingLoRaApplyAt = 0; // 0 = inactive, >0 = millis() to apply

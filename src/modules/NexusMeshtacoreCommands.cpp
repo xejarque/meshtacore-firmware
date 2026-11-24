@@ -194,9 +194,9 @@ void NexusModule::handleSetUrlCommand(const char *url)
     if (hashPart)
         url = hashPart + 1;
 
-    // Static (BSS): nRF52 loopTask has a 4 KB stack. The command buffer bounds the URL anyway.
-    static unsigned char buffer[256];
-    static meshtastic_ChannelSet set;
+    Scratch::Frame buffers(scratch);
+    auto &buffer = buffers.take<unsigned char[256]>();
+    auto &set = buffers.take<meshtastic_ChannelSet>();
     size_t dlen = 0;
     memset(&set, 0, sizeof(set));
     if (nexus_base64_decode(buffer, sizeof(buffer), &dlen, url) != 0 ||
@@ -205,7 +205,7 @@ void NexusModule::handleSetUrlCommand(const char *url)
         return;
     }
 
-    static char notes[160];
+    auto &notes = buffers.take<char[160]>();
     notes[0] = '\0';
     int applied = 0;
     for (pb_size_t i = 0; i < set.settings_count; i++) {
@@ -320,7 +320,8 @@ void NexusModule::handleHealthCommand()
     else
         snprintf(upBuf, sizeof(upBuf), "%uh %02um %02us", h, m, (unsigned)s);
 
-    static meshtastic_Telemetry dm = meshtastic_Telemetry_init_zero;
+    Scratch::Frame buffers(scratch);
+    auto &dm = buffers.take<meshtastic_Telemetry>();
     char batBuf[24] = "N/A";
     if (getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
         const auto &dev = dm.variant.device_metrics;

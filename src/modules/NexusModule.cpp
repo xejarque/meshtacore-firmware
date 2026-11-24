@@ -684,9 +684,8 @@ void NexusModule::updateStats(const meshtastic_MeshPacket &mp) {
         uint32_t port = mp.decoded.portnum;
 
         if (port == meshtastic_PortNum_TELEMETRY_APP) {
-            // Static to keep stack pressure low — updateStats() runs on every
-            // incoming packet and is shared by shouldDropPacket + shouldDropPrivate.
-            static meshtastic_Telemetry tele;
+            Scratch::Frame buffers(scratch);
+            auto &tele = buffers.take<meshtastic_Telemetry>();
             // init_zero == init_default for all nexus-used protos; memset is the
             // post-declaration equivalent. Used here because struct assignment from
             // a brace-enclosed initializer list isn't valid C++ (only at decl time).
@@ -712,7 +711,8 @@ void NexusModule::updateStats(const meshtastic_MeshPacket &mp) {
             // in any sub-bucket to keep the three categories mutually exclusive.
         }
         if (port == meshtastic_PortNum_POSITION_APP) {
-            static meshtastic_Position pos;  // ~180B; static to relieve stack pressure
+            Scratch::Frame buffers(scratch);
+            auto &pos = buffers.take<meshtastic_Position>();
             memset(&pos, 0, sizeof(pos));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_Position_msg, &pos)) {
                 if (pos.location_source == meshtastic_Position_LocSource_LOC_MANUAL) nexus_pos_stats[0]++;
@@ -1258,11 +1258,10 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
             else if (trace_alert_mode == 1 && !isDirect) shouldAlert = true;
 
             if (shouldAlert) {
-                // Static (BSS, not stack). shouldDropPacket() runs for every
-                // incoming packet on the router task; 160B on stack adds up.
                 // memset(0) at start keeps strlen() honest (snprintf-with-offset
                 // accumulation depends on finding '\0' at the previous l).
-                static char alertBuf[160];
+                Scratch::Frame buffers(scratch);
+                auto &alertBuf = buffers.take<char[160]>();
                 memset(alertBuf, 0, sizeof(alertBuf));
                 auto fromNode = nodeDB->getMeshNode(mp.from);
                 const char *name = (fromNode && fromNode->long_name[0] != '\0') ? fromNode->long_name : "Unknown";
@@ -1301,7 +1300,7 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
                 // alert prints only the header + footer with no path info.
                 // See TraceRouteModule::startTraceRoute (line ~634) and allocReply
                 // (line ~511), both pb_encode_to_bytes with meshtastic_RouteDiscovery_msg.
-                static meshtastic_RouteDiscovery rd;  // ~80B; static to relieve stack pressure
+                auto &rd = buffers.take<meshtastic_RouteDiscovery>();
                 memset(&rd, 0, sizeof(rd));
                 if (!alertFull && pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_RouteDiscovery_msg, &rd)) {
                     bool hasForward = rd.route_count > 0;
@@ -1377,9 +1376,8 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
 
         // Metadata Request Alert
         if (meta_alert && mp.to == myNodeInfo.my_node_num && port == meshtastic_PortNum_ADMIN_APP) {
-            // AdminMessage union holds Config/ModuleConfig (~600B). Static to keep
-            // stack usage bounded; router task has limited headroom.
-            static meshtastic_AdminMessage admin;
+            Scratch::Frame buffers(scratch);
+            auto &admin = buffers.take<meshtastic_AdminMessage>();
             memset(&admin, 0, sizeof(admin));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_AdminMessage_msg, &admin)) {
                 if (admin.which_payload_variant == meshtastic_AdminMessage_get_device_metadata_request_tag) {
@@ -1391,10 +1389,8 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
                     else if (meta_alert_mode == 1 && !isDirect) shouldAlert = true;
 
                     if (shouldAlert) {
-                        // Static (BSS, not stack). Same rationale as the trace_alert
-                        // block above. Mutually exclusive (different alert types)
-                        // so they can share the name in different scopes.
-                        static char alertBuf[160];
+                        Scratch::Frame buffers(scratch);
+                        auto &alertBuf = buffers.take<char[160]>();
                         memset(alertBuf, 0, sizeof(alertBuf));
                         auto fromNode = nodeDB->getMeshNode(mp.from);
                         const char *name = (fromNode && fromNode->long_name[0] != '\0') ? fromNode->long_name : "Unknown";
@@ -1918,8 +1914,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                             return ProcessMessage::CONTINUE;
                         }
 
-                        // Static buffer (BSS, not stack).
-                        static char rMsg[NEXUS_MAX_REPLY];
+                        Scratch::Frame buffers(scratch);
+                        auto &rMsg = buffers.take<char[NEXUS_MAX_REPLY]>();
                         memset(rMsg, 0, sizeof(rMsg));
 
                 int l = 0;
@@ -1936,7 +1932,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                 char relay[48] = {0};
                 const uint8_t targetSuffix = (uint8_t)(mp.relay_node & 0xFF);
                 if (hopsUsed > 0 && targetSuffix != 0) {
-                    static char relayNames[64];
+                    Scratch::Frame buffers(scratch);
+                    auto &relayNames = buffers.take<char[64]>();
                     memset(relayNames, 0, sizeof(relayNames));
                     getRelayNames(relayNames, sizeof(relayNames), targetSuffix);
                     if (relayNames[0] != '\0') {
@@ -2187,7 +2184,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                         if (cmdStart) {
                             // ID/Name/MAC are DMs (isBroadcast=false), group is broadcast.
                             bool isGroup = (kind == TARGET_GROUP);
-                            static char scopeCmd[160];
+                            Scratch::Frame buffers(scratch);
+                            auto &scopeCmd = buffers.take<char[160]>();
                             const char *finalCmd = applyCommandScope(scope, cmdStart, scopeCmd, sizeof(scopeCmd));
                             if (!finalCmd) {
                                 // Only a DM gets the refusal; a group command would make every member answer.
@@ -2206,7 +2204,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                     else if (isBroadcast) {
                         const char *cmdStart = cmdBuf + prefLen;
                         while(*cmdStart == ' ') cmdStart++;
-                        static char scopeCmd[160];
+                        Scratch::Frame buffers(scratch);
+                        auto &scopeCmd = buffers.take<char[160]>();
                         const char *finalCmd = applyCommandScope(scope, cmdStart, scopeCmd, sizeof(scopeCmd));
                         if (!finalCmd) // a broadcast refusal stays silent: every node on the channel would answer
                             return ProcessMessage::CONTINUE;
@@ -2327,7 +2326,8 @@ ProcessMessage NexusModule::handleLocal(const meshtastic_MeshPacket &mp) {
     // broadcast NAME/OWNER safety gate ("prevent mass-wiping a network") and the 5s
     // broadcast rate limit must not fire on local commands. Routing/paging read mp.to
     // directly, so nothing is lost by not passing the broadcast flag here.
-    static char scopeLocal[160];
+    Scratch::Frame buffers(scratch);
+    auto &scopeLocal = buffers.take<char[160]>();
     const char *finalTail = applyCommandScope(scope, shortTail, scopeLocal, sizeof(scopeLocal));
     if (!finalTail) {
         sendToPhone(local.from, mp.channel, mp.id, scopeRefusalText(scope), strlen(scopeRefusalText(scope)));
@@ -2520,7 +2520,8 @@ int32_t NexusModule::runOnce() {
     // 4.5 Multi-step Macro Runner (v30)
     if (macro_running_cmd[0] != '\0' && Throttle::deadlinePassedAt(now, macro_next_step_at)) {
         // Find next command in sequence (delimited by ;)
-        static char current_cmd[128];
+        Scratch::Frame buffers(scratch);
+        auto &current_cmd = buffers.take<char[128]>();
         memset(current_cmd, 0, sizeof(current_cmd));
         int i = 0;
         bool found_semi = false;
@@ -2679,10 +2680,10 @@ int32_t NexusModule::runOnce() {
             int len = snprintf(buf, sizeof(buf), "%s CLIENTSCAN (!%08x):\nRY,Delay,RSSI,H/S,SNR\n", FIRMWARE_NAME,
                                (unsigned int)clientscan_target_id);
 
-            // Static (BSS) so 64B+32B+64B+200B don't all stack-frame here.
-            static char relayNames[64];
-            static char ryStr[32];
-            static char line[64];
+            Scratch::Frame buffers(scratch);
+            auto &relayNames = buffers.take<char[64]>();
+            auto &ryStr = buffers.take<char[32]>();
+            auto &line = buffers.take<char[64]>();
             for(int i=0; i<clientscan_count; i++) {
                 auto &e = clientscan_db[i];
                 memset(relayNames, 0, sizeof(relayNames));
@@ -2764,7 +2765,8 @@ int32_t NexusModule::runOnce() {
             noise_sampling_active = false;
 
             float sum = 0, minR = 0, maxR = -200.0f;
-            static char rawList[128];
+            Scratch::Frame buffers(scratch);
+            auto &rawList = buffers.take<char[128]>();
             memset(rawList, 0, sizeof(rawList));
             for(int i=0; i<100; i++) {
                 sum += noise_samples[i];
@@ -4143,7 +4145,8 @@ void NexusModule::appendFCDSection_REMOTEHW()
     // The available_pins[] array needs a bigger buffer because each
     // line includes a name string. 256 bytes covers full pin description.
     for (size_t i = 0; i < rh.available_pins_count && i < 4; i++) {
-        static char line[256];
+        Scratch::Frame buffers(scratch);
+        auto &line = buffers.take<char[256]>();
         snprintf(line, sizeof(line), "available_pins[%u]: gpio=%u name=%s\n",
                  (unsigned)i, (unsigned)rh.available_pins[i].gpio_pin,
                  rh.available_pins[i].name);

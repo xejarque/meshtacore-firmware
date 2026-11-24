@@ -41,7 +41,8 @@ bool NexusModule::shouldInvalidatePacket(const meshtastic_MeshPacket &mp) {
 
     // Rule 5: NodeID mismatch (From header vs NodeInfo payload)
     if (inv_id_mismatch && port == meshtastic_PortNum_NODEINFO_APP) {
-        static meshtastic_User user;  // ~160B; static to relieve stack pressure
+        Scratch::Frame buffers(scratch);
+        auto &user = buffers.take<meshtastic_User>();
         memset(&user, 0, sizeof(user));
         if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_User_msg, &user)) {
             uint32_t payloadId = 0;
@@ -58,7 +59,8 @@ bool NexusModule::shouldInvalidatePacket(const meshtastic_MeshPacket &mp) {
 
     // Rule 4: HW Unset
     if (inv_hw_unset && port == meshtastic_PortNum_NODEINFO_APP) {
-        static meshtastic_User user;  // Reused across inv blocks; mutually exclusive here
+        Scratch::Frame buffers(scratch);
+        auto &user = buffers.take<meshtastic_User>(); // Reused across inv blocks; mutually exclusive here
         memset(&user, 0, sizeof(user));
         if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_User_msg, &user)) {
             if (user.hw_model == meshtastic_HardwareModel_UNSET) {
@@ -71,7 +73,8 @@ bool NexusModule::shouldInvalidatePacket(const meshtastic_MeshPacket &mp) {
 
     // Position Rules (1, 2, 3)
     if (port == meshtastic_PortNum_POSITION_APP) {
-        static meshtastic_Position pos;  // ~180B; static to relieve stack pressure
+        Scratch::Frame buffers(scratch);
+        auto &pos = buffers.take<meshtastic_Position>();
         memset(&pos, 0, sizeof(pos));
         if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_Position_msg, &pos)) {
             float lat = (float)pos.latitude_i / 1e7f;
@@ -369,7 +372,8 @@ bool NexusModule::firewallDropsPacket(const meshtastic_MeshPacket &mp)
         if (port == meshtastic_PortNum_NODEINFO_APP && drop_nodeinfo) { fw_drop_nodeinfo++; return true; }
         if (port == meshtastic_PortNum_POSITION_APP) {
             if (drop_position) { fw_drop_position++; return true; }
-            static meshtastic_Position pos;  // ~180B; static to relieve stack pressure
+            Scratch::Frame buffers(scratch);
+            auto &pos = buffers.take<meshtastic_Position>();
             memset(&pos, 0, sizeof(pos));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_Position_msg, &pos)) {
                 if (drop_pos_manual && pos.location_source == meshtastic_Position_LocSource_LOC_MANUAL) { fw_drop_pos_manual++; return true; }
@@ -380,7 +384,8 @@ bool NexusModule::firewallDropsPacket(const meshtastic_MeshPacket &mp)
         if (port == meshtastic_PortNum_TELEMETRY_APP) {
             if (drop_telemetry) { fw_drop_telemetry++; return true; }
             // Telemetry union holds the largest variant (LocalStats); ~200B total.
-            static meshtastic_Telemetry tele;
+            Scratch::Frame buffers(scratch);
+            auto &tele = buffers.take<meshtastic_Telemetry>();
             memset(&tele, 0, sizeof(tele));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_Telemetry_msg, &tele)) {
                 if (drop_tele_device && tele.which_variant == meshtastic_Telemetry_device_metrics_tag) { fw_drop_tele_device++; return true; }
