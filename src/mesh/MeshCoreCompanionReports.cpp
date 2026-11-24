@@ -3,6 +3,7 @@
 // What the companion reports in text: the .path and .trace answers, the PING line, the node listing and detail, and
 // the hash drops that hide a repeater from them.
 
+#include "FirmwareName.h"
 #include "MeshCoreCompanion.h"
 
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -893,10 +894,10 @@ size_t MeshCoreCompanion::formatNodeList(uint8_t typeFilter, char *out, size_t c
                         : (typeFilter == MeshCoreNode::REPEATER) ? "Repeaters"
                                                                  : "Nodes";
     if (count == 0) {
-        snprintf(out, cap, "MESHTACORE: no %s learned yet", title);
+        snprintf(out, cap, MTC_NAME ": no %s learned yet", title);
         return strlen(out);
     }
-    size_t len = snprintf(out, cap, "MESHTACORE %s (%u):\n", title, (unsigned)count);
+    size_t len = snprintf(out, cap, MTC_NAME " %s (%u):\n", title, (unsigned)count);
 
     auto routeGlyph = [](uint8_t hops, char *route, size_t routeCap) {
         route[0] = 0;
@@ -1022,7 +1023,7 @@ size_t MeshCoreCompanion::listDrops(char *out, size_t cap) const
     concurrency::RecursiveLockGuard guard(lock);
     if (!out || cap == 0)
         return 0;
-    size_t len = snprintf(out, cap, "MESHTACORE drops: ");
+    size_t len = snprintf(out, cap, MTC_NAME " drops: ");
     size_t count = 0;
     for (size_t i = 0; i < MAX_MC_DROPS; i++) {
         if (drops[i].len > 0) {
@@ -1036,7 +1037,7 @@ size_t MeshCoreCompanion::listDrops(char *out, size_t cap) const
         }
     }
     if (count == 0)
-        snprintf(out, cap, "MESHTACORE drops: none");
+        snprintf(out, cap, MTC_NAME " drops: none");
     return strlen(out);
 }
 
@@ -1060,7 +1061,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
     storeChanges++;
     if (activeTrace.active) {
         if (statusReply && statusCap)
-            snprintf(statusReply, statusCap, "MESHTACORE: trace already in progress");
+            snprintf(statusReply, statusCap, MTC_NAME ": trace already in progress");
         else
             injectText(fromNum, to, channel, "🛰️ *Trace en curso*: espera a que termine.", replyId, direct, c, 0, 0, 0);
         return true;
@@ -1136,7 +1137,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
 
     if (targetCount == 0) {
         if (statusReply && statusCap) {
-            snprintf(statusReply, statusCap, "MESHTACORE: TRACE expects target node/repeater");
+            snprintf(statusReply, statusCap, MTC_NAME ": TRACE expects target node/repeater");
         } else {
             char help[128];
             snprintf(help, sizeof(help), "🛰️ *Uso*: ..trace @nodo1 @nodo2 ... (termina en ... para vuelta simétrica)");
@@ -1152,9 +1153,9 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
             const bool ambiguous = found == TargetLookup::AMBIGUOUS;
             if (statusReply && statusCap) {
                 if (ambiguous)
-                    snprintf(statusReply, statusCap, "MESHTACORE: '%s' is ambiguous: %s", targetNames[i], candidates);
+                    snprintf(statusReply, statusCap, MTC_NAME ": '%s' is ambiguous: %s", targetNames[i], candidates);
                 else
-                    snprintf(statusReply, statusCap, "MESHTACORE: node not found '%s'", targetNames[i]);
+                    snprintf(statusReply, statusCap, MTC_NAME ": node not found '%s'", targetNames[i]);
             } else {
                 char err[160];
                 if (ambiguous)
@@ -1210,7 +1211,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
     RadioInterface *iface = router ? router->getRadioIface() : nullptr;
     if (!iface || !iface->queueMeshCoreFrame(frame, flen)) {
         if (statusReply && statusCap) {
-            snprintf(statusReply, statusCap, "MESHTACORE: radio not available or TX not allowed");
+            snprintf(statusReply, statusCap, MTC_NAME ": radio not available or TX not allowed");
         } else {
             char err[128];
             snprintf(err, sizeof(err), "🛰️ *Error*: Radio no disponible o transmisión no permitida.");
@@ -1239,7 +1240,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
     }
 
     if (statusReply && statusCap) {
-        snprintf(statusReply, statusCap, "MESHTACORE: trace started (%u hops%s)", (unsigned)totalHops,
+        snprintf(statusReply, statusCap, MTC_NAME ": trace started (%u hops%s)", (unsigned)totalHops,
                  symmetric ? ", symmetric" : "");
     } else {
         char startMsg[128];

@@ -139,9 +139,9 @@ class PagingWindow
         offset = skipBytes;
         produced = used = 0;
     }
-    void append(char *buffer, size_t capacity, const char *text)
+    void append(char *buffer, size_t capacity, const char *text) { append(buffer, capacity, text, strlen(text)); }
+    void append(char *buffer, size_t capacity, const char *text, size_t length)
     {
-        size_t length = strlen(text);
         size_t skip = offset > produced ? std::min(length, offset - produced) : 0;
         size_t take = std::min(length - skip, capacity - used);
         memcpy(buffer + used, text + skip, take);

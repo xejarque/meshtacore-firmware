@@ -4,6 +4,7 @@
 // fields (LPCOMP wake level, battery chemistry, ext flags, auto Zero-Hop masks), the Zero-Hop role defaults and the public
 // channel silence. They live here, not in NexusModule.cpp, so a merge of the jentastic upstream does not collide with them.
 
+#include "FirmwareName.h"
 #include "Channels.h"
 #include "NodeDB.h"
 #include "Power.h"
@@ -68,10 +69,10 @@ bool NexusModule::deferLowBatterySleep(uint32_t batteryMv)
         wakeMv = nrf52EstimateBatteryLpcompWakeMv();
 #endif
     if (wakeMv)
-        snprintf(msg, sizeof(msg), "MESHTACORE: [Sleep] battery %lu mV, wakes at ~%lu mV", (unsigned long)batteryMv,
+        snprintf(msg, sizeof(msg), MTC_NAME ": [Sleep] battery %lu mV, wakes at ~%lu mV", (unsigned long)batteryMv,
                  (unsigned long)wakeMv);
     else
-        snprintf(msg, sizeof(msg), "MESHTACORE: [Sleep] battery %lu mV, low-battery deep sleep", (unsigned long)batteryMv);
+        snprintf(msg, sizeof(msg), MTC_NAME ": [Sleep] battery %lu mV, low-battery deep sleep", (unsigned long)batteryMv);
     sendToNexusChannel(msg, strlen(msg), 0);
 
     lowBatterySleepPending = true;
@@ -131,7 +132,7 @@ void NexusModule::serviceReadyAnnounce()
         return;
     char msg[64];
     const uint32_t mv = powerStatus ? powerStatus->getBatteryVoltageMv() : 0;
-    snprintf(msg, sizeof(msg), "MESHTACORE: [Ready] awake after deep sleep, battery %lu mV", (unsigned long)mv);
+    snprintf(msg, sizeof(msg), MTC_NAME ": [Ready] awake after deep sleep, battery %lu mV", (unsigned long)mv);
     sendToNexusChannel(msg, strlen(msg), 0);
 }
 

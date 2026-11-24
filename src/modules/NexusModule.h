@@ -999,6 +999,8 @@ public:
     // Both helpers are no-ops if router or service is unavailable.
     bool sendToPhone(uint32_t to, uint32_t ch, uint32_t replyId, const char *msg, size_t len, bool asReaction = false, const meshtastic_MeshPacket *src = nullptr);
     bool sendToMeshPacket(uint32_t to, uint32_t ch, uint32_t replyId, const char *msg, size_t len, bool wantAck = false, bool reliable = true);
+    // Every reply payload is written here, so the firmware name (MTC_NAME, see FirmwareName.h) is spelled out once.
+    static void setReplyText(meshtastic_MeshPacket *p, const char *text, size_t length);
 
     // Queue a mesh reply via the PendingReply mechanism. The reply is sent
     // later by runOnce() with a randomised jitter (broadcast) or a 50ms
