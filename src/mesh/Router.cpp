@@ -53,7 +53,7 @@ static_assert(MESHTASTIC_AEAD_OVERHEAD == CryptoEngine::AEAD_TAG_SIZE,
 #ifdef ARCH_PORTDUINO
 // Portduino (native) targets can use dynamic memory pools with runtime-configurable sizes
 #define MAX_PACKETS                                                                                                              \
-    (MAX_RX_TOPHONE + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                                      \
+    (MAX_PHONE_PACKETS_IN_HAND + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                           \
      2) // max number of packets which can be in flight (either queued from reception or queued for sending)
 
 // Live in-flight packet bytes are tracked under "pktpool(live)" in the MemAudit breakdown
@@ -63,7 +63,7 @@ Allocator<meshtastic_MeshPacket> &packetPool = dynamicPool;
 // On STM32 and boards with PSRAM, there isn't enough heap left over for the rest of the firmware if we allocate this statically.
 // For now, make it dynamic again.
 #define MAX_PACKETS                                                                                                              \
-    (MAX_RX_TOPHONE + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                                      \
+    (MAX_PHONE_PACKETS_IN_HAND + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                           \
      2) // max number of packets which can be in flight (either queued from reception or queued for sending)
 
 // Live in-flight packet bytes are tracked under "pktpool(live)" in the MemAudit breakdown
@@ -72,7 +72,7 @@ Allocator<meshtastic_MeshPacket> &packetPool = dynamicPool;
 #else
 // Embedded targets use static memory pools with compile-time constants
 #define MAX_PACKETS_STATIC                                                                                                       \
-    (MAX_RX_TOPHONE + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                                      \
+    (MAX_PHONE_PACKETS_IN_HAND + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                           \
      2) // max number of packets which can be in flight (either queued from reception or queued for sending)
 
 // Static pool RAM is BSS, not heap; "pktpool(live)" still shows in-flight packet bytes

@@ -83,9 +83,11 @@ Allocator<meshtastic_QueueStatus> &queueStatusPool = staticQueueStatusPool;
 #include "Router.h"
 
 MeshService::MeshService()
+    : toPhoneQueue(MAX_RX_TOPHONE_BYTES)
 #ifdef ARCH_PORTDUINO
-    : toPhoneQueue(MAX_RX_TOPHONE), toPhoneQueueStatusQueue(MAX_RX_QUEUESTATUS_TOPHONE),
-      toPhoneMqttProxyQueue(MAX_RX_MQTTPROXY_TOPHONE), toPhoneClientNotificationQueue(MAX_RX_NOTIFICATION_TOPHONE)
+      ,
+      toPhoneQueueStatusQueue(MAX_RX_QUEUESTATUS_TOPHONE), toPhoneMqttProxyQueue(MAX_RX_MQTTPROXY_TOPHONE),
+      toPhoneClientNotificationQueue(MAX_RX_NOTIFICATION_TOPHONE)
 #endif
 {
     lastQueueStatus = {0, 0, 16, 0};
@@ -223,15 +225,10 @@ void MeshService::reloadOwner(bool shouldSave)
 NodeNum MeshService::getNodenumFromRequestId(uint32_t request_id)
 {
     NodeNum nodenum = 0;
-    for (int i = 0; i < toPhoneQueue.numUsed(); i++) {
-        meshtastic_MeshPacket *p = toPhoneQueue.dequeuePtr(0);
-        if (p->id == request_id) {
-            nodenum = p->to;
-            // make sure to continue this to make one full loop
-        }
-        // put it right back on the queue
-        toPhoneQueue.enqueue(p, 0);
-    }
+    toPhoneQueue.forEachHeader([&](const PhonePacketQueue::FrameHeader &frame) {
+        if (frame.id == request_id)
+            nodenum = frame.to; // the newest match wins, as it always has
+    });
     return nodenum;
 }
 
@@ -244,27 +241,18 @@ void MeshService::reconcilePendingRxTimes()
         return;
     const uint32_t nowUptimeSecs = Time::getUptimeSecs();
 
-    // Rotate the queue once. TypedQueue is strictly FIFO on both backends, so dequeueing and
-    // re-enqueueing every element in turn leaves the delivery order unchanged.
-    for (int remaining = toPhoneQueue.numUsed(); remaining > 0; remaining--) {
-        meshtastic_MeshPacket *p = toPhoneQueue.dequeuePtr(0);
-        if (!p) // drained from under us - nothing left to rotate
-            break;
-        if (!p->has_rx_time) {
-            // Both stamps are monotonic uptime seconds, so the elapsed term is exact at any age.
-            // If it somehow exceeds the epoch, leave the packet un-dated rather than pre-1970.
-            const uint32_t elapsedSecs = nowUptimeSecs - p->rx_time;
-            if (elapsedSecs < nowEpoch) {
-                p->rx_time = nowEpoch - elapsedSecs;
-                p->has_rx_time = true;
-            }
+    // rx_time lives in each frame's header, so it is rewritten in place without decoding the packet.
+    toPhoneQueue.forEachHeader([&](PhonePacketQueue::FrameHeader &frame) {
+        if (frame.hasRxTime)
+            return;
+        // Both stamps are monotonic uptime seconds, so the elapsed term is exact at any age.
+        // If it somehow exceeds the epoch, leave the packet un-dated rather than pre-1970.
+        const uint32_t elapsedSecs = nowUptimeSecs - frame.rxTime;
+        if (elapsedSecs < nowEpoch) {
+            frame.rxTime = nowEpoch - elapsedSecs;
+            frame.hasRxTime = true;
         }
-        if (!toPhoneQueue.enqueue(p, 0)) { // mirrors sendToPhone()'s degrade-on-failure path
-            LOG_CRIT("Requeue to toPhoneQueue failed");
-            releaseToPool(p);
-            fromNum++; // notify observers so the phone can resync
-        }
-    }
+    });
 }
 
 #if MESHTASTIC_ENABLE_FRAME_INJECTION
@@ -548,31 +536,33 @@ void MeshService::sendToPhone(meshtastic_MeshPacket *p)
 #endif
 #endif
 
-    if (toPhoneQueue.numFree() == 0) {
-        // ROUTING_APP is the phone's only delivery confirmation, so it displaces the oldest like
-        // text does. Gate the variant: decoded.portnum aliases encrypted.size in the union.
-        if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
-            (p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ||
-             p->decoded.portnum == meshtastic_PortNum_RANGE_TEST_APP || p->decoded.portnum == meshtastic_PortNum_ROUTING_APP)) {
-            LOG_WARN("ToPhone queue full, discard oldest");
-            meshtastic_MeshPacket *d = toPhoneQueue.dequeuePtr(0);
-            if (d)
-                releaseToPool(d);
-        } else {
-            LOG_WARN("ToPhone queue full, drop packet");
-            releaseToPool(p);
-            fromNum++; // Make sure to notify observers in case they are reconnected so they can get the packets
-            return;
-        }
-    }
+    toPhoneQueue.push(*p, phoneOverflowPolicy(*p));
+    releaseToPool(p); // the queue keeps an encoded copy
+    fromNum++;        // notify observers even on a drop, so a reconnected phone resyncs
+}
 
-    if (toPhoneQueue.enqueue(p, 0) == false) {
-        LOG_CRIT("Queue to toPhoneQueue failed");
-        releaseToPool(p);
-        fromNum++; // notify observers so phone can resync
-        return;
-    }
-    fromNum++;
+// ROUTING_APP is the phone's only delivery confirmation, so it displaces the oldest like text does.
+// Gate the variant: decoded.portnum aliases encrypted.size in the union.
+PhonePacketQueue::Overflow MeshService::phoneOverflowPolicy(const meshtastic_MeshPacket &p)
+{
+    const bool mayEvict = p.which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+                          (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP ||
+                           p.decoded.portnum == meshtastic_PortNum_RANGE_TEST_APP ||
+                           p.decoded.portnum == meshtastic_PortNum_ROUTING_APP);
+    return mayEvict ? PhonePacketQueue::Overflow::EvictOldest : PhonePacketQueue::Overflow::DropNew;
+}
+
+meshtastic_MeshPacket *MeshService::getForPhone()
+{
+    if (toPhoneQueue.isEmpty())
+        return nullptr;
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return nullptr; // pool exhausted: the packet stays queued for the next call
+    if (toPhoneQueue.pop(*p))
+        return p;
+    releaseToPool(p);
+    return nullptr;
 }
 
 void MeshService::sendMqttMessageToClientProxy(meshtastic_MqttClientProxyMessage *m)

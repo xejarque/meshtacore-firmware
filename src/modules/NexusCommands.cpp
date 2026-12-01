@@ -3967,27 +3967,37 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t hereFree = 0;
 #endif
 
+        // Packet pool and to-phone queue: what sizing MAX_TX_QUEUE and the queue budget needs measured on a node.
+        static char queues[72];
+        const auto pool = packetPool.usage();
+        const PhonePacketQueue &phone = service->phoneQueue();
+        snprintf(queues, sizeof(queues), "POOL %u/%u peak:%u refused:%u\nTOPHONE %u pkts %u/%uB",
+                 (unsigned)pool.live, (unsigned)packetPool.capacity(), (unsigned)pool.peak, (unsigned)pool.refused,
+                 (unsigned)phone.count(), (unsigned)phone.bytesUsed(), (unsigned)phone.budget());
+
         if (pTotal > 0) {
             uint32_t pUsed = (pTotal > pFree) ? (pTotal - pFree) : 0;
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM U:%lu F:%lu T:%lu\n"
                      "NEXUS bss:%u\n"
+                     "%s\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
                      (unsigned long)pUsed, (unsigned long)pFree, (unsigned long)pTotal,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), queues,
                      tn, (unsigned)hereFree);
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM n/a\n"
                      "NEXUS bss:%u\n"
+                     "%s\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), queues,
                      tn, (unsigned)hereFree);
         }
     }

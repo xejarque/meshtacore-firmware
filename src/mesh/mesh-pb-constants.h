@@ -38,6 +38,20 @@
 #endif
 #endif
 
+/// Packets the phone APIs hold between available() and getFromRadio(). They come from the packet pool, which keeps a slot
+/// for each; the packets still waiting stay encoded in the to-phone queue's byte budget.
+#ifndef MAX_PHONE_PACKETS_IN_HAND
+#define MAX_PHONE_PACKETS_IN_HAND 2
+#endif
+
+/// Byte budget of the to-phone queue. MAX_RX_TOPHONE pool slots used to hold the waiting packets whole; the budget is the
+/// RAM of the slots the pool no longer reserves, so it costs no more RAM and holds several encoded packets per slot.
+#ifndef MAX_RX_TOPHONE_BYTES
+#define MAX_RX_TOPHONE_BYTES                                                                                                     \
+    ((MAX_RX_TOPHONE > MAX_PHONE_PACKETS_IN_HAND ? MAX_RX_TOPHONE - MAX_PHONE_PACKETS_IN_HAND : 1) *                             \
+     sizeof(meshtastic_MeshPacket))
+#endif
+
 /// max number of QueueStatus packets which can be waiting for delivery to phone
 #ifndef MAX_RX_QUEUESTATUS_TOPHONE
 #define MAX_RX_QUEUESTATUS_TOPHONE 2

@@ -10,6 +10,7 @@
 #include "MeshRadio.h"
 #include "MeshTypes.h"
 #include "Observer.h"
+#include "PhonePacketQueue.h"
 #ifdef ARCH_PORTDUINO
 #include "PointerQueue.h"
 #else
@@ -39,15 +40,9 @@ class MeshService
     CallbackObserver<MeshService, const meshtastic::GPSStatus *> gpsObserver =
         CallbackObserver<MeshService, const meshtastic::GPSStatus *>(this, &MeshService::onGPSChanged);
 #endif
-    /// received packets waiting for the phone to process them
-    /// FIXME, change to a DropOldestQueue and keep a count of the number of dropped packets to ensure
-    /// we never hang because android hasn't been there in a while
+    /// received packets waiting for the phone to process them, encoded so a short text takes a short frame
     /// FIXME - save this to flash on deep sleep
-#ifdef ARCH_PORTDUINO
-    PointerQueue<meshtastic_MeshPacket> toPhoneQueue;
-#else
-    StaticPointerQueue<meshtastic_MeshPacket, MAX_RX_TOPHONE> toPhoneQueue;
-#endif
+    PhonePacketQueue toPhoneQueue;
 
     // keep list of QueueStatus packets to be send to the phone
 #ifdef ARCH_PORTDUINO
@@ -111,6 +106,9 @@ class MeshService
     /// UTF-8 under PB_VALIDATE_UTF8, etc.); other portnums pass through. Callers gate on the variant.
     static bool phonePayloadIsDecodable(const meshtastic_Data &decoded);
 
+    /// What a full to-phone queue does with p: texts and delivery confirmations evict the oldest, the rest are dropped.
+    static PhonePacketQueue::Overflow phoneOverflowPolicy(const meshtastic_MeshPacket &p);
+
     /// Called when some new packets have arrived from one of the radios
     Observable<uint32_t> fromNumChanged;
 
@@ -124,9 +122,13 @@ class MeshService
     /// Do idle processing (mostly processing messages which have been queued from the radio)
     void loop();
 
-    /// Return the next packet destined to the phone.  FIXME, somehow use fromNum to allow the phone to retry the
-    /// last few packets if needs to.
-    meshtastic_MeshPacket *getForPhone() { return toPhoneQueue.dequeuePtr(0); }
+    /// Return the next packet destined to the phone, in a pool packet the caller releases with releaseToPool(). Null when
+    /// nothing waits or the pool is exhausted: the packet then stays queued for the next call.
+    /// FIXME, somehow use fromNum to allow the phone to retry the last few packets if needs to.
+    meshtastic_MeshPacket *getForPhone();
+
+    /// The packets waiting for the phone, read-only: for diagnostics.
+    const PhonePacketQueue &phoneQueue() const { return toPhoneQueue; }
 
     /// Allows the bluetooth handler to free packets after they have been sent
     void releaseToPool(meshtastic_MeshPacket *p) { packetPool.release(p); }

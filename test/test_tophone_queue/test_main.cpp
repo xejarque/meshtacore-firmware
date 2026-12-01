@@ -1,3 +1,19 @@
+// Unit tests for the to-phone queue as MeshService drives it: MeshService::phoneOverflowPolicy(),
+// sendToPhone() and getForPhone() in src/mesh/MeshService.cpp. The byte-level mechanics of the queue
+// (packing, eviction, round trip) are pinned in test_phone_packet_queue.
+//
+// Why the behaviour is required:
+//  - An ACK/NAK (ROUTING_APP) is the phone's only delivery confirmation, and a text is what the user
+//    reads, so both must displace the oldest packet rather than be dropped when sustained downlink
+//    keeps the queue full (#11480). Anything else arriving at a full queue is dropped.
+//  - decoded.portnum aliases encrypted.size in the payload union, so a still-encrypted packet must
+//    never be classified from it.
+//  - The queue keeps packets encoded in the RAM of the pool slots it no longer reserves, so it must
+//    hold more short packets than the slot count it replaced, and hand each back in order.
+//
+// Regressions guarded: ACKs dropped on a busy downlink, an encrypted packet evicting the queue, and
+// a queue that is back to one packet per pool slot (no depth gained for the RAM spent).
+
 #include "MeshTypes.h"
 #include "TestUtil.h"
 #include <unity.h>
@@ -12,8 +28,8 @@
 #include <cstdlib>
 #include <vector>
 
-// Queue depth for the suite. MAX_RX_TOPHONE resolves to portduino_config.maxtophone, read when
-// MeshService constructs its queue.
+// Queue size for the suite, in old pool slots. MAX_RX_TOPHONE resolves to portduino_config.maxtophone,
+// read when MeshService sizes its byte budget.
 static const int TEST_QUEUE_LEN = 4;
 
 static MeshService *testService = nullptr;
@@ -21,35 +37,22 @@ static MeshService *savedService = nullptr;
 static int savedMaxToPhone = 0;
 static meshtastic_Config_DeviceConfig_RebroadcastMode savedRebroadcastMode;
 
-static meshtastic_MeshPacket basePacket(uint32_t id)
+static meshtastic_MeshPacket decodedPacket(uint32_t id, meshtastic_PortNum portnum)
 {
     meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
     p.from = 0x11223344;
     p.to = NODENUM_BROADCAST;
     p.id = id;
+    p.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    p.decoded.portnum = portnum;
     return p;
 }
 
-static void sendPacket(const meshtastic_MeshPacket &src)
+static void sendToPhone(uint32_t id, meshtastic_PortNum portnum)
 {
-    meshtastic_MeshPacket *p = packetPool.allocCopy(src);
+    meshtastic_MeshPacket *p = packetPool.allocCopy(decodedPacket(id, portnum));
     TEST_ASSERT_NOT_NULL(p);
     service->sendToPhone(p);
-}
-
-static void send(uint32_t id, meshtastic_PortNum portnum, uint32_t requestId = 0)
-{
-    meshtastic_MeshPacket src = basePacket(id);
-    src.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
-    src.decoded.portnum = portnum;
-    src.decoded.request_id = requestId;
-    sendPacket(src);
-}
-
-static void fillWith(meshtastic_PortNum portnum, uint32_t firstId)
-{
-    for (int i = 0; i < TEST_QUEUE_LEN; i++)
-        send(firstId + i, portnum);
 }
 
 /// Drain the queue, returning the delivered packet ids in order.
@@ -63,52 +66,46 @@ static std::vector<uint32_t> drainIds()
     return ids;
 }
 
-static void assertIds(const std::vector<uint32_t> &expected, const char *what)
+static bool evictsOldest(const meshtastic_MeshPacket &p)
 {
-    const std::vector<uint32_t> actual = drainIds();
-    TEST_ASSERT_EQUAL_INT_MESSAGE((int)expected.size(), (int)actual.size(), what);
-    for (size_t i = 0; i < expected.size(); i++)
-        TEST_ASSERT_EQUAL_UINT32_MESSAGE(expected[i], actual[i], what);
+    return MeshService::phoneOverflowPolicy(p) == PhonePacketQueue::Overflow::EvictOldest;
 }
 
-// An ACK/NAK is the phone's only delivery confirmation, so it must displace the oldest packet
-// rather than be dropped when sustained downlink keeps the queue full.
-static void test_routing_response_admitted_when_queue_full(void)
+static void test_routingResponse_evictsOldestWhenFull(void)
 {
-    fillWith(meshtastic_PortNum_TELEMETRY_APP, 1);
-    send(100, meshtastic_PortNum_ROUTING_APP, /*requestId=*/7);
-
-    assertIds({2, 3, 4, 100}, "oldest telemetry should have been evicted for the routing response");
+    TEST_ASSERT_TRUE(evictsOldest(decodedPacket(1, meshtastic_PortNum_ROUTING_APP)));
 }
 
-static void test_text_evicts_oldest_when_full(void)
+static void test_text_evictsOldestWhenFull(void)
 {
-    fillWith(meshtastic_PortNum_TELEMETRY_APP, 1);
-    send(200, meshtastic_PortNum_TEXT_MESSAGE_APP);
-
-    assertIds({2, 3, 4, 200}, "text should still evict the oldest packet");
+    TEST_ASSERT_TRUE(evictsOldest(decodedPacket(1, meshtastic_PortNum_TEXT_MESSAGE_APP)));
 }
 
-static void test_low_priority_packet_still_dropped_when_full(void)
+static void test_lowPriorityPacket_isDroppedWhenFull(void)
 {
-    fillWith(meshtastic_PortNum_TEXT_MESSAGE_APP, 1);
-    send(200, meshtastic_PortNum_TELEMETRY_APP);
-
-    assertIds({1, 2, 3, 4}, "a low-priority arrival should still be dropped on a full queue");
+    TEST_ASSERT_FALSE(evictsOldest(decodedPacket(1, meshtastic_PortNum_TELEMETRY_APP)));
 }
 
-// decoded.portnum aliases encrypted.size in the payload union, so a still-encrypted packet whose
-// ciphertext length happens to equal a privileged portnum must not be read as one.
-static void test_encrypted_packet_is_not_classified_by_portnum(void)
+static void test_encryptedPacket_isNotClassifiedByPortnum(void)
 {
-    fillWith(meshtastic_PortNum_TELEMETRY_APP, 1);
+    meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+    p.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    p.encrypted.size = meshtastic_PortNum_ROUTING_APP;
 
-    meshtastic_MeshPacket src = basePacket(300);
-    src.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
-    src.encrypted.size = meshtastic_PortNum_ROUTING_APP;
-    sendPacket(src);
+    TEST_ASSERT_FALSE(evictsOldest(p));
+}
 
-    assertIds({1, 2, 3, 4}, "an encrypted packet must not be classified from the aliased portnum");
+// Twice the old slot count of short packets: a queue sized in slots would have dropped half of them.
+static void test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced(void)
+{
+    const uint32_t sent = 2 * TEST_QUEUE_LEN;
+    for (uint32_t id = 1; id <= sent; id++)
+        sendToPhone(id, meshtastic_PortNum_TELEMETRY_APP);
+
+    const std::vector<uint32_t> ids = drainIds();
+    TEST_ASSERT_EQUAL_UINT32(sent, ids.size());
+    for (uint32_t i = 0; i < sent; i++)
+        TEST_ASSERT_EQUAL_UINT32(i + 1, ids[i]);
 }
 
 void setUp(void)
@@ -125,7 +122,7 @@ void setUp(void)
 
 void tearDown(void)
 {
-    drainIds(); // the queue owns its pointers; a failed assertion longjmps past any in-test drain
+    drainIds(); // a failed assertion longjmps past any in-test drain
     service = savedService;
     delete testService;
     testService = nullptr;
@@ -140,10 +137,11 @@ void setup()
 
     printf("\n=== toPhoneQueue overflow policy ===\n");
 
-    RUN_TEST(test_routing_response_admitted_when_queue_full);
-    RUN_TEST(test_text_evicts_oldest_when_full);
-    RUN_TEST(test_low_priority_packet_still_dropped_when_full);
-    RUN_TEST(test_encrypted_packet_is_not_classified_by_portnum);
+    RUN_TEST(test_routingResponse_evictsOldestWhenFull);
+    RUN_TEST(test_text_evictsOldestWhenFull);
+    RUN_TEST(test_lowPriorityPacket_isDroppedWhenFull);
+    RUN_TEST(test_encryptedPacket_isNotClassifiedByPortnum);
+    RUN_TEST(test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced);
 
     exit(UNITY_END());
 }
