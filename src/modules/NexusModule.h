@@ -1130,7 +1130,7 @@ private:
     void appendFCDSection_TELEMETRY();
     void appendFCDSection_CANNEDMSG();
     void appendFCDSection_AUDIO();
-    void appendFCDSection_REMOTEHW();
+    bool appendFCDSection_REMOTEHW();
     void appendFCDSection_NEIGHBORINFO();
     // v267: ScanI2CConsumer override. Called once from main.cpp:939 after the boot
     // I2C scan completes. Captures the device list into i2cScanResults before the

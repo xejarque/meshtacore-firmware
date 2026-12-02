@@ -4137,7 +4137,7 @@ void NexusModule::appendFCDSection_AUDIO()
     #undef FCD_LINE
 }
 
-void NexusModule::appendFCDSection_REMOTEHW()
+bool NexusModule::appendFCDSection_REMOTEHW()
 {
     auto &rh = moduleConfig.remote_hardware;
     #define FCD_LINE(...) do { char line[160]; snprintf(line, sizeof(line), __VA_ARGS__); appendPaging(line); } while(0)
@@ -4149,7 +4149,7 @@ void NexusModule::appendFCDSection_REMOTEHW()
     // line includes a name string. 256 bytes covers full pin description.
     for (size_t i = 0; i < rh.available_pins_count && i < 4; i++) {
         Scratch::Frame buffers(scratch);
-        NEXUS_TAKE_SCRATCH(buffers, char[256], line, return);
+        NEXUS_TAKE_SCRATCH(buffers, char[256], line, return false);
         snprintf(line, sizeof(line), "available_pins[%u]: gpio=%u name=%s\n",
                  (unsigned)i, (unsigned)rh.available_pins[i].gpio_pin,
                  rh.available_pins[i].name);
@@ -4157,6 +4157,7 @@ void NexusModule::appendFCDSection_REMOTEHW()
     }
     appendPaging("--\n");
     #undef FCD_LINE
+    return true;
 }
 
 void NexusModule::appendFCDSection_NEIGHBORINFO()

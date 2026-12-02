@@ -1636,17 +1636,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (*p != '\0') {
             int val = tokenInt(p);
             if (val >= 6 && val <= 1024) {
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 preamble_override = (uint16_t)val;
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Preamble Length set to %d. Applying in 5s...", val);
 
                 // Trigger radio re-init
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
+                pendingLoRaApplyAt = Time::getMillis() + 5000;
+                pendingLoRaConfig = true;
                 setIntervalFromNow(50);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Preamble (6-1024)");
@@ -1663,16 +1663,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = skipToken(cmd);
         if (*p != '\0') {
             if (strcasecmp(p, "RESET") == 0 || strcasecmp(p, "DEFAULT") == 0 || strcasecmp(p, "DEF") == 0) {
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 syncword_override = 0;
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word reset to default 0x2B. Applying in 5s...");
 
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
+                pendingLoRaApplyAt = Time::getMillis() + 5000;
+                pendingLoRaConfig = true;
                 setIntervalFromNow(50);
             } else {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
@@ -1692,16 +1692,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (endptr == p || val > 0xFF) {
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid SyncWord (0x00-0xFF, RESET)");
                 } else {
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     syncword_override = (uint8_t)val;
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word set to 0x%02X. Applying in 5s...", syncword_override);
 
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    pendingLoRaConfig = true;
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
+                    pendingLoRaApplyAt = Time::getMillis() + 5000;
+                    pendingLoRaConfig = true;
                     setIntervalFromNow(50);
                 }
 #endif // MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
@@ -5713,7 +5713,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         appendFCDSection_TELEMETRY();
         appendFCDSection_CANNEDMSG();
         appendFCDSection_AUDIO();
-        appendFCDSection_REMOTEHW();
+        if (!appendFCDSection_REMOTEHW())
+            return commandScratchFailure();
         appendFCDSection_NEIGHBORINFO();
         snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging full config dump...");
     }
