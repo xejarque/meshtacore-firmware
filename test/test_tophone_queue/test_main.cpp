@@ -11,7 +11,8 @@
 //  - The queue keeps packets encoded in the RAM of the pool slots it no longer reserves, so it must
 //    hold more short packets than the slot count it replaced, and hand each back in order.
 //
-// Regressions guarded: ACKs dropped on a busy downlink, an encrypted packet evicting the queue, and
+// Regressions guarded: ACKs dropped on a busy downlink, an encrypted packet evicting the queue, a
+// sendToPhone() that stops passing the policy to the queue (checked end to end on a full queue), and
 // a queue that is back to one packet per pool slot (no depth gained for the RAM spent).
 
 #include "MeshTypes.h"
@@ -26,6 +27,7 @@
 #include "platform/portduino/PortduinoGlue.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 // Queue size for the suite, in old pool slots. MAX_RX_TOPHONE resolves to portduino_config.maxtophone,
@@ -95,6 +97,61 @@ static void test_encryptedPacket_isNotClassifiedByPortnum(void)
     TEST_ASSERT_FALSE(evictsOldest(p));
 }
 
+static void sendBigToPhone(uint32_t id, meshtastic_PortNum portnum)
+{
+    meshtastic_MeshPacket src = decodedPacket(id, portnum);
+    src.decoded.payload.size = 200;
+    memset(src.decoded.payload.bytes, 'x', src.decoded.payload.size);
+    meshtastic_MeshPacket *p = packetPool.allocCopy(src);
+    TEST_ASSERT_NOT_NULL(p);
+    service->sendToPhone(p);
+}
+
+/// Fill the queue through sendToPhone() with 200-byte telemetry until one more would not fit; returns the last id sent.
+static uint32_t fillWithBigTelemetry()
+{
+    const PhonePacketQueue &queue = service->phoneQueue();
+    uint32_t id = 0;
+    size_t before;
+    do {
+        before = queue.count();
+        sendBigToPhone(++id, meshtastic_PortNum_TELEMETRY_APP);
+    } while (queue.count() > before);
+    return id - 1; // the last one was dropped by the full queue
+}
+
+static void assertDelivered(const std::vector<uint32_t> &expected, const char *what)
+{
+    const std::vector<uint32_t> ids = drainIds();
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(expected.size(), ids.size(), what);
+    for (size_t i = 0; i < expected.size(); i++)
+        TEST_ASSERT_EQUAL_UINT32_MESSAGE(expected[i], ids[i], what);
+}
+
+// End to end: sendToPhone() must hand the policy to the queue, so a routing response displaces the oldest.
+static void test_sendToPhone_routingResponseEvictsOldestOnAFullQueue(void)
+{
+    const uint32_t last = fillWithBigTelemetry();
+    TEST_ASSERT_GREATER_THAN_UINT32(1, last);
+    sendBigToPhone(100, meshtastic_PortNum_ROUTING_APP);
+
+    std::vector<uint32_t> expected;
+    for (uint32_t id = 2; id <= last; id++)
+        expected.push_back(id);
+    expected.push_back(100);
+    assertDelivered(expected, "the oldest telemetry should have made room for the routing response");
+}
+
+static void test_sendToPhone_telemetryIsDroppedOnAFullQueue(void)
+{
+    const uint32_t last = fillWithBigTelemetry();
+
+    std::vector<uint32_t> expected;
+    for (uint32_t id = 1; id <= last; id++)
+        expected.push_back(id);
+    assertDelivered(expected, "a telemetry arrival must not evict what is queued");
+}
+
 // Twice the old slot count of short packets: a queue sized in slots would have dropped half of them.
 static void test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced(void)
 {
@@ -142,6 +199,8 @@ void setup()
     RUN_TEST(test_lowPriorityPacket_isDroppedWhenFull);
     RUN_TEST(test_encryptedPacket_isNotClassifiedByPortnum);
     RUN_TEST(test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced);
+    RUN_TEST(test_sendToPhone_routingResponseEvictsOldestOnAFullQueue);
+    RUN_TEST(test_sendToPhone_telemetryIsDroppedOnAFullQueue);
 
     exit(UNITY_END());
 }

@@ -1092,6 +1092,16 @@ size_t PhoneAPI::getFromRadio(uint8_t *buf)
                 fromRadioScratch.packet = *packetForPhone;
                 releasePhonePacket();
             }
+        } else if (service->popForPhone(fromRadioScratch.packet)) {
+#ifdef MESHTASTIC_PHONEAPI_ACCESS_CONTROL
+            if (!getAdminAuthorized()) {
+                fromRadioScratch.packet = meshtastic_MeshPacket_init_zero; // Discard mesh traffic - unauthorized client
+            } else
+#endif
+            {
+                printPacket("phone downloaded packet", &fromRadioScratch.packet);
+                fromRadioScratch.which_payload_variant = meshtastic_FromRadio_packet_tag;
+            }
         } else if (replayPending()) {
             // No live packet pending - feed the phone one cached satellite-DB packet.
             // popReplayPacket advances through positions->telemetry->environment->status,
@@ -1822,9 +1832,8 @@ bool PhoneAPI::available()
 #endif
 #endif
 
-        if (!packetForPhone)
-            packetForPhone = service->getForPhone();
-        hasPacket = !!packetForPhone;
+        // Queued packets stay in the queue until getFromRadio() pops one straight into fromRadioScratch.
+        hasPacket = !!packetForPhone || service->hasPacketForPhone();
         if (hasPacket)
             return true;
         // Trailing replay drain - feeds cached satellite-DB packets alongside

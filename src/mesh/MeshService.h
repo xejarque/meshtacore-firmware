@@ -122,9 +122,12 @@ class MeshService
     /// Do idle processing (mostly processing messages which have been queued from the radio)
     void loop();
 
-    /// Return the next packet destined to the phone, in a pool packet the caller releases with releaseToPool(). Null when
-    /// nothing waits or the pool is exhausted: the packet then stays queued for the next call.
+    /// Move the next packet destined to the phone into out; false when none waits. Safe from any task: no pool involved.
     /// FIXME, somehow use fromNum to allow the phone to retry the last few packets if needs to.
+    bool popForPhone(meshtastic_MeshPacket &out) { return toPhoneQueue.pop(out); }
+    bool hasPacketForPhone() const { return !toPhoneQueue.isEmpty(); }
+
+    /// popForPhone() into a pool packet the caller releases with releaseToPool(); null when none waits or the pool is full.
     meshtastic_MeshPacket *getForPhone();
 
     /// The packets waiting for the phone, read-only: for diagnostics.

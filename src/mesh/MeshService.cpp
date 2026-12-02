@@ -83,7 +83,8 @@ Allocator<meshtastic_QueueStatus> &queueStatusPool = staticQueueStatusPool;
 #include "Router.h"
 
 MeshService::MeshService()
-    : toPhoneQueue(MAX_RX_TOPHONE_BYTES)
+    : toPhoneQueue(MAX_RX_TOPHONE_BYTES, MESHTASTIC_DYNAMIC_PACKET_POOL ? PhonePacketQueue::Storage::OnDemand
+                                                                         : PhonePacketQueue::Storage::Reserved)
 #ifdef ARCH_PORTDUINO
       ,
       toPhoneQueueStatusQueue(MAX_RX_QUEUESTATUS_TOPHONE), toPhoneMqttProxyQueue(MAX_RX_MQTTPROXY_TOPHONE),
@@ -554,12 +555,12 @@ PhonePacketQueue::Overflow MeshService::phoneOverflowPolicy(const meshtastic_Mes
 
 meshtastic_MeshPacket *MeshService::getForPhone()
 {
-    if (toPhoneQueue.isEmpty())
+    if (!hasPacketForPhone())
         return nullptr;
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
     if (!p)
         return nullptr; // pool exhausted: the packet stays queued for the next call
-    if (toPhoneQueue.pop(*p))
+    if (popForPhone(*p))
         return p;
     releaseToPool(p);
     return nullptr;

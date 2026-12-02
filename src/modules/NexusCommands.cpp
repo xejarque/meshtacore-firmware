@@ -3968,12 +3968,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
         // Packet pool and to-phone queue: what sizing MAX_TX_QUEUE and the queue budget needs measured on a node.
-        static char queues[72];
+        static char queues[56];
         const auto pool = packetPool.usage();
         const PhonePacketQueue &phone = service->phoneQueue();
-        snprintf(queues, sizeof(queues), "POOL %u/%u peak:%u refused:%u\nTOPHONE %u pkts %u/%uB",
-                 (unsigned)pool.live, (unsigned)packetPool.capacity(), (unsigned)pool.peak, (unsigned)pool.refused,
-                 (unsigned)phone.count(), (unsigned)phone.bytesUsed(), (unsigned)phone.budget());
+        const size_t poolSlots = packetPool.capacity(); // 0 for a heap-backed pool: no fixed slot count to show
+        const int poolLen = poolSlots ? snprintf(queues, sizeof(queues), "POOL %u/%u", (unsigned)pool.live, (unsigned)poolSlots)
+                                      : snprintf(queues, sizeof(queues), "POOL %u", (unsigned)pool.live);
+        snprintf(queues + poolLen, sizeof(queues) - poolLen, " pk:%u fail:%u\nPHONE %u %u/%uB", (unsigned)pool.peak,
+                 (unsigned)pool.refused, (unsigned)phone.count(), (unsigned)phone.bytesUsed(), (unsigned)phone.budget());
 
         if (pTotal > 0) {
             uint32_t pUsed = (pTotal > pFree) ? (pTotal - pFree) : 0;

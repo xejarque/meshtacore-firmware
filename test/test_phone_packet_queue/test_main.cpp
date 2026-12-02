@@ -13,6 +13,8 @@
 //  - rx_time lives in the frame header so MeshService::reconcilePendingRxTimes() can re-date a
 //    waiting packet without decoding it; the header must win over the copy encoded in the body.
 //
+//  - Where packets live on the heap, the queue takes RAM only while it holds packets (Storage::OnDemand).
+//
 // Regressions guarded: a lossy round trip (a field missing from the copy the phone downloads), a
 // queue that evicts on DropNew or evicts too few frames on EvictOldest and overruns its buffer,
 // and a re-dated rx_time that the phone never sees.
@@ -27,6 +29,8 @@
 
 namespace
 {
+
+constexpr auto RESERVED = PhonePacketQueue::Storage::Reserved;
 
 meshtastic_MeshPacket textPacket(uint32_t id, size_t payloadLen)
 {
@@ -59,7 +63,7 @@ uint32_t popId(PhonePacketQueue &queue)
 
 static void test_roundTrip_keepsEveryFieldThePhoneSees(void)
 {
-    PhonePacketQueue queue(1024);
+    PhonePacketQueue queue(1024, RESERVED);
     meshtastic_MeshPacket in = textPacket(42, 17);
     in.channel = 3;
     in.has_rx_time = true;
@@ -96,7 +100,7 @@ static void test_roundTrip_keepsEveryFieldThePhoneSees(void)
 
 static void test_pop_returnsPacketsInArrivalOrder(void)
 {
-    PhonePacketQueue queue(1024);
+    PhonePacketQueue queue(1024, RESERVED);
     for (uint32_t id = 1; id <= 5; id++)
         TEST_ASSERT_TRUE(queue.push(textPacket(id, 10), PhonePacketQueue::Overflow::DropNew));
 
@@ -109,7 +113,7 @@ static void test_pop_returnsPacketsInArrivalOrder(void)
 // The reason for the change: the budget of one old pool slot must hold several short texts.
 static void test_shortPackets_packSeveralPerPoolSlot(void)
 {
-    PhonePacketQueue queue(sizeof(meshtastic_MeshPacket));
+    PhonePacketQueue queue(sizeof(meshtastic_MeshPacket), RESERVED);
     while (queue.push(textPacket(queue.count() + 1, 40), PhonePacketQueue::Overflow::DropNew)) {
     }
 
@@ -119,7 +123,7 @@ static void test_shortPackets_packSeveralPerPoolSlot(void)
 static void test_dropNew_keepsQueuedPacketsWhenFull(void)
 {
     const meshtastic_MeshPacket sample = textPacket(1, 100);
-    PhonePacketQueue queue(3 * frameSizeOf(sample));
+    PhonePacketQueue queue(3 * frameSizeOf(sample), RESERVED);
     for (uint32_t id = 1; id <= 3; id++)
         TEST_ASSERT_TRUE(queue.push(textPacket(id, 100), PhonePacketQueue::Overflow::DropNew));
 
@@ -134,7 +138,7 @@ static void test_evictOldest_dropsAsManyFramesAsTheArrivalNeeds(void)
 {
     const meshtastic_MeshPacket small = textPacket(1, 10);
     const meshtastic_MeshPacket big = textPacket(9, 200);
-    PhonePacketQueue queue(frameSizeOf(big) + frameSizeOf(small));
+    PhonePacketQueue queue(frameSizeOf(big) + frameSizeOf(small), RESERVED);
     uint32_t id = 1;
     while (queue.push(textPacket(id, 10), PhonePacketQueue::Overflow::DropNew))
         id++;
@@ -152,7 +156,7 @@ static void test_evictOldest_dropsAsManyFramesAsTheArrivalNeeds(void)
 static void test_packetLargerThanBudget_isRefusedWithoutEvicting(void)
 {
     const meshtastic_MeshPacket big = textPacket(9, 200);
-    PhonePacketQueue queue(frameSizeOf(big) - 1);
+    PhonePacketQueue queue(frameSizeOf(big) - 1, RESERVED);
     TEST_ASSERT_TRUE(queue.push(textPacket(1, 10), PhonePacketQueue::Overflow::DropNew));
 
     TEST_ASSERT_FALSE(queue.push(big, PhonePacketQueue::Overflow::EvictOldest));
@@ -164,7 +168,7 @@ static void test_packetLargerThanBudget_isRefusedWithoutEvicting(void)
 // reconcilePendingRxTimes() re-dates a waiting packet through the header; the phone must get that date.
 static void test_headerRxTime_overridesTheEncodedOne(void)
 {
-    PhonePacketQueue queue(1024);
+    PhonePacketQueue queue(1024, RESERVED);
     meshtastic_MeshPacket in = textPacket(7, 10);
     in.has_rx_time = false;
     in.rx_time = 30; // uptime seconds placeholder
@@ -183,6 +187,21 @@ static void test_headerRxTime_overridesTheEncodedOne(void)
     TEST_ASSERT_EQUAL_UINT32(1700000000, out.rx_time);
 }
 
+// Where packets live on the heap (STM32WL, PSRAM boards, Portduino), the queue must cost nothing while empty, as the
+// packets it replaced did, and still hold the same packets in the same order as a reserved queue.
+static void test_onDemandQueue_takesRamOnlyWhileHoldingPackets(void)
+{
+    PhonePacketQueue queue(1024, PhonePacketQueue::Storage::OnDemand);
+    for (uint32_t id = 1; id <= 6; id++)
+        TEST_ASSERT_TRUE(queue.push(textPacket(id, 60), PhonePacketQueue::Overflow::DropNew));
+
+    for (uint32_t id = 1; id <= 6; id++)
+        TEST_ASSERT_EQUAL_UINT32(id, popId(queue));
+    TEST_ASSERT_EQUAL_UINT32(0, queue.bytesUsed());
+    TEST_ASSERT_TRUE(queue.push(textPacket(7, 10), PhonePacketQueue::Overflow::DropNew)); // grows again after the release
+    TEST_ASSERT_EQUAL_UINT32(7, popId(queue));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -197,6 +216,7 @@ void setup()
     RUN_TEST(test_evictOldest_dropsAsManyFramesAsTheArrivalNeeds);
     RUN_TEST(test_packetLargerThanBudget_isRefusedWithoutEvicting);
     RUN_TEST(test_headerRxTime_overridesTheEncodedOne);
+    RUN_TEST(test_onDemandQueue_takesRamOnlyWhileHoldingPackets);
     exit(UNITY_END());
 }
 

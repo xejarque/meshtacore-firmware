@@ -38,18 +38,16 @@
 #endif
 #endif
 
-/// Packets the phone APIs hold between available() and getFromRadio(). They come from the packet pool, which keeps a slot
-/// for each; the packets still waiting stay encoded in the to-phone queue's byte budget.
-#ifndef MAX_PHONE_PACKETS_IN_HAND
-#define MAX_PHONE_PACKETS_IN_HAND 2
+/// Byte budget of the to-phone queue: the RAM of the MAX_RX_TOPHONE packet-pool slots it replaced.
+#ifndef MAX_RX_TOPHONE_BYTES
+#define MAX_RX_TOPHONE_BYTES (MAX_RX_TOPHONE * sizeof(meshtastic_MeshPacket))
 #endif
 
-/// Byte budget of the to-phone queue. MAX_RX_TOPHONE pool slots used to hold the waiting packets whole; the budget is the
-/// RAM of the slots the pool no longer reserves, so it costs no more RAM and holds several encoded packets per slot.
-#ifndef MAX_RX_TOPHONE_BYTES
-#define MAX_RX_TOPHONE_BYTES                                                                                                     \
-    ((MAX_RX_TOPHONE > MAX_PHONE_PACKETS_IN_HAND ? MAX_RX_TOPHONE - MAX_PHONE_PACKETS_IN_HAND : 1) *                             \
-     sizeof(meshtastic_MeshPacket))
+/// Whether packets come from the heap rather than a static pool: there the to-phone queue takes its RAM on demand too.
+#if defined(ARCH_PORTDUINO) || defined(ARCH_STM32WL) || defined(BOARD_HAS_PSRAM)
+#define MESHTASTIC_DYNAMIC_PACKET_POOL 1
+#else
+#define MESHTASTIC_DYNAMIC_PACKET_POOL 0
 #endif
 
 /// max number of QueueStatus packets which can be waiting for delivery to phone
