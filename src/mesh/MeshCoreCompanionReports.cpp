@@ -9,6 +9,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -30,7 +31,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
 static const char *pathSenderName(uint32_t nodeNum)
@@ -500,8 +500,8 @@ bool MeshCoreCompanion::formatPingLine(const HeardPath &route, char *out, size_t
     out[0] = '\0';
 
     char tail[24];
-    const size_t tailLen = PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr,
-                                                  (int)route.rssi);
+    const size_t tailLen =
+        PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr, (int)route.rssi);
     size_t n = 0;
     auto add = [&](const char *fmt, auto... args) {
         if (n >= cap - 1)

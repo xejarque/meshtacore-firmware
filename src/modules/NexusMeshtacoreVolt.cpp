@@ -423,8 +423,8 @@ void NexusModule::configureVoltRule(uint8_t slot, const char *args)
     volt_triggered[slot - 1] = false;
 
     snprintf(replyMsg, sizeof(replyMsg),
-             MTC_NAME " VOLT: [%d] %u.%02uV %s %s [%s]%s%.16s configured (RAM). Run /mtc SAVE to persist.", slot,
-             targetMv / 1000, (targetMv % 1000) / 10, directionName(direction), actionName(action), channelName(channel),
+             MTC_NAME " VOLT: [%d] %u.%02uV %s %s [%s]%s%.16s configured (RAM). Run /mtc SAVE to persist.", slot, targetMv / 1000,
+             (targetMv % 1000) / 10, directionName(direction), actionName(action), channelName(channel),
              rule.command[0] ? " : " : "", rule.command);
 }
 

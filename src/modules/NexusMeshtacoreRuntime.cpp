@@ -4,8 +4,8 @@
 // fields (LPCOMP wake level, battery chemistry, ext flags, auto Zero-Hop masks), the Zero-Hop role defaults and the public
 // channel silence. They live here, not in NexusModule.cpp, so a merge of the jentastic upstream does not collide with them.
 
-#include "FirmwareName.h"
 #include "Channels.h"
+#include "FirmwareName.h"
 #include "NodeDB.h"
 #include "Power.h"
 #include "PowerFSM.h"

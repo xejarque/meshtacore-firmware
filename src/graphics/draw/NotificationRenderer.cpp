@@ -642,8 +642,7 @@ void NotificationRenderer::drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisp
     for (int i = firstOptionToShow; i < alertBannerOptions && linesShown < visibleTotalLines; i++, linesShown++) {
         const char *text = optionText(i, generatedLabels[linesShown], sizeof(generatedLabels[linesShown]));
         if (i == curSelected) {
-            snprintf(lineBuffer, sizeof(lineBuffer), (currentResolution == ScreenResolution::High) ? "> %s <" : ">%s<",
-                     text);
+            snprintf(lineBuffer, sizeof(lineBuffer), (currentResolution == ScreenResolution::High) ? "> %s <" : ">%s<", text);
             linePointers[linesShown] = lineBuffer;
         } else {
             linePointers[linesShown] = text;

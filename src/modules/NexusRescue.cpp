@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // See LICENSE for the full license text.
-#include "FirmwareName.h"
 #include "NexusRescue.h"
+#include "FirmwareName.h"
 
 #if HAS_NEXUS
 
