@@ -14,10 +14,14 @@
 //    waiting packet without decoding it; the header must win over the copy encoded in the body.
 //
 //  - Where packets live on the heap, the queue takes RAM only while it holds packets (Storage::OnDemand).
+//  - A short heap must cost as few packets as possible: a queue that could not reserve its budget keeps
+//    asking, growth settles for the exact size when the doubled one is refused, and an evicting push
+//    makes room inside the RAM already held.
 //
 // Regressions guarded: a lossy round trip (a field missing from the copy the phone downloads), a
 // queue that evicts on DropNew or evicts too few frames on EvictOldest and overruns its buffer,
-// and a re-dated rx_time that the phone never sees.
+// a re-dated rx_time that the phone never sees, and one failed allocation that stops deliveries
+// (ACKs included) until reboot or loses a text that eviction had room for.
 
 #include "TestUtil.h"
 #include "mesh/PhonePacketQueue.h"
@@ -31,6 +35,15 @@ namespace
 {
 
 constexpr auto RESERVED = PhonePacketQueue::Storage::Reserved;
+constexpr auto ON_DEMAND = PhonePacketQueue::Storage::OnDemand;
+
+// A heap that refuses any block larger than this.
+size_t largestBlock = SIZE_MAX;
+
+void *shortHeapRealloc(void *block, size_t bytes)
+{
+    return bytes <= largestBlock ? realloc(block, bytes) : nullptr;
+}
 
 meshtastic_MeshPacket textPacket(uint32_t id, size_t payloadLen)
 {
@@ -202,7 +215,65 @@ static void test_onDemandQueue_takesRamOnlyWhileHoldingPackets(void)
     TEST_ASSERT_EQUAL_UINT32(7, popId(queue));
 }
 
-void setUp(void) {}
+static void test_reservedQueueThatCouldNotReserve_takesRamLater(void)
+{
+    largestBlock = 0;
+    PhonePacketQueue queue(1024, RESERVED, shortHeapRealloc);
+    TEST_ASSERT_FALSE(queue.push(textPacket(1, 10), PhonePacketQueue::Overflow::DropNew));
+
+    largestBlock = SIZE_MAX;
+    TEST_ASSERT_TRUE(queue.push(textPacket(2, 10), PhonePacketQueue::Overflow::DropNew));
+
+    TEST_ASSERT_EQUAL_UINT32(1024, queue.budget());
+    TEST_ASSERT_EQUAL_UINT32(2, popId(queue));
+}
+
+static void test_growth_settlesForTheExactSizeWhenDoublingIsRefused(void)
+{
+    const size_t frame = frameSizeOf(textPacket(1, 100));
+    PhonePacketQueue queue(8 * frame, ON_DEMAND, shortHeapRealloc);
+    for (uint32_t id = 1; id <= 2; id++)
+        TEST_ASSERT_TRUE(queue.push(textPacket(id, 100), PhonePacketQueue::Overflow::DropNew));
+
+    largestBlock = 3 * frame; // doubling would ask for 4 frames
+    TEST_ASSERT_TRUE(queue.push(textPacket(3, 100), PhonePacketQueue::Overflow::DropNew));
+
+    TEST_ASSERT_EQUAL_UINT32(3, queue.count());
+}
+
+static void test_evictOldest_makesRoomInHeldRamWhenItCannotGrow(void)
+{
+    const size_t frame = frameSizeOf(textPacket(1, 100));
+    PhonePacketQueue queue(8 * frame, ON_DEMAND, shortHeapRealloc);
+    for (uint32_t id = 1; id <= 2; id++)
+        TEST_ASSERT_TRUE(queue.push(textPacket(id, 100), PhonePacketQueue::Overflow::DropNew));
+    largestBlock = 0;
+
+    TEST_ASSERT_TRUE(queue.push(textPacket(3, 100), PhonePacketQueue::Overflow::EvictOldest));
+
+    TEST_ASSERT_EQUAL_UINT32(2, queue.count());
+    TEST_ASSERT_EQUAL_UINT32(2, popId(queue));
+    TEST_ASSERT_EQUAL_UINT32(3, popId(queue));
+}
+
+static void test_queueThatCannotGrow_keepsItsPacketsWhenRoomCannotBeMade(void)
+{
+    PhonePacketQueue queue(1024, ON_DEMAND, shortHeapRealloc);
+    TEST_ASSERT_TRUE(queue.push(textPacket(1, 10), PhonePacketQueue::Overflow::DropNew));
+    largestBlock = 0;
+
+    TEST_ASSERT_FALSE(queue.push(textPacket(2, 10), PhonePacketQueue::Overflow::DropNew));
+    TEST_ASSERT_FALSE(queue.push(textPacket(3, 200), PhonePacketQueue::Overflow::EvictOldest)); // never fits what is held
+
+    TEST_ASSERT_EQUAL_UINT32(1, queue.count());
+    TEST_ASSERT_EQUAL_UINT32(1, popId(queue));
+}
+
+void setUp(void)
+{
+    largestBlock = SIZE_MAX;
+}
+
 void tearDown(void) {}
 
 void setup()
@@ -217,6 +288,10 @@ void setup()
     RUN_TEST(test_packetLargerThanBudget_isRefusedWithoutEvicting);
     RUN_TEST(test_headerRxTime_overridesTheEncodedOne);
     RUN_TEST(test_onDemandQueue_takesRamOnlyWhileHoldingPackets);
+    RUN_TEST(test_reservedQueueThatCouldNotReserve_takesRamLater);
+    RUN_TEST(test_growth_settlesForTheExactSizeWhenDoublingIsRefused);
+    RUN_TEST(test_evictOldest_makesRoomInHeldRamWhenItCannotGrow);
+    RUN_TEST(test_queueThatCannotGrow_keepsItsPacketsWhenRoomCannotBeMade);
     exit(UNITY_END());
 }
 

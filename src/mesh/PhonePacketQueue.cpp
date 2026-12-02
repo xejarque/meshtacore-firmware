@@ -3,16 +3,14 @@
 #include "DebugConfiguration.h"
 #include "mesh-pb-constants.h"
 
-#include <cstdlib>
 #include <cstring>
 #include <pb_encode.h>
 
-PhonePacketQueue::PhonePacketQueue(size_t budgetBytes, Storage storage) : storageMode(storage), limit(budgetBytes)
+PhonePacketQueue::PhonePacketQueue(size_t budgetBytes, Storage storage, Reallocate reallocateBuffer)
+    : storageMode(storage), limit(budgetBytes), reallocate(reallocateBuffer)
 {
-    if (storageMode == Storage::Reserved && !ensureAllocated(limit)) {
-        LOG_ERROR("ToPhone queue: no RAM for its %u B budget", (unsigned)limit);
-        limit = 0;
-    }
+    if (storageMode == Storage::Reserved && !ensureAllocated(limit))
+        LOG_ERROR("ToPhone queue: could not reserve its budget, taking RAM as packets arrive");
 }
 
 PhonePacketQueue::~PhonePacketQueue()
@@ -36,7 +34,9 @@ bool PhonePacketQueue::push(const meshtastic_MeshPacket &p, Overflow overflow)
         LOG_WARN("ToPhone queue: %u B packet is larger than the %u B queue", (unsigned)needed, (unsigned)limit);
         return false;
     }
-    if (!ensureAllocated(used + needed < limit ? used + needed : limit) || !makeRoom(needed, overflow))
+    const size_t wanted = used + needed < limit ? used + needed : limit;
+    const size_t capacity = ensureAllocated(wanted) ? limit : allocated; // short on RAM: make room in what is held
+    if (!makeRoom(needed, overflow, capacity))
         return false;
 
     const FrameHeader header = {p.id, p.to, p.rx_time, static_cast<uint16_t>(bodyLen), p.has_rx_time};
@@ -45,8 +45,8 @@ bool PhonePacketQueue::push(const meshtastic_MeshPacket &p, Overflow overflow)
         return false;
     }
     writeHeader(used, header);
-    used += needed;
-    frames++;
+    used = used + needed; // plain load and store: an atomic add needs libatomic on Cortex-M0+
+    frames = frames + 1;
     return true;
 }
 
@@ -87,16 +87,16 @@ size_t PhonePacketQueue::nextFrame(size_t offset) const
     return offset + frameSize(readHeader(offset).bodyLen);
 }
 
-bool PhonePacketQueue::makeRoom(size_t needed, Overflow overflow)
+bool PhonePacketQueue::makeRoom(size_t needed, Overflow overflow, size_t capacity)
 {
-    if (limit - used >= needed)
+    if (used + needed <= capacity)
         return true;
-    if (overflow == Overflow::DropNew) {
+    if (overflow == Overflow::DropNew || needed > capacity) {
         LOG_WARN("ToPhone queue full, drop packet");
         return false;
     }
     LOG_WARN("ToPhone queue full, discard oldest");
-    while (limit - used < needed)
+    while (used + needed > capacity)
         dropOldest();
     return true;
 }
@@ -105,13 +105,19 @@ bool PhonePacketQueue::ensureAllocated(size_t bytes)
 {
     if (bytes <= allocated)
         return true;
-    if (bytes < 2 * allocated) // grow geometrically, so filling the queue costs few reallocations
-        bytes = 2 * allocated < limit ? 2 * allocated : limit;
-    auto *grown = static_cast<uint8_t *>(realloc(buffer, bytes));
-    if (!grown) {
-        LOG_WARN("ToPhone queue: no RAM to grow to %u B, drop packet", (unsigned)bytes);
+    const size_t doubled = 2 * allocated < limit ? 2 * allocated : limit;
+    // Grow geometrically, so filling the queue costs few reallocations; settle for the exact size on a short heap.
+    if ((doubled > bytes && resizeBuffer(doubled)) || resizeBuffer(bytes))
+        return true;
+    LOG_WARN("ToPhone queue: no RAM to grow to %u B", (unsigned)bytes);
+    return false;
+}
+
+bool PhonePacketQueue::resizeBuffer(size_t bytes)
+{
+    auto *grown = static_cast<uint8_t *>(reallocate(buffer, bytes));
+    if (!grown)
         return false;
-    }
     buffer = grown;
     allocated = bytes;
     return true;
@@ -121,8 +127,8 @@ void PhonePacketQueue::dropOldest()
 {
     const size_t oldest = nextFrame(0);
     memmove(buffer, buffer + oldest, used - oldest);
-    used -= oldest;
-    frames--;
+    used = used - oldest;
+    frames = frames - 1;
 }
 
 void PhonePacketQueue::releaseIfDrained()
