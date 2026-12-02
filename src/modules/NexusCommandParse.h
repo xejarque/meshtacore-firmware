@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -133,15 +134,19 @@ inline bool parseUInt(const char *p, uint32_t &out, uint32_t maxValue = UINT32_M
     return true;
 }
 
-// Plain decimals only (see parseDecimal()): an exponent, inf or nan is refused like any other non-number.
+// Decimal input with an optional exponent; non-finite results are rejected.
 inline bool parseFloat(const char *p, float &out, float minValue, float maxValue)
 {
     p = skipSpaces(p);
     if (*p == '\0')
         return false;
     const char *end = nullptr;
-    const float v = static_cast<float>(parseDecimal(p, &end));
-    if (end == p || *skipSpaces(end) != '\0' || !(v >= minValue && v <= maxValue))
+    bool underflow;
+    const double parsed = parseScientificDecimal(p, &end, &underflow);
+    if (end == p || *skipSpaces(end) != '\0' || underflow || !(parsed >= -FLT_MAX && parsed <= FLT_MAX))
+        return false;
+    const float v = static_cast<float>(parsed);
+    if ((parsed != 0 && v == 0) || !(v >= minValue && v <= maxValue))
         return false;
     out = v;
     return true;
