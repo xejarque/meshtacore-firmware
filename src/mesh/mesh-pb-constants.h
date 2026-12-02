@@ -38,6 +38,18 @@
 #endif
 #endif
 
+/// Byte budget of the to-phone queue: the RAM of the MAX_RX_TOPHONE packet-pool slots it replaced.
+#ifndef MAX_RX_TOPHONE_BYTES
+#define MAX_RX_TOPHONE_BYTES (MAX_RX_TOPHONE * sizeof(meshtastic_MeshPacket))
+#endif
+
+/// Whether packets come from the heap rather than a static pool: there the to-phone queue takes its RAM on demand too.
+#if defined(ARCH_PORTDUINO) || defined(ARCH_STM32WL) || defined(BOARD_HAS_PSRAM)
+#define MESHTASTIC_DYNAMIC_PACKET_POOL 1
+#else
+#define MESHTASTIC_DYNAMIC_PACKET_POOL 0
+#endif
+
 /// max number of QueueStatus packets which can be waiting for delivery to phone
 #ifndef MAX_RX_QUEUESTATUS_TOPHONE
 #define MAX_RX_QUEUESTATUS_TOPHONE 2

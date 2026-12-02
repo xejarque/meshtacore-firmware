@@ -3967,27 +3967,39 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t hereFree = 0;
 #endif
 
+        // Packet pool and to-phone queue: what sizing MAX_TX_QUEUE and the queue budget needs measured on a node.
+        static char queues[56];
+        const auto pool = packetPool.usage();
+        const PhonePacketQueue &phone = service->phoneQueue();
+        const size_t poolSlots = packetPool.capacity(); // 0 for a heap-backed pool: no fixed slot count to show
+        const int poolLen = poolSlots ? snprintf(queues, sizeof(queues), "POOL %u/%u", (unsigned)pool.live, (unsigned)poolSlots)
+                                      : snprintf(queues, sizeof(queues), "POOL %u", (unsigned)pool.live);
+        snprintf(queues + poolLen, sizeof(queues) - poolLen, " pk:%u fail:%u\nPHONE %u %u/%uB", (unsigned)pool.peak,
+                 (unsigned)pool.refused, (unsigned)phone.count(), (unsigned)phone.bytesUsed(), (unsigned)phone.budget());
+
         if (pTotal > 0) {
             uint32_t pUsed = (pTotal > pFree) ? (pTotal - pFree) : 0;
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM U:%lu F:%lu T:%lu\n"
                      "NEXUS bss:%u\n"
+                     "%s\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
                      (unsigned long)pUsed, (unsigned long)pFree, (unsigned long)pTotal,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), queues,
                      tn, (unsigned)hereFree);
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM n/a\n"
                      "NEXUS bss:%u\n"
+                     "%s\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), queues,
                      tn, (unsigned)hereFree);
         }
     }

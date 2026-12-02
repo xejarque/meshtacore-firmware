@@ -70,10 +70,10 @@ Allocator<meshtastic_MeshPacket> &packetPool = dynamicPool;
 static MemoryDynamic<meshtastic_MeshPacket> dynamicPool("pktpool(live)");
 Allocator<meshtastic_MeshPacket> &packetPool = dynamicPool;
 #else
-// Embedded targets use static memory pools with compile-time constants
+// Embedded targets use static memory pools with compile-time constants. Packets waiting for the phone are not here: the
+// to-phone queue holds them encoded, in the RAM of the MAX_RX_TOPHONE slots this pool used to keep for them.
 #define MAX_PACKETS_STATIC                                                                                                       \
-    (MAX_RX_TOPHONE + MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE +                                                                      \
-     2) // max number of packets which can be in flight (either queued from reception or queued for sending)
+    (MAX_RX_FROMRADIO + 2 * MAX_TX_QUEUE + 2) // max number of packets in flight (queued from reception or for sending)
 
 // Static pool RAM is BSS, not heap; "pktpool(live)" still shows in-flight packet bytes
 static MemoryPool<meshtastic_MeshPacket, MAX_PACKETS_STATIC> staticPool("pktpool(live)");

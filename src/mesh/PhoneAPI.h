@@ -84,8 +84,8 @@ class PhoneAPI
      */
     uint32_t fromRadioNum = 0;
 
-    /// We temporarily keep the packet here between the call to available and getFromRadio.  We will free it after the phone
-    /// downloads it
+    /// A Store & Forward history packet, kept from available() to getFromRadio() and then freed. Queued live packets are
+    /// popped straight into fromRadioScratch instead.
     meshtastic_MeshPacket *packetForPhone = NULL;
 
     // file transfer packets destined for phone. Push it to the queue then free it.
