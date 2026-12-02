@@ -4,8 +4,8 @@
 // live in RadioLibInterface (MeshCoreConfig); this file parses the operator's words and formats one reply. Like the other
 // tactical settings, a change is volatile until /mtc SAVE.
 
-#include "FirmwareName.h"
 #include "Channels.h"
+#include "FirmwareName.h"
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "Router.h"
@@ -23,8 +23,8 @@
 #include "modules/NexusMeshCoreFirewall.h"
 #include "modules/NexusMeshCoreKey.h"
 
+#include "mesh/MeshCoreNodeStore.h"     // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #include "mesh/MeshCoreRepeaterNames.h" // the compact entries the neighbour listings read
-#include "mesh/MeshCoreNodeStore.h" // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 #include "mesh/MeshCoreCompanion.h"
 #endif
@@ -106,8 +106,8 @@ static void formatAgo(uint32_t secs, char *out, size_t len)
 
 static bool isDirectNeighbor(const meshtastic_NodeInfoLite *n, uint32_t myNum)
 {
-    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) &&
-           n->has_hops_away && n->hops_away == 0 && n->last_heard != 0;
+    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) && n->has_hops_away && n->hops_away == 0 &&
+           n->last_heard != 0;
 }
 
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -130,7 +130,8 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
 }
 
 /// A neighbour listed from a compact table entry: its short name, or its key prefix when it announced none.
-[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs, uint32_t now)
+[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs,
+                                                                           uint32_t now)
 {
     NexusModule::DirectNeighborEntry entry = {};
     char name[MeshCoreRepeaterName::NAME_LEN + 1];
@@ -145,10 +146,12 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
     return entry;
 }
 
-[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum, const char *name)
+[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum,
+                                           const char *name)
 {
     for (size_t j = 0; j < count; j++)
-        if (entries[j].nodeNum == nodeNum || (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
+        if (entries[j].nodeNum == nodeNum ||
+            (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
             return true;
     return false;
 }
@@ -335,7 +338,7 @@ static void formatStats(const RadioLibInterface &radio, const char *arg, char *r
     if (full) {
         snprintf(reply, replyLen,
                  MTC_NAME " STATS:\nrxSeen %lu (fld:%lu dir:%lu dup:%lu drop:%lu)\ntxRelayed %lu txDrop %lu\nAirtime tx:%lums "
-                 "rx:%lums\nDefer ch:%lu rad:%lu | DM rx:%lu tx:%lu ack:%lu to:%lu",
+                          "rx:%lums\nDefer ch:%lu rad:%lu | DM rx:%lu tx:%lu ack:%lu to:%lu",
                  (unsigned long)relay.rxSeen, (unsigned long)relay.rxFlood, (unsigned long)relay.rxDirectForUs,
                  (unsigned long)relay.rxDup, (unsigned long)relay.rxDropped, (unsigned long)relay.txRelayed,
                  (unsigned long)relay.txDropped, (unsigned long)relay.txAirtimeMs, (unsigned long)relay.rxAirtimeMs,
@@ -443,8 +446,8 @@ static void addNodeDbNeighbors(NexusModule::DirectNeighborEntry *entries, size_t
     const uint32_t myNum = myNodeInfo.my_node_num != 0 ? myNodeInfo.my_node_num : nodeDB->getNodeNum();
     for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
         const meshtastic_NodeInfoLite *n = nodeDB->getMeshNodeByIndex(i);
-        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) ||
-            !n->has_hops_away || n->hops_away != 0 || n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
+        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) || !n->has_hops_away || n->hops_away != 0 ||
+            n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
             continue;
         const char *srcName = n->long_name[0] ? n->long_name : (n->short_name[0] ? n->short_name : "???");
         NexusModule::DirectNeighborEntry entry = {};
@@ -475,9 +478,10 @@ static void addRepeaterTableNeighbors(NexusModule::DirectNeighborEntry *entries,
 }
 #endif
 
-/// The MeshCore peers heard directly, into entries; false when this build has no MeshCore neighbour table.
-static bool collectMeshCoreNeighbors(meshtastic::nexus::ScratchArena &scratch, NexusModule::DirectNeighborEntry *entries,
-                                     size_t *count)
+enum class MeshCoreNeighborResult { Ready, Unavailable, OutOfMemory };
+
+static MeshCoreNeighborResult collectMeshCoreNeighbors(meshtastic::nexus::ScratchArena &scratch,
+                                                       NexusModule::DirectNeighborEntry *entries, size_t *count)
 {
     *count = 0;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -485,20 +489,21 @@ static bool collectMeshCoreNeighbors(meshtastic::nexus::ScratchArena &scratch, N
     addContactNeighbors(entries, count);
     addNodeDbNeighbors(entries, count); // before the table: the node DB has the whole name
     addRepeaterTableNeighbors(entries, count);
-    return true;
+    return MeshCoreNeighborResult::Ready;
 #elif MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS
     RadioLibInterface *radio = RadioLibInterface::instance;
     meshtastic::nexus::ScratchArena::Frame buffers(scratch);
-    auto &heard = buffers.take<MeshCoreRepeater::NeighborView[MeshCoreRepeater::NEIGHBOR_MAX]>(); // 8 B each: pointers into the relay table
+    NEXUS_TAKE_SCRATCH(buffers, MeshCoreRepeater::NeighborView[MeshCoreRepeater::NEIGHBOR_MAX], heard,
+                       return MeshCoreNeighborResult::OutOfMemory);
     *count = radio ? radio->getMeshCoreRepeater().copyNeighbors(heard, MeshCoreRepeater::NEIGHBOR_MAX) : 0;
     const uint32_t now = getTime(false);
     for (size_t i = 0; i < *count; i++)
         entries[i] = neighborFromEntry(*heard[i].node, heard[i].ageSecs, now);
-    return true;
+    return MeshCoreNeighborResult::Ready;
 #else
     (void)scratch;
     (void)entries;
-    return false;
+    return MeshCoreNeighborResult::Unavailable;
 #endif
 }
 
@@ -506,7 +511,10 @@ void NexusModule::formatMeshCoreNeighbors(char *reply, size_t replyLen)
 {
     DirectNeighborEntry *entries = neighborEntries;
     size_t count = 0;
-    if (!collectMeshCoreNeighbors(scratch, entries, &count)) {
+    const auto result = collectMeshCoreNeighbors(scratch, entries, &count);
+    if (result == MeshCoreNeighborResult::OutOfMemory)
+        return writeScratchFailure(reply, replyLen);
+    if (result == MeshCoreNeighborResult::Unavailable) {
         snprintf(reply, replyLen, "Vecinos MeshCore: companion off");
         return;
     }
@@ -544,7 +552,12 @@ void NexusModule::formatAllNeighbors(char *reply, size_t replyLen)
     DirectNeighborEntry *entries = neighborEntries;
     size_t count = collectMeshtasticNeighbors(entries);
     appendSection("Meshtastic", entries, count);
-    if (collectMeshCoreNeighbors(scratch, entries, &count))
+    const auto result = collectMeshCoreNeighbors(scratch, entries, &count);
+    if (result == MeshCoreNeighborResult::OutOfMemory) {
+        cancelPagingForScratchFailure();
+        return writeScratchFailure(reply, replyLen);
+    }
+    if (result == MeshCoreNeighborResult::Ready)
         appendSection("MeshCore", entries, count);
     snprintf(reply, replyLen, "Paging Vecinos...");
 }
@@ -596,8 +609,7 @@ void NexusModule::handleMeshCoreFavCommand(const char *args, char *reply, size_t
             formatHexPrefix(n.pub, hex, sizeof(hex));
             len += snprintf(list + len, sizeof(list) - len, "%s%s", len ? ", " : "", hex);
         });
-        snprintf(reply, replyLen, MTC_NAME ": FAV takes <hex_prefix> [ON|OFF]. %s%s", len ? "Kept: " : "No favourites yet",
-                 list);
+        snprintf(reply, replyLen, MTC_NAME ": FAV takes <hex_prefix> [ON|OFF]. %s%s", len ? "Kept: " : "No favourites yet", list);
         return;
     }
 
@@ -759,8 +771,7 @@ void NexusModule::finishMeshCoreDiscover()
 
     char body[NEXUS_MAX_REPLY_BODY];
     if (listed == 0) {
-        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)",
-                 (unsigned)(meshCoreDiscoverWindowMs / 1000));
+        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)", (unsigned)(meshCoreDiscoverWindowMs / 1000));
     } else {
         snprintf(body, sizeof(body), "Vecinos MeshCore (%u, %u nuevos):\n", (unsigned)listed, (unsigned)added);
         // One line per peer, built with the same renderer as VECINOS so both listings read alike.
@@ -882,8 +893,7 @@ static void setHybrid(RadioLibInterface &radio, const char *arg, bool signatureR
         return;
     }
     radio.setMeshCoreHybridSync(on);
-    snprintf(reply, replyLen, MTC_NAME ": hybrid sync %s%s", on ? "ON" : "OFF, MeshCore is not heard",
-             on ? "" : " until reboot");
+    snprintf(reply, replyLen, MTC_NAME ": hybrid sync %s%s", on ? "ON" : "OFF, MeshCore is not heard", on ? "" : " until reboot");
     warnIfUnsigned(signatureRequired, reply, replyLen);
 #else
     (void)radio;
@@ -905,7 +915,7 @@ static void formatKey(const char *hex, char *reply, size_t replyLen)
 void NexusModule::formatRegionTree(const MeshCoreRegionMap &map, char *reply, size_t replyLen)
 {
     Scratch::Frame buffers(scratch);
-    auto &tree = buffers.take<char[256]>();
+    NEXUS_TAKE_SCRATCH(buffers, char[256], tree, return writeScratchFailure(reply, replyLen));
     size_t len = map.exportTo(tree, sizeof(tree));
     if (len == 0) {
         snprintf(reply, replyLen, MTC_NAME " REGION: tree empty");
@@ -938,15 +948,15 @@ void NexusModule::handleRegionCommand(const char *args, char *reply, size_t repl
     if (subcmd[0] == '\0' || strcasecmp(subcmd, "TREE") == 0 || strcasecmp(subcmd, "SHOW") == 0) {
         formatRegionTree(map, reply, replyLen);
     } else if (strcasecmp(subcmd, "HELP") == 0) {
-        snprintf(
-            reply, replyLen,
-            MTC_NAME " REGION: TREE, LIST [ALLOWED|DENIED], GET <n>, PUT <n> [p], REMOVE <n>, ALLOWF <n>, DENYF <n>, HOME [n], "
-            "DEFAULT [n|<null>], DEF <tokens>, CLEAR, SAVE, LOAD");
+        snprintf(reply, replyLen,
+                 MTC_NAME
+                 " REGION: TREE, LIST [ALLOWED|DENIED], GET <n>, PUT <n> [p], REMOVE <n>, ALLOWF <n>, DENYF <n>, HOME [n], "
+                 "DEFAULT [n|<null>], DEF <tokens>, CLEAR, SAVE, LOAD");
     } else if (strcasecmp(subcmd, "LIST") == 0) {
         char mode[16];
         takeWord(rest, mode, sizeof(mode));
         Scratch::Frame buffers(scratch);
-        auto &listBuf = buffers.take<char[160]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[160], listBuf, return writeScratchFailure(reply, replyLen));
         if (strcasecmp(mode, "ALLOWED") == 0) {
             int count = map.exportNamesTo(listBuf, sizeof(listBuf), REGION_DENY_FLOOD, false);
             snprintf(reply, replyLen, MTC_NAME " REGION ALLOWED (%d): %s", count, count > 0 ? listBuf : "-none-");
@@ -1149,7 +1159,7 @@ void NexusModule::handleMeshCorePathCommand(const char *arg, char *reply, size_t
         return;
     }
     Scratch::Frame buffers(scratch);
-    auto &line = buffers.take<char[NEXUS_MAX_REPLY]>();
+    NEXUS_TAKE_SCRATCH(buffers, char[NEXUS_MAX_REPLY], line, return writeScratchFailure(reply, replyLen));
     if (meshCoreCompanion.formatRouteLine(*route, line, sizeof(line), 0.0f,
                                           MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI)) {
         snprintf(reply, replyLen, MTC_NAME ": %s › %s", contact->name, line);
@@ -1461,7 +1471,8 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
 
     if (word[0] == '\0' || strcasecmp(word, "HELP") == 0) {
         snprintf(reply, replyLen,
-                 MTC_NAME ": INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
+                 MTC_NAME
+                 ": INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
                  "HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
@@ -1548,7 +1559,8 @@ bool NexusModule::isMeshCorePing(const meshtastic_MeshPacket &mp, bool isPingDM)
     if (channels.isMeshCoreChannel((ChannelIndex)mp.channel))
         return true;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
-    if (isPingDM && (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
+    if (isPingDM &&
+        (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
         return true;
 #endif
     return false;
@@ -1626,8 +1638,7 @@ void NexusModule::handleMeshCorePpingCommand(const char *args, char *reply, size
     } else if (applyPpingSetting(args, true, MTC_NAME, reply, replyLen)) {
         // Shared reporting settings: see NexusCommands.cpp.
     } else {
-        snprintf(reply, replyLen,
-                 MTC_NAME ": PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
+        snprintf(reply, replyLen, MTC_NAME ": PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
     }
 }
 
@@ -1646,8 +1657,8 @@ void NexusModule::handleMeshCorePingSend(const char *target, char *reply, size_t
         return strncasecmp(target, word, n) == 0 && (target[n] == '\0' || target[n] == ' ');
     };
     static const char *const ppingWords[] = {"STATUS", "ON",     "OFF",     "CMD",     "TRIGGER", "EMOJI",
-                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",  "OM",
-                                             "SETHEX", "GETHEX", "DIRECT",  "IGNORE",  "REMOTE"};
+                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",
+                                             "OM",     "SETHEX", "GETHEX",  "DIRECT",  "IGNORE",  "REMOTE"};
     bool isPpingSetting = *target == '\0';
     for (const char *word : ppingWords)
         isPpingSetting = isPpingSetting || isPpingWord(word);

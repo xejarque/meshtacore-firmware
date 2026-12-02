@@ -685,7 +685,7 @@ void NexusModule::updateStats(const meshtastic_MeshPacket &mp) {
 
         if (port == meshtastic_PortNum_TELEMETRY_APP) {
             Scratch::Frame buffers(scratch);
-            auto &tele = buffers.take<meshtastic_Telemetry>();
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, tele, return);
             // init_zero == init_default for all nexus-used protos; memset is the
             // post-declaration equivalent. Used here because struct assignment from
             // a brace-enclosed initializer list isn't valid C++ (only at decl time).
@@ -712,7 +712,7 @@ void NexusModule::updateStats(const meshtastic_MeshPacket &mp) {
         }
         if (port == meshtastic_PortNum_POSITION_APP) {
             Scratch::Frame buffers(scratch);
-            auto &pos = buffers.take<meshtastic_Position>();
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Position, pos, return);
             memset(&pos, 0, sizeof(pos));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_Position_msg, &pos)) {
                 if (pos.location_source == meshtastic_Position_LocSource_LOC_MANUAL) nexus_pos_stats[0]++;
@@ -1261,7 +1261,7 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
                 // memset(0) at start keeps strlen() honest (snprintf-with-offset
                 // accumulation depends on finding '\0' at the previous l).
                 Scratch::Frame buffers(scratch);
-                auto &alertBuf = buffers.take<char[160]>();
+                NEXUS_TAKE_SCRATCH(buffers, char[160], alertBuf, return true);
                 memset(alertBuf, 0, sizeof(alertBuf));
                 auto fromNode = nodeDB->getMeshNode(mp.from);
                 const char *name = (fromNode && fromNode->long_name[0] != '\0') ? fromNode->long_name : "Unknown";
@@ -1300,7 +1300,7 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
                 // alert prints only the header + footer with no path info.
                 // See TraceRouteModule::startTraceRoute (line ~634) and allocReply
                 // (line ~511), both pb_encode_to_bytes with meshtastic_RouteDiscovery_msg.
-                auto &rd = buffers.take<meshtastic_RouteDiscovery>();
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_RouteDiscovery, rd, return true);
                 memset(&rd, 0, sizeof(rd));
                 if (!alertFull && pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_RouteDiscovery_msg, &rd)) {
                     bool hasForward = rd.route_count > 0;
@@ -1377,7 +1377,7 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
         // Metadata Request Alert
         if (meta_alert && mp.to == myNodeInfo.my_node_num && port == meshtastic_PortNum_ADMIN_APP) {
             Scratch::Frame buffers(scratch);
-            auto &admin = buffers.take<meshtastic_AdminMessage>();
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_AdminMessage, admin, return true);
             memset(&admin, 0, sizeof(admin));
             if (pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_AdminMessage_msg, &admin)) {
                 if (admin.which_payload_variant == meshtastic_AdminMessage_get_device_metadata_request_tag) {
@@ -1390,7 +1390,7 @@ bool NexusModule::shouldDropPacket(const meshtastic_MeshPacket &mp) {
 
                     if (shouldAlert) {
                         Scratch::Frame buffers(scratch);
-                        auto &alertBuf = buffers.take<char[160]>();
+                        NEXUS_TAKE_SCRATCH(buffers, char[160], alertBuf, return true);
                         memset(alertBuf, 0, sizeof(alertBuf));
                         auto fromNode = nodeDB->getMeshNode(mp.from);
                         const char *name = (fromNode && fromNode->long_name[0] != '\0') ? fromNode->long_name : "Unknown";
@@ -1916,7 +1916,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                         }
 
                         Scratch::Frame buffers(scratch);
-                        auto &rMsg = buffers.take<char[NEXUS_MAX_REPLY]>();
+                        NEXUS_TAKE_SCRATCH(buffers, char[NEXUS_MAX_REPLY], rMsg, return ProcessMessage::CONTINUE);
                         memset(rMsg, 0, sizeof(rMsg));
 
                 int l = 0;
@@ -1934,7 +1934,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                 const uint8_t targetSuffix = (uint8_t)(mp.relay_node & 0xFF);
                 if (hopsUsed > 0 && targetSuffix != 0) {
                     Scratch::Frame buffers(scratch);
-                    auto &relayNames = buffers.take<char[64]>();
+                    NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, return ProcessMessage::CONTINUE);
                     memset(relayNames, 0, sizeof(relayNames));
                     getRelayNames(relayNames, sizeof(relayNames), targetSuffix);
                     if (relayNames[0] != '\0') {
@@ -2186,7 +2186,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                             // ID/Name/MAC are DMs (isBroadcast=false), group is broadcast.
                             bool isGroup = (kind == TARGET_GROUP);
                             Scratch::Frame buffers(scratch);
-                            auto &scopeCmd = buffers.take<char[160]>();
+                            NEXUS_TAKE_SCRATCH(buffers, char[160], scopeCmd, if (isDM && !isGroup) sendScratchFailure({mp.from, mp.channel, mp.id, false, false}); return ProcessMessage::CONTINUE);
                             const char *finalCmd = applyCommandScope(scope, cmdStart, scopeCmd, sizeof(scopeCmd));
                             if (!finalCmd) {
                                 // Only a DM gets the refusal; a group command would make every member answer.
@@ -2206,7 +2206,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                         const char *cmdStart = cmdBuf + prefLen;
                         while(*cmdStart == ' ') cmdStart++;
                         Scratch::Frame buffers(scratch);
-                        auto &scopeCmd = buffers.take<char[160]>();
+                        NEXUS_TAKE_SCRATCH(buffers, char[160], scopeCmd, return ProcessMessage::CONTINUE);
                         const char *finalCmd = applyCommandScope(scope, cmdStart, scopeCmd, sizeof(scopeCmd));
                         if (!finalCmd) // a broadcast refusal stays silent: every node on the channel would answer
                             return ProcessMessage::CONTINUE;
@@ -2330,7 +2330,7 @@ ProcessMessage NexusModule::handleLocal(const meshtastic_MeshPacket &mp) {
     // broadcast rate limit must not fire on local commands. Routing/paging read mp.to
     // directly, so nothing is lost by not passing the broadcast flag here.
     Scratch::Frame buffers(scratch);
-    auto &scopeLocal = buffers.take<char[160]>();
+    NEXUS_TAKE_SCRATCH(buffers, char[160], scopeLocal, sendScratchFailure({local.from, mp.channel, mp.id, true, true}); return ProcessMessage::STOP);
     const char *finalTail = applyCommandScope(scope, shortTail, scopeLocal, sizeof(scopeLocal));
     if (!finalTail) {
         sendToPhone(local.from, mp.channel, mp.id, scopeRefusalText(scope), strlen(scopeRefusalText(scope)));
@@ -2524,7 +2524,7 @@ int32_t NexusModule::runOnce() {
     if (macro_running_cmd[0] != '\0' && Throttle::deadlinePassedAt(now, macro_next_step_at)) {
         // Find next command in sequence (delimited by ;)
         Scratch::Frame buffers(scratch);
-        auto &current_cmd = buffers.take<char[128]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[128], current_cmd, return 1000);
         memset(current_cmd, 0, sizeof(current_cmd));
         int i = 0;
         bool found_semi = false;
@@ -2684,9 +2684,9 @@ int32_t NexusModule::runOnce() {
                                (unsigned int)clientscan_target_id);
 
             Scratch::Frame buffers(scratch);
-            auto &relayNames = buffers.take<char[64]>();
-            auto &ryStr = buffers.take<char[32]>();
-            auto &line = buffers.take<char[64]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, sendScratchFailure(clientscanReply); return 1000);
+            NEXUS_TAKE_SCRATCH(buffers, char[32], ryStr, sendScratchFailure(clientscanReply); return 1000);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, sendScratchFailure(clientscanReply); return 1000);
             for(int i=0; i<clientscan_count; i++) {
                 auto &e = clientscan_db[i];
                 memset(relayNames, 0, sizeof(relayNames));
@@ -2769,7 +2769,7 @@ int32_t NexusModule::runOnce() {
 
             float sum = 0, minR = 0, maxR = -200.0f;
             Scratch::Frame buffers(scratch);
-            auto &rawList = buffers.take<char[128]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[128], rawList, finishNoiseScratchFailure(); return 1000);
             memset(rawList, 0, sizeof(rawList));
             for(int i=0; i<100; i++) {
                 sum += noise_samples[i];
@@ -4149,7 +4149,7 @@ void NexusModule::appendFCDSection_REMOTEHW()
     // line includes a name string. 256 bytes covers full pin description.
     for (size_t i = 0; i < rh.available_pins_count && i < 4; i++) {
         Scratch::Frame buffers(scratch);
-        auto &line = buffers.take<char[256]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[256], line, return);
         snprintf(line, sizeof(line), "available_pins[%u]: gpio=%u name=%s\n",
                  (unsigned)i, (unsigned)rh.available_pins[i].gpio_pin,
                  rh.available_pins[i].name);
@@ -4980,6 +4980,38 @@ void NexusModule::appendPaging(const char* entry) {
         pagingWindow.append(paging_buf, sizeof(paging_buf) - 4, segment, length);
     });
     paging_ptr = pagingWindow.size();
+}
+
+namespace {
+constexpr char SCRATCH_FAILURE[] = MTC_NAME ": Not enough free memory for this command.";
+}
+
+void NexusModule::cancelPagingForScratchFailure()
+{
+    paging_ptr = 0;
+    pagingCommand[0] = '\0';
+    pagingWindow.reset(0);
+}
+
+void NexusModule::sendScratchFailure(const ReplyContext &context)
+{
+    sendReply(context, SCRATCH_FAILURE, sizeof(SCRATCH_FAILURE) - 1);
+}
+
+void NexusModule::writeScratchFailure(char *reply, size_t length)
+{
+    snprintf(reply, length, "%s", SCRATCH_FAILURE);
+}
+
+void NexusModule::finishNoiseScratchFailure()
+{
+    if (freqscan_active) {
+        config.lora = freqscan_backup;
+        freqscan_active = false;
+        if (service)
+            service->configChanged.notifyObservers(nullptr);
+    }
+    sendScratchFailure(noiseReply);
 }
 
 bool NexusModule::sendReply(const ReplyContext &context, const char *message, size_t length, bool reliable)

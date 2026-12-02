@@ -738,18 +738,11 @@ static bool isChecksigReplyText(const char *text) {
            strncmp(text, "📄 " MTC_NAME " CHECKSIG", sizeof("📄 " MTC_NAME " CHECKSIG") - 1) == 0;
 }
 
-bool NexusModule::scratchCanServeCommand() const
-{
-    return scratch.room() >= NEXUS_SCRATCH_COMMAND_MAX || memGet.getMinFreeBlock() >= NEXUS_SCRATCH_COMMAND_MAX;
-}
-
 void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly, int redirect_depth) {
     if (!cmd) return;
     const char *refusal = nullptr;
     if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH)
         refusal = MTC_NAME ": Command nesting limit exceeded (max 3).";
-    else if (!scratchCanServeCommand())
-        refusal = MTC_NAME ": Not enough free memory for this command.";
     if (refusal) {
         ReplyContext context{mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
                              toPhoneOnly || (mp.to != myNodeInfo.my_node_num)};
@@ -757,6 +750,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         return;
     }
     const unsigned pagingGenerationBefore = pagingGeneration;
+    const auto commandScratchFailure = [&]() {
+        if (pagingRendering || pagingGeneration != pagingGenerationBefore)
+            cancelPagingForScratchFailure();
+        sendScratchFailure({mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
+                            toPhoneOnly || (mp.to != myNodeInfo.my_node_num)});
+    };
     struct CommandScope {
         NexusModule &module;
         const char *command;
@@ -1305,7 +1304,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), "ZH List (%s):\n", vlabel);
             int count = 0;
             Scratch::Frame buffers(scratch);
-            auto &names = buffers.take<char[32]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
             for(int i=0; i<256; i++) {
                 bool inList = zhMask ? ((zhMask[i / 8] & (1 << (i % 8))) != 0) : isZeroHopNode(i);
                 if (inList) {
@@ -1377,7 +1376,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(ptitle, sizeof(ptitle), "ZH List (%s)", vlabel);
             startPaging(to, mp.channel, replyId, ptitle);
             Scratch::Frame buffers(scratch);
-            auto &names = buffers.take<char[32]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
             int count = 0;
             for (int i = 0; i < 256; i++) {
                 bool inList = zhMask ? ((zhMask[i / 8] & (1 << (i % 8))) != 0) : isZeroHopNode(i);
@@ -1409,9 +1408,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             uint32_t to = (mp.to == myNodeInfo.my_node_num) ? mp.from : 0xFFFFFFFF;
             startPaging(to, mp.channel, replyId, "ZH Lists");
             Scratch::Frame buffers(scratch);
-            auto &names = buffers.take<char[32]>();
-            auto &hdr = buffers.take<char[48]>();
-            auto &foot = buffers.take<char[48]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[48], hdr, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[48], foot, return commandScratchFailure());
             const uint8_t *masks[3] = { zero_hop_mask, zero_hop_auto_router_mask, zero_hop_auto_client_mask };
             static const char *const labels[3] = { "manual", "router", "client" };
             const bool on[3] = { true, isZeroHopAutoRouterEnabled(), isZeroHopAutoClientEnabled() };
@@ -1644,7 +1643,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 pendingLoRaApplyAt = Time::getMillis() + 5000;
                 pendingLoRaConfig = true;
                 Scratch::Frame buffers(scratch);
-                auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
@@ -1670,7 +1669,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 pendingLoRaApplyAt = Time::getMillis() + 5000;
                 pendingLoRaConfig = true;
                 Scratch::Frame buffers(scratch);
-                auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
@@ -1699,7 +1698,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
                     pendingLoRaConfig = true;
                     Scratch::Frame buffers(scratch);
-                    auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
@@ -1864,7 +1863,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else if (!isRun && strcasecmp(sub, "LIST") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Macros");
             Scratch::Frame buffers(scratch);
-            auto &entry = buffers.take<char[150]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[150], entry, return commandScratchFailure());
             for (int j = 0; j < 4; j++) {
                 if (nexus_macros[j].name[0] != '\0') {
                     memset(entry, 0, sizeof(entry));
@@ -2010,8 +2009,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (*p == '\0' || strcasecmp(p, "LIST") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Signatures");
             Scratch::Frame buffers(scratch);
-            auto &buf = buffers.take<char[64]>();
-            auto &line = buffers.take<char[96]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], buf, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[96], line, return commandScratchFailure());
             for (int i = 0; i < 8; i++) {
                 memset(buf, 0, sizeof(buf));
                 SigFmt::render(&nexus_signatures[i], buf, sizeof(buf));
@@ -2227,8 +2226,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // No sub-command: build a single paged report with all sections.
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "FW STATUS");
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[160]>();
-            auto &sec = buffers.take<char[96]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[96], sec, return commandScratchFailure());
             memset(line, 0, sizeof(line));
             memset(sec, 0, sizeof(sec));
 
@@ -2721,7 +2720,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto files = getFiles("/", 1);
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "File List (LS)");
         Scratch::Frame buffers(scratch);
-        auto &entry = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], entry, return commandScratchFailure());
         for (const auto& f : files) {
             memset(entry, 0, sizeof(entry));
             snprintf(entry, sizeof(entry), "%.24s:%uB\n", f.file_name, (unsigned int)f.size_bytes);
@@ -2735,7 +2734,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*filename == ' ') filename++;
 
         Scratch::Frame buffers(scratch);
-        auto &path = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], path, return commandScratchFailure());
         if (!absolutePath(path, sizeof(path), filename)) {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
         } else if (FSCom.exists(path)) {
@@ -2754,7 +2753,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*filename == ' ') filename++;
 
         Scratch::Frame buffers(scratch);
-        auto &path = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], path, return commandScratchFailure());
         if (!absolutePath(path, sizeof(path), filename)) {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
         } else if (File f = FSCom.open(path, FILE_O_READ)) {
@@ -2861,8 +2860,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     isFull ? "Node Detail" : "NodeDB");
 
         Scratch::Frame buffers(scratch);
-        auto &b = buffers.take<char[250]>();
-        auto &entry = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[250], b, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[64], entry, return commandScratchFailure());
 
         for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
             auto n = nodeDB->getMeshNodeByIndex(i);
@@ -2996,11 +2995,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         size_t dlen = 0;
         Scratch::Frame buffers(scratch);
-        auto &buffer = buffers.take<unsigned char[512]>();
+        NEXUS_TAKE_SCRATCH(buffers, unsigned char[512], buffer, return commandScratchFailure());
         memset(buffer, 0, sizeof(buffer));
         if (nexus_base64_decode(buffer, sizeof(buffer), &dlen, url) == 0) {
             Scratch::Frame buffers(scratch);
-            auto &sc = buffers.take<meshtastic_SharedContact>(); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_SharedContact, sc, return commandScratchFailure()); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
             if (pb_decode_from_bytes(buffer, dlen, &meshtastic_SharedContact_msg, &sc)) {
                 if (addNode) {
                     nodeDB->addFromContact(sc);
@@ -3105,7 +3104,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         auto ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
         Scratch::Frame buffers(scratch);
-        auto &posBuf = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], posBuf, return commandScratchFailure());
         memset(posBuf, 0, sizeof(posBuf));
         snprintf(posBuf, sizeof(posBuf), "None");
         if (ourNode && nexus_has_position(ourNode)) {
@@ -3134,8 +3133,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const bool onOffOk = parseOnOff(valStr, onOff);
 
         Scratch::Frame buffers(scratch);
-        auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
-        auto &mc = buffers.take<meshtastic_ModuleConfig>(); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_ModuleConfig, mc, return commandScratchFailure()); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
 
         if (strncasecmp(p, "NI", 2) == 0) {
             pc.which_payload_variant = meshtastic_Config_device_tag;
@@ -3205,13 +3204,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     valid = false;
                 } else if (adminModule) {
                     Scratch::Frame buffers(scratch);
-                    auto &am = buffers.take<meshtastic_AdminMessage>(); am = meshtastic_AdminMessage meshtastic_AdminMessage_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_AdminMessage, am, return commandScratchFailure()); am = meshtastic_AdminMessage meshtastic_AdminMessage_init_default;
                     am.which_payload_variant = meshtastic_AdminMessage_set_fixed_position_tag;
                     am.set_fixed_position.latitude_i = (int32_t)(lat * 1e7);
                     am.set_fixed_position.longitude_i = (int32_t)(lon * 1e7);
                     am.set_fixed_position.time = getTime();
 
-                    auto &dummyPacket = buffers.take<meshtastic_MeshPacket>(); dummyPacket = meshtastic_MeshPacket meshtastic_MeshPacket_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_MeshPacket, dummyPacket, return commandScratchFailure()); dummyPacket = meshtastic_MeshPacket meshtastic_MeshPacket_init_default;
                     adminModule->handleReceivedProtobuf(dummyPacket, &am);
 
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Manual location set to %.5f,%.5f", lat, lon);
@@ -3245,7 +3244,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             if (node) {
                 // Construct SharedContact for serialization (Minimal)
                 Scratch::Frame buffers(scratch);
-                auto &sc = buffers.take<meshtastic_SharedContact>(); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_SharedContact, sc, return commandScratchFailure()); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
                 sc.node_num = node->num;
                 sc.has_user = true;
 
@@ -3259,7 +3258,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 sc.user.public_key.size = node->public_key.size;
                 memcpy(sc.user.public_key.bytes, node->public_key.bytes, node->public_key.size);
 
-                auto &buffer = buffers.take<uint8_t[256]>();
+                NEXUS_TAKE_SCRATCH(buffers, uint8_t[256], buffer, return commandScratchFailure());
                 memset(buffer, 0, sizeof(buffer));
                 memset(cmdBuf.b64, 0, sizeof(cmdBuf.b64));
                 pb_ostream_t stream = pb_ostream_from_buffer(buffer, sizeof(buffer));
@@ -3284,7 +3283,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, MTC_NAME " Infrastructure");
 
         Scratch::Frame buffers(scratch);
-        auto &line = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
         for (size_t i = 0; i < total; i++) {
             auto n = nodeDB->getMeshNodeByIndex(i);
             if (n && nexus_has_user(n)) {
@@ -3370,7 +3369,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // The three Telemetry structs come from the scratch arena: on the stack they pushed this handler to ~1.5 KB and a
         // REDIRECT into TELEMETRY overflowed the 4 KB nRF52 loopTask (Nexus-28006, 2026-09-17).
         Scratch::Frame buffers(scratch);
-        auto &dm = buffers.take<meshtastic_Telemetry>();
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, dm, return commandScratchFailure());
         if (meshtastic::getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
             const auto &d = dm.variant.device_metrics;
             int vLen = snprintf(metricsBuf + len, sizeof(metricsBuf) - len, "DB:%.2fV(%u%%)",
@@ -3381,7 +3380,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         // 3. Real-time Power (INA/MAX Hardware)
-        auto &pm = buffers.take<meshtastic_Telemetry>();
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, pm, return commandScratchFailure());
         if (meshtastic::getNexusPowerTelemetry(&pm) && pm.which_variant == meshtastic_Telemetry_power_metrics_tag) {
             auto &p = pm.variant.power_metrics;
             if (p.has_ch1_voltage) {
@@ -3414,7 +3413,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // See the static-storage tombstone above the `dm` declaration for
         // why this is static instead of stack-allocated. Same pattern,
         // same Nexus-28006 stack-overflow fix (2026-09-17 19:10 UTC).
-        auto &em = buffers.take<meshtastic_Telemetry>();
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure());
         if (meshtastic::getNexusEnvironmentTelemetry(&em) && em.which_variant == meshtastic_Telemetry_environment_metrics_tag) {
             auto &e = em.variant.environment_metrics;
             len += snprintf(metricsBuf + len, sizeof(metricsBuf) - len, "T:%.1fC H:%.0f%% P:%.2f\n",
@@ -3431,7 +3430,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     }
     else if (strcasecmp(cmd, "ENV") == 0) {
         Scratch::Frame buffers(scratch);
-        auto &em = buffers.take<meshtastic_Telemetry>(); em = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure()); em = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
         if (meshtastic::getNexusEnvironmentTelemetry(&em) && em.which_variant == meshtastic_Telemetry_environment_metrics_tag) {
             auto &e = em.variant.environment_metrics;
             memset(cmdBuf.envBuf, 0, sizeof(cmdBuf.envBuf));
@@ -3450,7 +3449,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     }
     else if (strcasecmp(cmd, "POWER") == 0) {
         Scratch::Frame buffers(scratch);
-        auto &m = buffers.take<meshtastic_Telemetry>(); m = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, m, return commandScratchFailure()); m = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
         bool hasLive = meshtastic::getNexusPowerTelemetry(&m);
 
         float v1 = 0, i1 = 0, v2 = 0, i2 = 0, v3 = 0, i3 = 0;
@@ -3502,7 +3501,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                      (unsigned int)c.ls_secs, (unsigned int)c.min_wake_secs);
         } else {
             Scratch::Frame buffers(scratch);
-            auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
             pc.which_payload_variant = meshtastic_Config_power_tag;
             pc.payload_variant.power = config.power;
             bool valid = true;
@@ -3554,7 +3553,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
         } else {
             Scratch::Frame buffers(scratch);
-            auto &nc = buffers.take<meshtastic_Config>(); nc = meshtastic_Config meshtastic_Config_init_default;
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, nc, return commandScratchFailure()); nc = meshtastic_Config meshtastic_Config_init_default;
             nc.which_payload_variant = meshtastic_Config_network_tag;
             nc.payload_variant.network = config.network;
             bool valid = true;
@@ -3601,7 +3600,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing new channel name");
         } else {
             Scratch::Frame buffers(scratch);
-            auto &ch = buffers.take<meshtastic_Channel>(); ch = channels.getByIndex(idx);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic: Identify Trusted Channels (Nexus/Nexus2)
             const char *trusted1 =
@@ -3647,7 +3646,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing PSK");
         } else {
             Scratch::Frame buffers(scratch);
-            auto &ch = buffers.take<meshtastic_Channel>(); ch = channels.getByIndex(idx);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic
             const char *trusted1 =
@@ -3709,7 +3708,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": No free channel slots");
             } else {
                 Scratch::Frame buffers(scratch);
-                auto &ch = buffers.take<meshtastic_Channel>(); ch = channels.getByIndex(freeIdx);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(freeIdx);
                 ch.index = freeIdx;
                 ch.role = meshtastic_Channel_Role_SECONDARY;
                 ch.has_settings = true;
@@ -3748,7 +3747,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
              snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - Cannot delete Primary (Index 0)");
         } else {
             Scratch::Frame buffers(scratch);
-            auto &ch = buffers.take<meshtastic_Channel>(); ch = channels.getByIndex(idx);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic
             const char *trusted1 =
@@ -4054,7 +4053,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "SearchKey Results");
             int matches = 0;
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[64]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
                 auto n = nodeDB->getMeshNodeByIndex(i);
                 if (n->public_key.size == 32 && memcmp(n->public_key.bytes, searchPK, 32) == 0) {
@@ -4121,7 +4120,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (role >= 0 && role <= (int)_meshtastic_Config_DeviceConfig_Role_MAX) {
                 Scratch::Frame buffers(scratch);
-                auto &c = buffers.take<meshtastic_Config>(); c = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_device_tag;
                 c.payload_variant.device = config.device;
                 c.payload_variant.device.role = (meshtastic_Config_DeviceConfig_Role)role;
@@ -4149,7 +4148,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
                 if (valid) {
                     Scratch::Frame buffers(scratch);
-                    auto &c = buffers.take<meshtastic_Config>(); c = meshtastic_Config meshtastic_Config_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                     c.which_payload_variant = meshtastic_Config_lora_tag;
                     c.payload_variant.lora = config.lora;
                     c.payload_variant.lora.fem_lna_mode = enable ? meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED : meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED;
@@ -4182,7 +4181,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const int8_t pwr = (int8_t)pwrI;
             if (pwrI >= -9 && pwrI <= 31) {
                 Scratch::Frame buffers(scratch);
-                auto &c = buffers.take<meshtastic_Config>(); c = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.tx_power = pwr;
@@ -4799,7 +4798,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     cron_table[i].value != v->cron_table[i].value ||
                     strncmp(cron_table[i].command, v->cron_table[i].command, 64) != 0) {
                     Scratch::Frame buffers(scratch);
-                    auto &line = buffers.take<char[160]>();
+                    NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
                     snprintf(line, sizeof(line),
                              "cron[%d]: RAM=%d/m%d/v%u/cmd='%.32s' Vault=%d/m%d/v%u/cmd='%.32s'",
                              i,
@@ -4957,7 +4956,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (strncmp(nexus_macros[i].name, v->macros[i].name, 12) != 0 ||
                     strncmp(nexus_macros[i].command, v->macros[i].command, 128) != 0) {
                     Scratch::Frame buffers(scratch);
-                    auto &line = buffers.take<char[160]>();
+                    NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
                     snprintf(line, sizeof(line),
                              "macro[%d]: RAM='%.12s'/'%.32s' Vault='%.12s'/'%.32s'",
                              i, nexus_macros[i].name, nexus_macros[i].command,
@@ -5158,7 +5157,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - IGNOREMQTT [ON|OFF]");
             } else {
                 Scratch::Frame buffers(scratch);
-                auto &c = buffers.take<meshtastic_Config>(); c = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.ignore_mqtt = enable;
@@ -5187,7 +5186,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (mode >= 0 && mode <= 5) {
                 Scratch::Frame buffers(scratch);
-                auto &c = buffers.take<meshtastic_Config>(); c = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_device_tag;
                 c.payload_variant.device = config.device;
                 c.payload_variant.device.rebroadcast_mode = (meshtastic_Config_DeviceConfig_RebroadcastMode)mode;
@@ -5363,7 +5362,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 pendingLoRaConfig = true;
                 pendingLoRaApplyAt = Time::getMillis() + 5000;
                 Scratch::Frame buffers(scratch);
-                auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
@@ -5423,7 +5422,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
                     Scratch::Frame buffers(scratch);
-                    auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
@@ -5502,7 +5501,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
                     Scratch::Frame buffers(scratch);
-                    auto &pc = buffers.take<meshtastic_Config>(); pc = meshtastic_Config meshtastic_Config_init_default;
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
@@ -5529,7 +5528,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
         uint8_t suffix = 0;
         Scratch::Frame buffers(scratch);
-        auto &names = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], names, return commandScratchFailure());
         memset(names, 0, sizeof(names));
         if (!parseHexByte(p, suffix)) {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - SRELAY <*hex>");
@@ -5830,7 +5829,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         char excluded[120];
         describeExcludedModules(getDeviceMetadata().excluded_modules, excluded, sizeof(excluded));
         Scratch::Frame buffers(scratch);
-        auto &buildLine = buffers.take<char[140]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[140], buildLine, return commandScratchFailure());
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Build");
         snprintf(buildLine, sizeof(buildLine), "Id: %s\nTgt: %s\nVer: %s\n", MTC_BUILD_ID_TEXT, optstr(APP_ENV),
                  optstr(APP_VERSION));
@@ -5922,7 +5921,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Hop Matrix");
         appendPaging("S\\U: 0 1 2 3 4 5 6 7\n");
         Scratch::Frame buffers(scratch);
-        auto &line = buffers.take<char[128]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[128], line, return commandScratchFailure());
         for (int s = 0; s < 8; s++) {
             memset(line, 0, sizeof(line));
             int l = snprintf(line, sizeof(line), "S%d: ", s);
@@ -5993,12 +5992,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto bytesSinceClear = [&](int i) -> uint32_t { return nexus_port_bytes[i]; };
 
         Scratch::Frame buffers(scratch);
-        auto &tLine = buffers.take<char[96]>();
-        auto &bytesBuf = buffers.take<char[32]>();
-        auto &rateBuf = buffers.take<char[48]>();
-        auto &pLine160 = buffers.take<char[160]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[96], tLine, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[32], bytesBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[48], rateBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[160], pLine160, return commandScratchFailure());
         struct PortEntry { uint8_t id; uint32_t pkts; uint32_t bytes; };
-        auto &sortKey = buffers.take<PortEntry>(); // single slot used as swap scratch
+        NEXUS_TAKE_SCRATCH(buffers, PortEntry, sortKey, return commandScratchFailure()); // single slot used as swap scratch
         memset(tLine, 0, sizeof(tLine));
         memset(bytesBuf, 0, sizeof(bytesBuf));
         if (have_window) {
@@ -6185,7 +6184,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // caps at 80). Truncate gracefully if the requested top-N
                 // would overflow — drop trailing rows rather than chop names.
                 Scratch::Frame buffers(scratch);
-                auto &smsg = buffers.take<char[128]>();
+                NEXUS_TAKE_SCRATCH(buffers, char[128], smsg, return commandScratchFailure());
                 size_t off2 = 0;
                 int n = snprintf(smsg + off2, sizeof(smsg) - off2, "PS:");
                 if (n > 0 && (size_t)n < sizeof(smsg) - off2) off2 += n;
@@ -6264,7 +6263,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 MTC_NAME " CR Stats:\nNo packets recorded.\nReset with /mtc CS (CLRSTATS).");
         } else {
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[64]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             size_t off = 0;
             int n = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " CR Stats:\n");
             if (n > 0) off += (size_t)n;
@@ -6302,7 +6301,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             bool changed = false;
             Scratch::Frame buffers(scratch);
-            auto &fixes = buffers.take<char[128]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[128], fixes, return commandScratchFailure());
             memset(fixes, 0, sizeof(fixes));
 
             // Long Name
@@ -6506,12 +6505,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto chByteSinceClear = [&](int i) -> uint32_t { return channel_bytes[i]; };
 
         Scratch::Frame buffers(scratch);
-        auto &tLine = buffers.take<char[96]>();
-        auto &bytesBuf = buffers.take<char[32]>();
-        auto &rateBuf = buffers.take<char[48]>();
-        auto &pLine128 = buffers.take<char[128]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[96], tLine, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[32], bytesBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[48], rateBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[128], pLine128, return commandScratchFailure());
         struct ChEntry { uint8_t id; uint32_t pkts; uint32_t bytes; };
-        auto &sortChKey = buffers.take<ChEntry>(); // single slot used as swap scratch
+        NEXUS_TAKE_SCRATCH(buffers, ChEntry, sortChKey, return commandScratchFailure()); // single slot used as swap scratch
         memset(tLine, 0, sizeof(tLine));
         memset(bytesBuf, 0, sizeof(bytesBuf));
         if (ch_have_window) {
@@ -6619,14 +6618,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Transport Stats");
         Scratch::Frame buffers(scratch);
-        auto &tLine = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], tLine, return commandScratchFailure());
         snprintf(tLine, sizeof(tLine), "Total Packets: %u\n", (unsigned int)total);
         appendPaging(tLine);
 
         for (int i = 0; i < 8; i++) {
             if (nexus_transport_stats[i] > 0) {
                 Scratch::Frame buffers(scratch);
-                auto &pLine = buffers.take<char[64]>();
+                NEXUS_TAKE_SCRATCH(buffers, char[64], pLine, return commandScratchFailure());
                 float pct = (total > 0) ? (float)nexus_transport_stats[i] * 100.0f / (float)total : 0.0f;
                 snprintf(pLine, sizeof(pLine), "%s: %u (%.1f%%)\n", transNames[i], (unsigned int)nexus_transport_stats[i], pct);
                 appendPaging(pLine);
@@ -6637,7 +6636,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     else if (kFirewallCommands && (strcasecmp(cmd, "FIREWALLSTATS") == 0 || strcasecmp(cmd, "FWS") == 0)) {
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Firewall Stats");
         Scratch::Frame buffers(scratch);
-        auto &line = buffers.take<char[96]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[96], line, return commandScratchFailure());
 
         // Aggregate totals for percentage calculations.
         // RL drops (rl_drop_*) are included here so the headline Drop%
@@ -6787,7 +6786,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = skipToken(cmd);
         uint32_t rid = strtoul((*p == '*') ? p + 1 : p, NULL, 16) & 0xFF;
         Scratch::Frame buffers(scratch);
-        auto &relayNames = buffers.take<char[64]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, return commandScratchFailure());
         memset(relayNames, 0, sizeof(relayNames));
         getRelayNames(relayNames, sizeof(relayNames), (uint8_t)rid);
         snprintf(replyMsg, sizeof(replyMsg), "Relay *%02x (%s) Stats:\nDirect: %u\nRelayed: %u\nTotal: %u",
@@ -6892,7 +6891,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                 // Insertion sort: primary desc by total, secondary asc by id (matches SCHS).
                 Scratch::Frame buffers(scratch);
-                auto &sortRyKey = buffers.take<RyEntry>();
+                NEXUS_TAKE_SCRATCH(buffers, RyEntry, sortRyKey, return commandScratchFailure());
                 for (int i = 1; i < activeCount; i++) {
                     sortRyKey = entries[i];
                     int j = i - 1;
@@ -6904,8 +6903,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     entries[j + 1] = sortRyKey;
                 }
 
-                auto &relayNames = buffers.take<char[32]>();
-                auto &entry = buffers.take<char[96]>();
+                NEXUS_TAKE_SCRATCH(buffers, char[32], relayNames, return commandScratchFailure());
+                NEXUS_TAKE_SCRATCH(buffers, char[96], entry, return commandScratchFailure());
                 uint32_t toShow = (uint32_t)requestedLimit < activeCount
                                   ? (uint32_t)requestedLimit : activeCount;
                 for (uint32_t n = 0; n < toShow; n++) {
@@ -6955,7 +6954,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t now = Time::getMillis() / 1000;
 
         Scratch::Frame buffers(scratch);
-        auto &entry = buffers.take<char[72]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[72], entry, return commandScratchFailure());
         for (int i = 0; i < requestedCount; i++) {
             int pos = (nexus_sigint_idx - 1 - i + 32) % 32;
             auto &e = nexus_sigint_log[pos];
@@ -7025,7 +7024,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         // Device Metrics (B%, BV)
         Scratch::Frame buffers(scratch);
-        auto &dm = buffers.take<meshtastic_Telemetry>();
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, dm, return commandScratchFailure());
         uint32_t bPct = 0;
         float bVolt = 0.0f;
         if (meshtastic::getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
@@ -7035,8 +7034,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         // Power & Env Telemetry (single compact line if present)
-        auto &pm = buffers.take<meshtastic_Telemetry>();
-        auto &em = buffers.take<meshtastic_Telemetry>();
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, pm, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure());
         char peBuf[96] = {0};
         int peLen = 0;
 
@@ -7124,7 +7123,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             l += snprintf(replyMsg + l, sizeof(replyMsg) - l, "(Direct)\n");
         } else {
             Scratch::Frame buffers(scratch);
-            auto &relayNames = buffers.take<char[64]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, return commandScratchFailure());
             memset(relayNames, 0, sizeof(relayNames));
             uint8_t targetSuffix = (uint8_t)(mp.relay_node & 0xFF);
             getRelayNames(relayNames, sizeof(relayNames), targetSuffix);
@@ -7305,7 +7304,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
 
                 Scratch::Frame buffers(scratch);
-                auto &user = buffers.take<meshtastic_User>(); user = meshtastic_User meshtastic_User_init_default;
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_User, user, return commandScratchFailure()); user = meshtastic_User meshtastic_User_init_default;
                 user.hw_model = node->hw_model;
                 user.is_licensed = nexus_is_licensed(node);
                 user.role = node->role;
@@ -7535,7 +7534,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "CRON Table");
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[64]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             for (int i = 0; i < 8; i++) {
                 if (!cron_table[i].active) continue;
                 memset(line, 0, sizeof(line));
@@ -7829,7 +7828,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
         Scratch::Frame buffers(scratch);
-        auto &infoLine = buffers.take<char[120]>();
+        NEXUS_TAKE_SCRATCH(buffers, char[120], infoLine, return commandScratchFailure());
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Info");
         snprintf(infoLine, sizeof(infoLine), "!%08x [%.8s] %s\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
                  (unsigned int)activeID, owner.short_name, getRoleName(config.device.role),
@@ -8021,11 +8020,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
         else if (strcasecmp(sub, "LIST") == 0) {
             Scratch::Frame buffers(scratch);
-            auto &buf = buffers.take<char[128]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[128], buf, return commandScratchFailure());
             memset(buf, 0, sizeof(buf));
             buf[0] = '\0';
             strcat(buf, "Watchlist:");
-            auto &entry = buffers.take<char[32]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[32], entry, return commandScratchFailure());
             int count = 0;
             for (int i = 0; i < 8; i++) {
                 if (targetWatchlist[i].nodeID != 0) {
@@ -8356,7 +8355,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             // Configuration Setters
             Scratch::Frame buffers(scratch);
-            auto &mc = buffers.take<meshtastic_ModuleConfig>(); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_ModuleConfig, mc, return commandScratchFailure()); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
             mc.which_payload_variant = meshtastic_ModuleConfig_traffic_management_tag;
             mc.payload_variant.traffic_management = moduleConfig.traffic_management;
             bool valid = true;
@@ -8558,7 +8557,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                 // Compact format — every appendPaging() is a LoRa packet, keep it tight.
                 startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "HSC WANTS");
                 Scratch::Frame buffers(scratch);
-                auto &line = buffers.take<char[160]>();
+                NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
                 snprintf(line, sizeof(line), MTC_NAME " HSC WANTS: user=%u want=%u cap=%u", (unsigned)userHop, (unsigned)want, (unsigned)cap);
                 appendPaging(line);
                 snprintf(line, sizeof(line), "POSITION:%u", (unsigned)cap); appendPaging(line);
@@ -8592,7 +8591,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "HOPSCALE");
 
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[160]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
             // 1. Header + status
             snprintf(line, sizeof(line),
                      MTC_NAME " HOPSCALE: status=%s  entries=%u/128 (%u%%)  samp=1/%u  filt=1/%u",
@@ -8689,7 +8688,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                         mp.channel, replyId, "NODES28");
 
             Scratch::Frame buffers(scratch);
-            auto &line = buffers.take<char[128]>();
+            NEXUS_TAKE_SCRATCH(buffers, char[128], line, return commandScratchFailure());
             size_t matched = 0;
 
             for (size_t i = 0; i < totalNodes; i++) {

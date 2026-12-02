@@ -28,11 +28,8 @@ namespace meshtastic {
 // Meshtastic carries 233 payload bytes; 230 leaves room for the "Pn: " part header.
 static constexpr size_t NEXUS_MAX_REPLY = 230;
 static constexpr size_t NEXUS_MAX_REPLY_BODY = NEXUS_MAX_REPLY - 1;
-// The deepest chain: an entry buffer (160 B), the CONFIG handler (1.3 KB) and the receive-path buffers a reply can wake
-// (0.6 KB). /mtcl RAM shows the peak; a buffer past it comes from the heap.
+// /mtcl RAM shows the peak in the arena; additional buffers come from the heap if available.
 static constexpr size_t NEXUS_SCRATCH_BYTES = 2048;
-// The most one command takes from the arena (CONFIG LOC: Config, ModuleConfig, AdminMessage and MeshPacket, ~1.4 KB).
-static constexpr size_t NEXUS_SCRATCH_COMMAND_MAX = 1536;
 
 // Nexus v66: Feature toggles (uint64 bitmask, persisted in NexusVault::features_mask).
 // Bit semantics — stable IDs; new bits append at the high end, never reuse a bit number.
@@ -614,6 +611,10 @@ public:
     uint32_t meshCoreDiscoverUntil = 0;
     uint32_t meshCoreDiscoverWindowMs = 0;
     bool sendReply(const ReplyContext &context, const char *message, size_t length, bool reliable = true);
+    void sendScratchFailure(const ReplyContext &context);
+    static void writeScratchFailure(char *reply, size_t length);
+    void finishNoiseScratchFailure();
+    void cancelPagingForScratchFailure();
 
     // Trace context
     bool trace_active = false;
@@ -1172,8 +1173,7 @@ private:
     // its handler runs.
     using Scratch = nexus::ScratchArena;
     nexus::FixedScratchArena<NEXUS_SCRATCH_BYTES> scratch;
-    /// Whether the arena, or the heap it spills to, can hold the most one command takes: a command is refused otherwise.
-    bool scratchCanServeCommand() const;
+
 
     // Deferred LoRa config (replaces blocking loop drain)
     uint32_t pendingLoRaApplyAt = 0; // 0 = inactive, >0 = millis() to apply

@@ -5,7 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace meshtastic::nexus {
+namespace meshtastic::nexus
+{
 
 ScratchArena::Frame::Frame(ScratchArena &owner) : arena(owner), mark(owner.used) {}
 
@@ -24,14 +25,14 @@ void *ScratchArena::Frame::takeZeroed(size_t size)
     void *memory = arena.fromBlock(size);
     if (!memory)
         memory = spill(size);
-    return memset(memory, 0, size);
+    return memory ? memset(memory, 0, size) : nullptr;
 }
 
 void *ScratchArena::Frame::spill(size_t size)
 {
-    auto *raw = static_cast<uint8_t *>(malloc(SPILL_HEADER + size));
+    auto *raw = static_cast<uint8_t *>(arena.allocate(SPILL_HEADER + size));
     if (!raw)
-        abort(); // commands are refused first (NexusModule::scratchCanServeCommand()); callers rely on a writable buffer
+        return nullptr;
     auto *head = reinterpret_cast<Spill *>(raw);
     head->next = spilled;
     spilled = head;

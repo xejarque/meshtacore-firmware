@@ -4,10 +4,10 @@
 // in NexusCommands.cpp, so a merge of the jentastic upstream does not collide with them: the dispatch chain in
 // handleNexusCommand() carries a single call to handleMeshtacoreCommand().
 
-#include "FirmwareName.h"
 #include "BootLoopGuard.h"
 #include "Channels.h"
 #include "FSCommon.h"
+#include "FirmwareName.h"
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "Power.h"
@@ -195,8 +195,8 @@ void NexusModule::handleSetUrlCommand(const char *url)
         url = hashPart + 1;
 
     Scratch::Frame buffers(scratch);
-    auto &buffer = buffers.take<unsigned char[256]>();
-    auto &set = buffers.take<meshtastic_ChannelSet>();
+    NEXUS_TAKE_SCRATCH(buffers, unsigned char[256], buffer, return writeScratchFailure(replyMsg, sizeof(replyMsg)));
+    NEXUS_TAKE_SCRATCH(buffers, meshtastic_ChannelSet, set, return writeScratchFailure(replyMsg, sizeof(replyMsg)));
     size_t dlen = 0;
     memset(&set, 0, sizeof(set));
     if (nexus_base64_decode(buffer, sizeof(buffer), &dlen, url) != 0 ||
@@ -205,7 +205,7 @@ void NexusModule::handleSetUrlCommand(const char *url)
         return;
     }
 
-    auto &notes = buffers.take<char[160]>();
+    NEXUS_TAKE_SCRATCH(buffers, char[160], notes, return writeScratchFailure(replyMsg, sizeof(replyMsg)));
     notes[0] = '\0';
     int applied = 0;
     for (pb_size_t i = 0; i < set.settings_count; i++) {
@@ -286,8 +286,8 @@ void NexusModule::handleChemCommand(const char *arg)
     }
     const bool nimhPack = battery_chemistry == (uint8_t)BatteryChemistry::NIMH;
     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": CHEM %s, full %u mV, cutoff %u mV per %s",
-             batteryChemistryName((BatteryChemistry)battery_chemistry), activeBatteryOcv[0],
-             activeBatteryOcv[NUM_OCV_POINTS - 1], nimhPack ? "3-cell pack" : "cell");
+             batteryChemistryName((BatteryChemistry)battery_chemistry), activeBatteryOcv[0], activeBatteryOcv[NUM_OCV_POINTS - 1],
+             nimhPack ? "3-cell pack" : "cell");
 }
 
 /// Appends the boot-loop and low-flash flags to a HEALTH reply of length len, while they fit.
@@ -321,7 +321,7 @@ void NexusModule::handleHealthCommand()
         snprintf(upBuf, sizeof(upBuf), "%uh %02um %02us", h, m, (unsigned)s);
 
     Scratch::Frame buffers(scratch);
-    auto &dm = buffers.take<meshtastic_Telemetry>();
+    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, dm, return writeScratchFailure(replyMsg, sizeof(replyMsg)));
     char batBuf[24] = "N/A";
     if (getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
         const auto &dev = dm.variant.device_metrics;
@@ -362,9 +362,10 @@ void NexusModule::handleHealthCommand()
     float txUtil = (airTime != NULL) ? airTime->utilizationTXPercent() : 0.0f;
     int32_t noise = (RadioLibInterface::instance) ? RadioLibInterface::instance->getAverageNoiseFloor() : -120;
 
-    int len = snprintf(replyMsg, sizeof(replyMsg),
-                       MTC_NAME " HEALTH:\nUp: %s\nBoot: %s\nBat: %s\nHeap: %s\nTemp: %.1fC\nChU: %.1f%% TxU: %.1f%% Noise: %ddBm",
-                       upBuf, bootBuf, batBuf, heapBuf, temp, chUtil, txUtil, (int)noise);
+    int len =
+        snprintf(replyMsg, sizeof(replyMsg),
+                 MTC_NAME " HEALTH:\nUp: %s\nBoot: %s\nBat: %s\nHeap: %s\nTemp: %.1fC\nChU: %.1f%% TxU: %.1f%% Noise: %ddBm",
+                 upBuf, bootBuf, batBuf, heapBuf, temp, chUtil, txUtil, (int)noise);
 #ifdef ARCH_NRF52
     {
         char resets[160];
