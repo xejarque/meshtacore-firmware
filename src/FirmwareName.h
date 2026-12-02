@@ -5,11 +5,20 @@
 #include <stddef.h>
 
 // Reply literals spell the firmware's name as this one byte (MTC_NAME ": ..."); writeFirmwareName() spells it out where the
-// text leaves the node. Hundreds of "MESHTACORE" copies cost about 6 KB of flash on nRF52.
-#define MTC_NAME "\x01"
+// text leaves the node. 0xFF never occurs in UTF-8, so a validated name cannot carry it; raw text goes through
+// stripFirmwareNameMark().
+#define MTC_NAME "\xFF"
 
 constexpr char FIRMWARE_NAME_MARK = MTC_NAME[0];
 inline constexpr char FIRMWARE_NAME[] = "MESHTACORE";
+
+// Replaces every MTC_NAME byte in untrusted text with '?', so it is never spelled out as the firmware's name.
+inline void stripFirmwareNameMark(char *text, size_t length)
+{
+    for (size_t i = 0; i < length; i++)
+        if (text[i] == FIRMWARE_NAME_MARK)
+            text[i] = '?';
+}
 
 // Hands `text` to `write(const char *segment, size_t length)` in order, with every MTC_NAME byte as FIRMWARE_NAME.
 template <typename Write> void writeFirmwareName(const char *text, size_t length, Write write)

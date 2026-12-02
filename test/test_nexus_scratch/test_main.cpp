@@ -14,6 +14,7 @@
 // - Closing a frame gives its bytes back, so a sequence of commands does not use up the block.
 // - A buffer that does not fit comes from the heap, keeps its full size and leaves the block untouched.
 // - Every buffer is aligned for its type.
+// - room() tracks what the block can still hand out, which is what gates a new command.
 #include "Arduino.h"
 #include "modules/NexusScratch.h"
 #include <cstdint>
@@ -74,6 +75,20 @@ static void test_closing_a_frame_gives_its_bytes_back()
     TEST_ASSERT_EQUAL_UINT32(0, arena.spills());
 }
 
+// NexusModule::scratchCanServeCommand() refuses a command from room(): it must shrink while a frame holds bytes and come
+// back when the frame closes, or a nested command would be let in with no block left and spill.
+static void test_room_is_what_the_block_can_still_hand_out()
+{
+    Arena arena;
+    TEST_ASSERT_EQUAL_size_t(128, arena.room());
+    {
+        Frame frame(arena);
+        frame.take<char[100]>();
+        TEST_ASSERT_EQUAL_size_t(28, arena.room());
+    }
+    TEST_ASSERT_EQUAL_size_t(128, arena.room());
+}
+
 static void test_a_buffer_that_does_not_fit_comes_from_the_heap()
 {
     Arena arena;
@@ -113,6 +128,7 @@ void setup()
     RUN_TEST(test_a_taken_buffer_is_zeroed_and_keeps_its_size);
     RUN_TEST(test_buffers_alive_together_never_overlap);
     RUN_TEST(test_closing_a_frame_gives_its_bytes_back);
+    RUN_TEST(test_room_is_what_the_block_can_still_hand_out);
     RUN_TEST(test_a_buffer_that_does_not_fit_comes_from_the_heap);
     RUN_TEST(test_every_buffer_is_aligned_for_its_type);
     exit(UNITY_END());

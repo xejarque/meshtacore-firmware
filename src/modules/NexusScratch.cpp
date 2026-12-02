@@ -31,7 +31,7 @@ void *ScratchArena::Frame::spill(size_t size)
 {
     auto *raw = static_cast<uint8_t *>(malloc(SPILL_HEADER + size));
     if (!raw)
-        abort(); // what a failed `new` does on these builds: a buffer the caller can write is the only contract
+        abort(); // commands are refused first (NexusModule::scratchCanServeCommand()); callers rely on a writable buffer
     auto *head = reinterpret_cast<Spill *>(raw);
     head->next = spilled;
     spilled = head;

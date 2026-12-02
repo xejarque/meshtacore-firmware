@@ -12,6 +12,8 @@
 // - A reply cut at the limit keeps the text before the cut and never ends in half a UTF-8 character.
 // - A size check sees the length the client will receive, not the shorter marked length.
 // - Pages are cut on the spelled-out text: a paged report expanded on append matches the report appended already spelled out.
+// - Text from other nodes is never spelled out as the name: the marker is a byte UTF-8 never uses, and raw payloads are
+//   stripped of it (stripFirmwareNameMark()).
 #include "Arduino.h"
 #include "FirmwareName.h"
 #include "modules/NexusRuntime.h"
@@ -65,6 +67,23 @@ static void test_expanded_length_is_what_the_client_receives()
     TEST_ASSERT_EQUAL_size_t(5, expandedFirmwareNameLength("plain", 5));
 }
 
+// A node name is validated UTF-8 (PB_VALIDATE_UTF8, sanitizeUtf8() for MeshCore names), so a marker byte that UTF-8 never
+// uses cannot arrive in one. With 0x01 a peer named "\x01: rebooting" was shown as "MESHTACORE: rebooting".
+static void test_marker_never_occurs_in_utf8()
+{
+    TEST_ASSERT_TRUE((uint8_t)FIRMWARE_NAME_MARK >= 0xF8);
+}
+
+// Raw payload text (commands, forwarded DMs) is not validated, so it is stripped of the marker on the way in.
+static void test_stripped_text_is_never_spelled_out_as_the_name()
+{
+    char text[] = "a" MTC_NAME ": rebooting" MTC_NAME;
+    stripFirmwareNameMark(text, strlen(text));
+
+    TEST_ASSERT_EQUAL_STRING("a?: rebooting?", text);
+    TEST_ASSERT_EQUAL_STRING("a?: rebooting?", expand(text).c_str());
+}
+
 // Renders one window of a report the way appendPaging() does, and returns what the window holds.
 static std::string pageOf(const char *const *lines, size_t lineCount, size_t skip, size_t capacity, bool expandOnAppend)
 {
@@ -104,6 +123,8 @@ void setup()
     RUN_TEST(test_cut_never_leaves_half_a_utf8_character);
     RUN_TEST(test_expanded_length_is_what_the_client_receives);
     RUN_TEST(test_pages_are_cut_on_the_spelled_out_text);
+    RUN_TEST(test_marker_never_occurs_in_utf8);
+    RUN_TEST(test_stripped_text_is_never_spelled_out_as_the_name);
     exit(UNITY_END());
 }
 

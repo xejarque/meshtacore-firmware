@@ -1809,6 +1809,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
         memset(cmdBuf, 0, sizeof(this->cmdBuf));
         size_t copyLen = std::min<size_t>(mp.decoded.payload.size, sizeof(this->cmdBuf) - 1);
         memcpy(cmdBuf, mp.decoded.payload.bytes, copyLen);
+        stripFirmwareNameMark(cmdBuf, copyLen);
 
         // Nexus: Emoji Trigger (🐱 or 🙂 or 🤖 on Nexus Channel)
         if (this->isNexusChannel(mp.channel)) {
@@ -2302,7 +2303,9 @@ ProcessMessage NexusModule::handleLocal(const meshtastic_MeshPacket &mp) {
         mp.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP)
         return ProcessMessage::CONTINUE;
     memset(cmdBuf, 0, sizeof(cmdBuf));
-    memcpy(cmdBuf, mp.decoded.payload.bytes, std::min<size_t>(mp.decoded.payload.size, sizeof(cmdBuf) - 1));
+    const size_t copyLen = std::min<size_t>(mp.decoded.payload.size, sizeof(cmdBuf) - 1);
+    memcpy(cmdBuf, mp.decoded.payload.bytes, copyLen);
+    stripFirmwareNameMark(cmdBuf, copyLen);
     // Every local interface (BLE, serial, TCP, API) lands here before sendToMesh(), so the command runs on whatever channel
     // the client typed it in - a Meshtastic one or an "MC:" MeshCore one - and never leaves the radio. The reply is queued on
     // mp.channel, so it comes back where it was asked. The nexusIsInternal() guard above is what keeps the local roots off RF.
@@ -2881,7 +2884,7 @@ int32_t NexusModule::runOnce() {
                     bool state = (current_val & (1ULL << i)) != 0;
                     char alert[NEXUS_MAX_REPLY];
                     snprintf(alert, sizeof(alert), MTC_NAME ": GPIO %d changed to %s", i, state ? "HIGH" : "LOW");
-                    LOG_INFO("%s", alert);
+                    LOG_INFO("%s: GPIO %d changed to %s", FIRMWARE_NAME, i, state ? "HIGH" : "LOW");
                     sendToNexusChannel(alert, strlen(alert));
                 }
             }

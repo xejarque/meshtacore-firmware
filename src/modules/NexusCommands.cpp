@@ -214,6 +214,13 @@ extern void getMacAddr(uint8_t *dmac);
 #define NEXUS_MAX_REDIRECT_DEPTH 3
 
 // Booleans that used to be direct fields on fat NodeInfoLite:
+/// `name` as an absolute filesystem path in out; false when it does not fit, so a cut path never names another file.
+static bool absolutePath(char *out, size_t outSize, const char *name)
+{
+    const int written = snprintf(out, outSize, name[0] == '/' ? "%s" : "/%s", name);
+    return written >= 0 && (size_t)written < outSize;
+}
+
 static inline bool nexus_is_favorite(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteIsFavorite(n); }
 static inline bool nexus_is_ignored(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteIsIgnored(n); }
 static inline bool nexus_via_mqtt(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteViaMqtt(n); }
@@ -731,13 +738,22 @@ static bool isChecksigReplyText(const char *text) {
            strncmp(text, "📄 " MTC_NAME " CHECKSIG", sizeof("📄 " MTC_NAME " CHECKSIG") - 1) == 0;
 }
 
+bool NexusModule::scratchCanServeCommand() const
+{
+    return scratch.room() >= NEXUS_SCRATCH_COMMAND_MAX || memGet.getMinFreeBlock() >= NEXUS_SCRATCH_COMMAND_MAX;
+}
+
 void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly, int redirect_depth) {
     if (!cmd) return;
-    if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH) {
+    const char *refusal = nullptr;
+    if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH)
+        refusal = MTC_NAME ": Command nesting limit exceeded (max 3).";
+    else if (!scratchCanServeCommand())
+        refusal = MTC_NAME ": Not enough free memory for this command.";
+    if (refusal) {
         ReplyContext context{mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
                              toPhoneOnly || (mp.to != myNodeInfo.my_node_num)};
-        const char *error = MTC_NAME ": Command nesting limit exceeded (max 3).";
-        sendReply(context, error, strlen(error));
+        sendReply(context, refusal, strlen(refusal));
         return;
     }
     const unsigned pagingGenerationBefore = pagingGeneration;
@@ -2720,11 +2736,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         Scratch::Frame buffers(scratch);
         auto &path = buffers.take<char[64]>();
-        memset(path, 0, sizeof(path));
-        if (filename[0] != '/') snprintf(path, sizeof(path), "/%s", filename);
-        else strncpy(path, filename, sizeof(path));
-
-        if (FSCom.exists(path)) {
+        if (!absolutePath(path, sizeof(path), filename)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
+        } else if (FSCom.exists(path)) {
             if (FSCom.remove(path)) {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File '%s' deleted", filename);
             } else {
@@ -2741,12 +2755,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         Scratch::Frame buffers(scratch);
         auto &path = buffers.take<char[64]>();
-        memset(path, 0, sizeof(path));
-        if (filename[0] != '/') snprintf(path, sizeof(path), "/%s", filename);
-        else strncpy(path, filename, sizeof(path));
-
-        File f = FSCom.open(path, FILE_O_READ);
-        if (f) {
+        if (!absolutePath(path, sizeof(path), filename)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
+        } else if (File f = FSCom.open(path, FILE_O_READ)) {
             size_t s = f.size();
             if (s > 700) { // Safety limit for 1024B paging buffer (700 * 1.37 < 1024)
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File too large (%uB > 700B)", (unsigned int)s);

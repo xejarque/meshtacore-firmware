@@ -476,17 +476,19 @@ static void addRepeaterTableNeighbors(NexusModule::DirectNeighborEntry *entries,
 #endif
 
 /// The MeshCore peers heard directly, into entries; false when this build has no MeshCore neighbour table.
-static bool collectMeshCoreNeighbors(NexusModule::DirectNeighborEntry *entries, size_t *count)
+static bool collectMeshCoreNeighbors(meshtastic::nexus::ScratchArena &scratch, NexusModule::DirectNeighborEntry *entries,
+                                     size_t *count)
 {
     *count = 0;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    (void)scratch;
     addContactNeighbors(entries, count);
     addNodeDbNeighbors(entries, count); // before the table: the node DB has the whole name
     addRepeaterTableNeighbors(entries, count);
     return true;
 #elif MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS
     RadioLibInterface *radio = RadioLibInterface::instance;
-    Scratch::Frame buffers(scratch);
+    meshtastic::nexus::ScratchArena::Frame buffers(scratch);
     auto &heard = buffers.take<MeshCoreRepeater::NeighborView[MeshCoreRepeater::NEIGHBOR_MAX]>(); // 8 B each: pointers into the relay table
     *count = radio ? radio->getMeshCoreRepeater().copyNeighbors(heard, MeshCoreRepeater::NEIGHBOR_MAX) : 0;
     const uint32_t now = getTime(false);
@@ -494,6 +496,7 @@ static bool collectMeshCoreNeighbors(NexusModule::DirectNeighborEntry *entries, 
         entries[i] = neighborFromEntry(*heard[i].node, heard[i].ageSecs, now);
     return true;
 #else
+    (void)scratch;
     (void)entries;
     return false;
 #endif
@@ -503,7 +506,7 @@ void NexusModule::formatMeshCoreNeighbors(char *reply, size_t replyLen)
 {
     DirectNeighborEntry *entries = neighborEntries;
     size_t count = 0;
-    if (!collectMeshCoreNeighbors(entries, &count)) {
+    if (!collectMeshCoreNeighbors(scratch, entries, &count)) {
         snprintf(reply, replyLen, "Vecinos MeshCore: companion off");
         return;
     }
@@ -541,7 +544,7 @@ void NexusModule::formatAllNeighbors(char *reply, size_t replyLen)
     DirectNeighborEntry *entries = neighborEntries;
     size_t count = collectMeshtasticNeighbors(entries);
     appendSection("Meshtastic", entries, count);
-    if (collectMeshCoreNeighbors(entries, &count))
+    if (collectMeshCoreNeighbors(scratch, entries, &count))
         appendSection("MeshCore", entries, count);
     snprintf(reply, replyLen, "Paging Vecinos...");
 }
@@ -1563,10 +1566,9 @@ bool NexusModule::formatMeshCorePingReply(const meshtastic_MeshPacket &mp, char 
 
     char sender[40];
     pingSenderName(mp, sender, sizeof(sender));
-    const uint8_t signal = (ping_snr ? MeshCoreCompanion::SIGNAL_SNR : 0) | (ping_rssi ? MeshCoreCompanion::SIGNAL_RSSI : 0);
-
     bool built = false;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    const uint8_t signal = (ping_snr ? MeshCoreCompanion::SIGNAL_SNR : 0) | (ping_rssi ? MeshCoreCompanion::SIGNAL_RSSI : 0);
     built = meshCoreCompanion.formatPingForPacket(mp.id, rMsg, rMsgLen, sender, signal);
     if (!built) {
         // No route was heard for this packet: the same shape with the hop count taken from the packet and no names.

@@ -31,6 +31,8 @@ static constexpr size_t NEXUS_MAX_REPLY_BODY = NEXUS_MAX_REPLY - 1;
 // The deepest chain: an entry buffer (160 B), the CONFIG handler (1.3 KB) and the receive-path buffers a reply can wake
 // (0.6 KB). /mtcl RAM shows the peak; a buffer past it comes from the heap.
 static constexpr size_t NEXUS_SCRATCH_BYTES = 2048;
+// The most one command takes from the arena (CONFIG LOC: Config, ModuleConfig, AdminMessage and MeshPacket, ~1.4 KB).
+static constexpr size_t NEXUS_SCRATCH_COMMAND_MAX = 1536;
 
 // Nexus v66: Feature toggles (uint64 bitmask, persisted in NexusVault::features_mask).
 // Bit semantics — stable IDs; new bits append at the high end, never reuse a bit number.
@@ -1170,6 +1172,8 @@ private:
     // its handler runs.
     using Scratch = nexus::ScratchArena;
     nexus::FixedScratchArena<NEXUS_SCRATCH_BYTES> scratch;
+    /// Whether the arena, or the heap it spills to, can hold the most one command takes: a command is refused otherwise.
+    bool scratchCanServeCommand() const;
 
     // Deferred LoRa config (replaces blocking loop drain)
     uint32_t pendingLoRaApplyAt = 0; // 0 = inactive, >0 = millis() to apply

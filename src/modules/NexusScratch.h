@@ -8,10 +8,8 @@
 
 namespace meshtastic::nexus {
 
-/// One shared block for the buffers and protobuf structs Nexus needs only while it builds a reply, in place of a static
-/// object per buffer. They are taken through a Frame and all given back when the Frame goes out of scope, so a nested
-/// command (macro, redirect) stacks its buffers above its caller's. A buffer that no longer fits comes from the heap and
-/// leaves with its Frame. Frames must close in reverse order: use it from the main loop only.
+/// Shared LIFO block for Nexus's per-reply buffers, taken through a Frame; what does not fit spills to the heap.
+/// Frames must close in reverse order: use it from the main loop only.
 class ScratchArena
 {
   public:
@@ -55,6 +53,8 @@ class ScratchArena
     size_t peak() const { return highWater; }
     /// Buffers that did not fit and came from the heap.
     uint32_t spills() const { return spillCount; }
+    /// Bytes the block can still hand out, before alignment.
+    size_t room() const { return capacity - used; }
 
   protected:
     ScratchArena(uint8_t *storage, size_t size) : block(storage), capacity(size) {}
