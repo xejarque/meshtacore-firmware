@@ -462,6 +462,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnRollRandomName.addEventListener("click", rollRandomName);
 
+  // The board the user picked from the list. The build target is derived from it (see syncBoard), so switching
+  // profile or driver back and forth always returns to this board.
+  let chosenBoard = NodeProfiles.canonicalBoard(boardTarget.value);
+
   // Toggle custom board target input
   boardTarget.addEventListener("change", () => {
     if (boardTarget.value === "custom") {
@@ -469,14 +473,16 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       customTargetGroup.classList.add("hidden");
     }
-    if (boardTarget.value === "nrf52_promicro_diy_sx1262-noscreen") {
-      // The headless ProMicro only fits a screenless profile; keep Client Base if the user already chose it.
-      if (selectedProfileId() === NodeProfiles.DEFAULT_PROFILE_ID)
-        selectProfile("solar_repeater");
+    const pickedHeadless =
+      boardTarget.value === NodeProfiles.PROMICRO_SX1262_HEADLESS;
+    chosenBoard = NodeProfiles.canonicalBoard(boardTarget.value);
+    if (pickedHeadless) {
+      // The headless ProMicro has no screen: a profile with one moves to Client Base, the lightest screenless one.
+      if (NodeProfiles.getProfile(selectedProfileId()).hasScreen)
+        selectProfile("client_base");
       if (solarRadioDriver) solarRadioDriver.value = "sx1262";
-      updatePresetUI();
     }
-    applyBoardCapabilities();
+    updatePresetUI();
   });
 
   // Preset Selector Logic (Companion, Client Base, Router)
@@ -490,6 +496,14 @@ document.addEventListener("DOMContentLoaded", () => {
       `input[name="nodePreset"][value="${id}"]`,
     );
     if (radio) radio.checked = true;
+  }
+
+  // Writes the build target derived from the chosen board, the profile's screen and the radio driver.
+  function syncBoard(profileHasScreen) {
+    boardTarget.value = NodeProfiles.resolveBoard(chosenBoard, {
+      hasScreen: profileHasScreen,
+      radioDriver: solarRadioDriver ? solarRadioDriver.value : "sx1262",
+    });
   }
 
   function updatePresetUI() {
@@ -512,21 +526,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (solarIncludeGps) solarIncludeGps.value = profile.includeGps;
     if (gpsMode) gpsMode.value = profile.gpsMode;
 
-    // Only the plain sx1262 env is upgraded to its headless twin. A board the user chose explicitly (e.g. the TCXO
-    // one) is never replaced behind their back.
-    const headlessTwin = "nrf52_promicro_diy_sx1262-noscreen";
-    const radioDriverValue = solarRadioDriver
-      ? solarRadioDriver.value
-      : "sx1262";
-    if (!profile.hasScreen) {
-      if (
-        radioDriverValue === "sx1262" &&
-        boardTarget.value === "nrf52_promicro_diy_sx1262"
-      )
-        boardTarget.value = headlessTwin;
-    } else if (boardTarget.value === headlessTwin) {
-      boardTarget.value = "nrf52_promicro_diy_tcxo";
-    }
+    syncBoard(profile.hasScreen);
 
     applyBoardCapabilities();
     if (typeof updateLivePreview === "function") updateLivePreview();
@@ -596,18 +596,8 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   if (solarRadioDriver) {
-    solarRadioDriver.addEventListener("change", () => {
-      if (solarRadioDriver.value === "sx1262") {
-        if (boardTarget.value === "nrf52_promicro_diy_sx1262") {
-          boardTarget.value = "nrf52_promicro_diy_sx1262-noscreen";
-        }
-      } else if (solarRadioDriver.value === "all") {
-        if (boardTarget.value === "nrf52_promicro_diy_sx1262-noscreen") {
-          boardTarget.value = "nrf52_promicro_diy_tcxo";
-        }
-      }
-      if (typeof updateLivePreview === "function") updateLivePreview();
-    });
+    // The driver changes the board only through the profile logic, never on its own.
+    solarRadioDriver.addEventListener("change", updatePresetUI);
   }
 
   // Toggle Custom Master Key input

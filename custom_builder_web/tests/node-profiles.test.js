@@ -94,3 +94,52 @@ test("only Router is lean: the other two keep MeshCore companion and the default
         `${id} screen=${hasScreen}`,
       );
 });
+
+const PLAIN = "nrf52_promicro_diy_sx1262";
+const HEADLESS = "nrf52_promicro_diy_sx1262-noscreen";
+const TCXO = "nrf52_promicro_diy_tcxo";
+
+test("the ProMicro SX1262 goes headless only without screen and with the SX1262-only driver", () => {
+  const r = NodeProfiles.resolveBoard;
+  assert.equal(r(PLAIN, { hasScreen: false, radioDriver: "sx1262" }), HEADLESS);
+  assert.equal(r(PLAIN, { hasScreen: true, radioDriver: "sx1262" }), PLAIN);
+  assert.equal(r(PLAIN, { hasScreen: false, radioDriver: "all" }), PLAIN);
+  assert.equal(r(PLAIN, { hasScreen: true, radioDriver: "all" }), PLAIN);
+});
+
+test("going Companion -> Client Base -> Companion gives the chosen ProMicro board back", () => {
+  const chosen = NodeProfiles.canonicalBoard(PLAIN);
+  const board = (id, radioDriver = "sx1262") =>
+    NodeProfiles.resolveBoard(chosen, {
+      hasScreen: NodeProfiles.getProfile(id).hasScreen,
+      radioDriver,
+    });
+  assert.equal(board("companion"), PLAIN);
+  assert.equal(board("client_base"), HEADLESS);
+  assert.equal(board("companion"), PLAIN);
+});
+
+test("picking the headless twin by hand is stored as the plain board and stays headless without a screen", () => {
+  const chosen = NodeProfiles.canonicalBoard(HEADLESS);
+  assert.equal(chosen, PLAIN);
+  assert.equal(
+    NodeProfiles.resolveBoard(chosen, {
+      hasScreen: false,
+      radioDriver: "sx1262",
+    }),
+    HEADLESS,
+  );
+});
+
+test("the TCXO board and any other board are never replaced", () => {
+  for (const board of [TCXO, "heltec-v3", "custom"])
+    for (const hasScreen of [true, false])
+      for (const radioDriver of ["sx1262", "all"])
+        assert.equal(
+          NodeProfiles.resolveBoard(NodeProfiles.canonicalBoard(board), {
+            hasScreen,
+            radioDriver,
+          }),
+          board,
+        );
+});

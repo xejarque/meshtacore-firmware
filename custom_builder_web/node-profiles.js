@@ -97,13 +97,38 @@
     return flags;
   }
 
+  // ProMicro DIY con SX1262: la misma placa tiene un entorno con pantalla y otro sin ella (headless).
+  const PROMICRO_SX1262 = "nrf52_promicro_diy_sx1262";
+  const PROMICRO_SX1262_HEADLESS = "nrf52_promicro_diy_sx1262-noscreen";
+
+  // La placa que el usuario eligió en la lista, sin el cambio automático a la variante headless.
+  function canonicalBoard(board) {
+    return board === PROMICRO_SX1262_HEADLESS ? PROMICRO_SX1262 : board;
+  }
+
+  /*
+   * Placa que se compila a partir de la que eligió el usuario (`chosenBoard`, ya canónica), la pantalla del perfil y el
+   * driver de radio. Es una función de sus entradas: volver al perfil anterior devuelve la placa anterior, y una
+   * placa que no sea la ProMicro SX1262 (p. ej. la TCXO) nunca se sustituye a espaldas del usuario.
+   */
+  function resolveBoard(chosenBoard, { hasScreen, radioDriver }) {
+    if (chosenBoard !== PROMICRO_SX1262) return chosenBoard;
+    return !hasScreen && radioDriver === "sx1262"
+      ? PROMICRO_SX1262_HEADLESS
+      : PROMICRO_SX1262;
+  }
+
   const api = {
     DEFAULT_PROFILE_ID,
     PROFILES,
+    PROMICRO_SX1262,
+    PROMICRO_SX1262_HEADLESS,
     normalizeProfileId,
     getProfile,
     allowsRouterRole,
     buildFlags,
+    canonicalBoard,
+    resolveBoard,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.NodeProfiles = api;
