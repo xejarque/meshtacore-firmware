@@ -13,10 +13,14 @@
 #include "Router.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
+#include "concurrency/LockGuard.h"
 #include "gps/RTC.h"
 #include "mesh-pb-constants.h"
 #include "MeshCoreCompanionWire.h"
 #include "meshUtils.h"
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+#include "MeshCoreAdmin.h"
+#endif
 #include <AES.h>
 #include <Curve25519.h>
 #include <SHA256.h>
@@ -52,6 +56,7 @@ MeshCoreCompanion meshCoreCompanion;
 
 uint32_t MeshCoreCompanion::nextTxTimestamp(uint32_t now)
 {
+    concurrency::LockGuard guard(&txTimestampLock);
     lastTxTimestamp = now > lastTxTimestamp ? now : lastTxTimestamp + 1;
     return lastTxTimestamp;
 }
@@ -246,8 +251,13 @@ void MeshCoreCompanion::handleAdvert(const uint8_t *raw, size_t len, const MeshC
     const uint8_t flags = payload[appDataAt];
     const uint8_t type = flags & 0x0F;
     const bool repeater = type == MeshCoreRepeater::ADV_TYPE_REPEATER;
-    if (type != MeshCoreRepeater::ADV_TYPE_CHAT && !repeater)
-        return; // only named chat nodes (to message) and repeaters (to list): rooms and sensors are not shown
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    const bool room = type == MeshCoreRepeater::ADV_TYPE_ROOM; // not shown: only the admin remembers its key
+#else
+    const bool room = false;
+#endif
+    if (type != MeshCoreRepeater::ADV_TYPE_CHAT && !repeater && !room)
+        return; // only named chat nodes (to message) and repeaters (to list): sensors are not shown
 
     size_t at = appDataAt + 1;
     int32_t latMicro = 0, lonMicro = 0;
@@ -277,8 +287,8 @@ void MeshCoreCompanion::handleAdvert(const uint8_t *raw, size_t len, const MeshC
         }
     }
     if (name[0] == 0) {
-        if (repeater) {
-            snprintf(name, sizeof(name), "RPT-%02X%02X", payload[0], payload[1]);
+        if (repeater || room) {
+            snprintf(name, sizeof(name), "%s-%02X%02X", repeater ? "RPT" : "ROOM", payload[0], payload[1]);
         } else {
             return;
         }
@@ -291,6 +301,14 @@ void MeshCoreCompanion::handleAdvert(const uint8_t *raw, size_t len, const MeshC
     auto isWorseCopy = [&](const MeshCoreNode *heard) {
         return heard && advertTime != 0 && heard->lastAdvert == advertTime && info.path_hash_count >= heard->hops();
     };
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    if (room) {
+        // A room is not a contact and takes no slot of any table here: the admin keeps its key so it can be given a password.
+        if (advertProven(raw, len, info, snr, rssi))
+            meshCoreAdmin.noteHeard(payload, MeshCoreNode::ROOM, name);
+        return;
+    }
+#endif
     if (repeater) {
         // A repeater is not someone to message: numbered from its key, announced unmessagable, and remembered only as far as
         // a path needs. A key prefix and a short name prove nothing about who sent the advert, so every one is verified.
@@ -315,6 +333,9 @@ void MeshCoreCompanion::handleAdvert(const uint8_t *raw, size_t len, const MeshC
             return;
         rememberFrame(frameHash);
         learnRepeater(payload, name, snr, info.path_hash_count, advertTime);
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+        meshCoreAdmin.noteHeard(payload, MeshCoreNode::REPEATER, name); // the table above keeps 3 bytes of the key, a login needs all
+#endif
         const MeshCoreNode *owner = nodes.findByNodeNum(num);
         if (num == PSEUDO_NODE_NUM || (owner && memcmp(owner->pub, payload, 32) != 0))
             return; // a contact already has this number: the repeater is remembered, but not announced over it
@@ -478,6 +499,13 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         return;
     }
 
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    if (meshCoreAdmin.onCliText(raw, len, info)) { // the answer to a command we sent a repeater or room
+        rememberFrame(hash);
+        return;
+    }
+#endif
+
     // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it.
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const size_t n = nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
@@ -514,6 +542,9 @@ void MeshCoreCompanion::service()
 {
     concurrency::RecursiveLockGuard guard(lock);
     verifyDeferredAdvert();
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    meshCoreAdmin.service();
+#endif
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     checkTraceTimeout();
 #endif

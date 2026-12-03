@@ -19,6 +19,9 @@
 #include "gps/RTC.h"
 #include "mesh-pb-constants.h"
 #include "meshUtils.h"
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+#include "MeshCoreAdmin.h"
+#endif
 #include <AES.h>
 #include <Curve25519.h>
 #include <SHA256.h>
@@ -185,6 +188,11 @@ void MeshCoreCompanion::handlePathAck(const uint8_t *raw, size_t len, const Mesh
     const uint8_t *payload = &raw[info.header_len];
     if (payload[0] != identityPub[0])
         return;
+
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    if (meshCoreAdmin.onPathResponse(raw, len, info)) // the login answer of a repeater or room we sent a password to
+        return;
+#endif
 
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const size_t n = nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);

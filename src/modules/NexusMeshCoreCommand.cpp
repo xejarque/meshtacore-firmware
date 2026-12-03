@@ -27,6 +27,9 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 #include "mesh/MeshCoreCompanion.h"
 #endif
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+#include "mesh/MeshCoreAdmin.h"
+#endif
 
 // Nexus's base64 encoder (NexusCommands.cpp), shared so a key reads the same as every other /mtc export.
 void nexus_base64_encode(char *out, const uint8_t *in, size_t in_len, bool url_safe);
@@ -1447,13 +1450,26 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         snprintf(reply, replyLen, "MESHTACORE: no radio");
         return;
     }
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    const MeshCoreAdmin::Outcome admin = meshCoreAdmin.handleCommand(args, reply, replyLen);
+    if (admin != MeshCoreAdmin::Outcome::NOT_ADMIN) {
+        if (admin == MeshCoreAdmin::Outcome::ANSWER_LATER && mp) {
+            // The final answer arrives after the remote replies, so the context has to survive until then.
+            const bool isDM = mp->to == myNodeInfo.my_node_num;
+            meshCoreAdminReply = {isDM ? mp->from : 0xFFFFFFFF, mp->channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
+            meshCoreAdminReplyPending = true;
+            setIntervalFromNow(100);
+        }
+        return;
+    }
+#endif
     char word[16];
     const char *rest = takeWord(args, word, sizeof(word));
     const bool signatureRequired = securityRequiresSignature();
 
     if (word[0] == '\0' || strcasecmp(word, "HELP") == 0) {
         snprintf(reply, replyLen,
-                 "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
+                 "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, ADMIN [HEARD|DEL <t>], PASS <t> <pw>, CMD <t> <text>, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
                  "HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");

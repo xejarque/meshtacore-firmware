@@ -15,6 +15,7 @@
 #include "MeshCoreRepeaterNames.h"
 #include "MeshCoreSecretCache.h"
 #include "MeshTypes.h"
+#include "concurrency/Lock.h"
 #include "concurrency/RecursiveLock.h"
 #include "memory/MemClass.h"
 #include <stddef.h>
@@ -99,6 +100,7 @@ class MeshCoreCompanion
 
     /// TXT_MSG flood flags byte: text type in bits 2-7 (0 = plain), send attempt in bits 0-1.
     static constexpr uint8_t TXT_FLAGS_PLAIN = 0;
+    static constexpr uint8_t TXT_FLAGS_CLI = 1 << 2; // TXT_TYPE_CLI_DATA: a repeater's command line, not a chat text
 
     /**
      * Encode a TXT_MSG flood frame for a peer: dest_hash | src_hash | MAC | AES(timestamp, flags, text). hashes are the
@@ -115,6 +117,29 @@ class MeshCoreCompanion
     static bool decodeDirectText(const uint8_t secret[32], const uint8_t *frame, size_t len,
                                  const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
                                  uint32_t *timestampOut, uint8_t *flagsOut);
+
+    /// Same as decodeDirectText, but for the text type expectedType (1 = CLI_DATA) instead of only plain text.
+    static bool decodeDirectTextType(const uint8_t secret[32], uint8_t expectedType, const uint8_t *frame, size_t len,
+                                     const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
+                                     uint32_t *timestampOut, uint8_t *flagsOut);
+
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    /// MeshCore's limit on a repeater or room password: 15 characters.
+    static constexpr uint8_t MAX_PASSWORD_LEN = 15;
+    /// ANON_REQ flood: header, path_len, destination hash, our key (32), MAC (2), then the ciphertext.
+    static constexpr size_t ANON_LOGIN_HEADER_LEN = 2 + 1 + 32 + 2;
+    static constexpr size_t ANON_LOGIN_PLAIN_MAX = 4 + 4 + MAX_PASSWORD_LEN; // timestamp, room sync_since, password
+    static constexpr size_t ANON_LOGIN_CIPHER_MAX = 32;                      // ANON_LOGIN_PLAIN_MAX padded to the AES block
+
+    /// Encode an ANON_REQ login flood. A room login carries syncSince; a repeater ignores it.
+    static size_t encodeAnonLogin(const uint8_t seed[32], const uint8_t ourPub[32], const uint8_t targetPub[32],
+                                  uint32_t timestamp, uint32_t syncSince, bool room, const char *password, uint8_t *out,
+                                  size_t outCap);
+
+    /// Decode the RESPONSE a PATH frame carries (a login answer). extra receives the response body, not its type byte.
+    static bool decodePathResponse(const uint8_t secret[32], const uint8_t *frame, size_t len,
+                                   const MeshCoreRepeater::FrameInfo &info, uint8_t *extra, size_t extraCap, size_t *extraLen);
+#endif
 
     /// The 4-byte ACK a peer answers a TXT_MSG with: SHA-256(timestamp | flags | text | senderPub)[:4], where
     /// senderPub belongs to whoever wrote the text (BaseChatMesh::onPeerDataRecv).
@@ -342,6 +367,12 @@ class MeshCoreCompanion
     /// Timestamp for the next outgoing text: strictly increasing, so two texts sent within the same
     /// second still encrypt differently and are not dropped as duplicates by repeaters.
     uint32_t nextTxTimestamp(uint32_t now);
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+    /// Our identity, for the admin login. Null until an identity is set. Read without the companion lock: the admin calls
+    /// them holding its own, and the companion calls the admin holding its own, so taking both here would invert the order.
+    const uint8_t *getIdentitySeed() const { return identityReady ? identitySeed : nullptr; }
+    const uint8_t *getIdentityPub() const { return identityReady ? identityPub : nullptr; }
+#endif
 
     /// Consume a received MeshCore frame: GRP_TXT on any MC: channel and TXT_MSG for us are injected into the
     /// router, an ACK settles a pending direct message, an ADVERT teaches us a contact. freqErr is the frequency
@@ -468,6 +499,7 @@ class MeshCoreCompanion
 
     MeshCoreDedup<DEDUP_ENTRIES> dedup; // hashFrame() never returns 0, the empty-slot marker
     HashCacheEntry hashCache[MAX_NUM_CHANNELS];
+    concurrency::Lock txTimestampLock; // a leaf lock: the admin takes timestamps from the Nexus thread
     uint32_t lastTxTimestamp = 0;
 
     uint8_t identitySeed[32] = {};

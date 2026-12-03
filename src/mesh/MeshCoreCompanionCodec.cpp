@@ -283,6 +283,25 @@ static bool openDatagram(const uint8_t secret[32], uint8_t payloadType, const ui
     return *plainLen != 0;
 }
 
+/// Open the PATH payload that answers a flood: path_len (hash size in the top two bits, hop count in the rest), the path,
+/// then an extra block whose type must be expectedType. body points into plain, at what follows the extra type.
+static bool openPathExtra(const uint8_t secret[32], const uint8_t *frame, size_t len, const MeshCoreRepeater::FrameInfo &info,
+                          uint8_t expectedType, uint8_t *plain, const uint8_t **body, size_t *bodyLen)
+{
+    size_t plainLen = 0;
+    if (!openDatagram(secret, MC_PAYLOAD_TYPE_PATH, frame, len, info, plain, &plainLen) || plainLen < 2)
+        return false;
+
+    size_t at = 0;
+    const uint8_t pathLenByte = plain[at++];
+    at += (size_t)((pathLenByte >> MC_PATH_SIZE_SHIFT) + 1) * (pathLenByte & MC_PATH_COUNT_MASK);
+    if (at >= plainLen || (plain[at++] & 0x0F) != expectedType)
+        return false;
+    *body = &plain[at];
+    *bodyLen = plainLen - at;
+    return true;
+}
+
 size_t MeshCoreCompanion::encodeDirectText(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t timestamp,
                                            uint8_t flags, const char *text, uint8_t *out, size_t outCap, bool *truncated)
 {
@@ -302,13 +321,14 @@ size_t MeshCoreCompanion::encodeDirectText(const uint8_t secret[32], uint8_t des
     return sealDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, destHash, srcHash, plain, 5 + textLen, out, outCap);
 }
 
-bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t *frame, size_t len,
-                                         const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
-                                         uint32_t *timestampOut, uint8_t *flagsOut)
+bool MeshCoreCompanion::decodeDirectTextType(const uint8_t secret[32], uint8_t expectedType, const uint8_t *frame, size_t len,
+                                             const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
+                                             uint32_t *timestampOut, uint8_t *flagsOut)
 {
     uint8_t plain[MAX_DIRECT_CIPHER_LEN];
     size_t plainLen = 0;
-    if (!openDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, frame, len, info, plain, &plainLen) || plainLen < 5 || (plain[4] >> 2) != TXT_FLAGS_PLAIN)
+    if (!openDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, frame, len, info, plain, &plainLen) || plainLen < 5 ||
+        (plain[4] >> 2) != expectedType)
         return false;
 
     if (textOut && textOutCap) {
@@ -327,6 +347,75 @@ bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t
     return true;
 }
 
+bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t *frame, size_t len,
+                                         const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
+                                         uint32_t *timestampOut, uint8_t *flagsOut)
+{
+    return decodeDirectTextType(secret, TXT_FLAGS_PLAIN, frame, len, info, textOut, textOutCap, timestampOut, flagsOut);
+}
+
+#if MESHTASTIC_ENABLE_MESHCORE_ADMIN
+size_t MeshCoreCompanion::encodeAnonLogin(const uint8_t seed[32], const uint8_t ourPub[32], const uint8_t targetPub[32],
+                                          uint32_t timestamp, uint32_t syncSince, bool room, const char *password, uint8_t *out,
+                                          size_t outCap)
+{
+    if (!seed || !ourPub || !targetPub || !password || !out)
+        return 0;
+    const size_t passLen = strlen(password);
+    if (passLen > MAX_PASSWORD_LEN)
+        return 0;
+
+    // A room login also says from when it should replay the backlog; a repeater ignores that field.
+    uint8_t plain[ANON_LOGIN_PLAIN_MAX];
+    writeLe32(plain, timestamp);
+    size_t plainLen = 4;
+    if (room) {
+        writeLe32(&plain[plainLen], syncSince);
+        plainLen += 4;
+    }
+    memcpy(&plain[plainLen], password, passLen);
+    plainLen += passLen;
+
+    uint8_t secret[32];
+    if (!sharedSecret(seed, targetPub, secret))
+        return 0;
+
+    uint8_t cipher[ANON_LOGIN_CIPHER_MAX];
+    const size_t cipherLen = aesEncrypt(secret, plain, plainLen, cipher);
+    if (cipherLen == 0 || ANON_LOGIN_HEADER_LEN + cipherLen > outCap)
+        return 0;
+
+    out[0] = MC_HEADER(MC_PAYLOAD_TYPE_ANON_REQ, MC_ROUTE_FLOOD);
+    out[1] = MeshCoreRepeater::ownFloodPathLenByte();
+    out[2] = targetPub[0];
+    memcpy(&out[3], ourPub, 32);
+
+    SHA256 hmac;
+    hmac.resetHMAC(secret, sizeof(secret));
+    hmac.update(cipher, cipherLen);
+    hmac.finalizeHMAC(secret, sizeof(secret), &out[35], 2);
+
+    memcpy(&out[37], cipher, cipherLen);
+    return ANON_LOGIN_HEADER_LEN + cipherLen;
+}
+
+bool MeshCoreCompanion::decodePathResponse(const uint8_t secret[32], const uint8_t *frame, size_t len,
+                                           const MeshCoreRepeater::FrameInfo &info, uint8_t *extra, size_t extraCap,
+                                           size_t *extraLen)
+{
+    uint8_t plain[MAX_CIPHER_LEN];
+    const uint8_t *body = nullptr;
+    size_t bodyLen = 0;
+    if (!openPathExtra(secret, frame, len, info, MC_PAYLOAD_TYPE_RESPONSE, plain, &body, &bodyLen) || bodyLen > extraCap)
+        return false;
+    if (extraLen)
+        *extraLen = bodyLen;
+    if (extra && bodyLen)
+        memcpy(extra, body, bodyLen);
+    return true;
+}
+#endif
+
 size_t MeshCoreCompanion::encodePathAck(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t hash, uint8_t *out,
                                         size_t outCap)
 {
@@ -344,17 +433,11 @@ bool MeshCoreCompanion::decodePathAck(const uint8_t secret[32], const uint8_t *f
                                       const MeshCoreRepeater::FrameInfo &info, uint32_t *hashOut)
 {
     uint8_t plain[MAX_CIPHER_LEN];
-    size_t plainLen = 0;
-    if (!hashOut || !openDatagram(secret, MC_PAYLOAD_TYPE_PATH, frame, len, info, plain, &plainLen))
+    const uint8_t *body = nullptr;
+    size_t bodyLen = 0;
+    if (!hashOut || !openPathExtra(secret, frame, len, info, MC_PATH_EXTRA_ACK, plain, &body, &bodyLen) || bodyLen < 4)
         return false;
-
-    // path_len (hash size in the top two bits, hop count in the rest), the path, then the extra block.
-    size_t at = 0;
-    const uint8_t pathLenByte = plain[at++];
-    at += (size_t)((pathLenByte >> 6) + 1) * (pathLenByte & 0x3F);
-    if (at >= plainLen || (plain[at++] & 0x0F) != MC_PATH_EXTRA_ACK || plainLen - at < 4) // the extra must be an ACK
-        return false;
-    *hashOut = readLe32(&plain[at]);
+    *hashOut = readLe32(body);
     return true;
 }
 
