@@ -55,26 +55,28 @@ Rooms take no slot in the contact table or the node DB, so they cannot evict a c
 
 ## State
 
-| Step                                                         | Status   |
-| ------------------------------------------------------------ | -------- |
-| Rebase on current `main` (companion split, repeater table)   | Done     |
-| `ADMIN` replaces `ROOMS`; heard ring; revision-based save    | Done     |
-| Resend with the same timestamp, no new login                 | Done     |
-| Native tests (`test_meshcore_admin`)                         | see below |
-| Full native suite compared with the known failures           | Not done |
-| Builds of `thinknode_m1_meshcore`, `heltec-v3`, `rak4631`, `muzi-base` | Not done |
-| Validation against a real repeater and room                  | Not done |
+| Step                                                                   | Status                                                                 |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Rebase on current `main` (companion split, repeater table)             | Done (`885a55d02`)                                                     |
+| `ADMIN` replaces `ROOMS`; heard ring; revision-based save              | Done                                                                   |
+| Resend with the same timestamp, no new login                           | Done                                                                   |
+| Native tests (`test_meshcore_admin`)                                   | Done: 30 of 30                                                         |
+| Full native suite                                                      | Done: 105 suites, 2143 cases, 0 failures                               |
+| Builds (flash)                                                         | Done: `thinknode_m1_meshcore` 92.2 %, `rak4631` 80.5 %, `muzi-base` 93.6 %, `heltec-v3` 67.3 % |
+| Authorization gate (signed or local only)                              | **Not done, blocks the merge**                                         |
+| Validation against a real repeater and room                            | Not done                                                               |
 
 ## What is left
 
-1. **Authorization.** Decided: `PASS`/`CMD` only when the command is signed (XEdDSA, trusted key) or comes from the local phone API (`/mcl`, `/mtcl`); never from RF without a signature. Not implemented yet: find where Nexus gates a command and refuse these two there.
-2. The `scopeCmd`/`scopeLocal` buffers in `NexusModule.cpp` are 160 bytes, so a long `CMD` is refused as too long by the command scope. Raise them (about 240) and test a 160-byte command.
+1. **Authorization (blocks the merge).** Decided: `PASS`/`CMD` only when the command is signed (XEdDSA, trusted key) or comes from the local phone API (`/mcl`, `/mtcl`); never from RF without a signature. Not implemented yet: without it, anyone who can send `/mtc` over the radio can use these two commands. Find where Nexus gates a command and refuse them there, with tests.
+2. The `scopeCmd`/`scopeLocal` buffers in `NexusModule.cpp` are 160 bytes, so a long `CMD` is refused by the command scope. Raise them (about 240) and test a 160-byte command.
 3. `saveMeshCoreSettings()` ignores whether the credential save worked; report it.
 4. Clean Code leftovers: `MAX_PASSWORD_LEN` (companion) and `PASSWORD_LEN` (file) are two sources of truth; `handleCommand` still parses and dispatches in one place.
-5. A matching of the login answer to our request by more than the 1-byte hash (the request's timestamp is not echoed, so this needs a different check).
-6. Compare the full suite with the 13 known failures; build the four boards (flash is tight: `muzi-base` and `thinknode_m1_meshcore` were above 93 %).
-7. Try it on a real repeater and room: wrong password, non-admin, a command with no output, the resend.
-8. Commit in small steps (codecs, admin, Nexus, persistence, docs) and open a PR on the fork.
+5. Match the login answer to our request by more than the 1-byte hash (the request's timestamp is not echoed, so this needs a different check).
+6. More tests: identity changed during a login, a 160-byte command, a failed save.
+7. Try it on a real repeater and room: wrong password, non-admin, a command with no output, the resend, a room.
+8. Run `trunk fmt` on the touched files only.
+9. Split the WIP commit into small ones (codecs, admin, Nexus, persistence, docs) before merging to `main`.
 
 ## Operational notes
 
