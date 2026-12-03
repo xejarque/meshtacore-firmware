@@ -22,6 +22,7 @@
 // instead of nano, these can collapse back to %llX in one search-and-
 // replace (look for "\%0[0-9]*l" in this file as the marker).
 
+#include "FirmwareName.h"
 #include "UptimeClock.h"
 #include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
@@ -213,6 +214,13 @@ extern void getMacAddr(uint8_t *dmac);
 #define NEXUS_MAX_REDIRECT_DEPTH 3
 
 // Booleans that used to be direct fields on fat NodeInfoLite:
+/// `name` as an absolute filesystem path in out; false when it does not fit, so a cut path never names another file.
+static bool absolutePath(char *out, size_t outSize, const char *name)
+{
+    const int written = snprintf(out, outSize, name[0] == '/' ? "%s" : "/%s", name);
+    return written >= 0 && (size_t)written < outSize;
+}
+
 static inline bool nexus_is_favorite(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteIsFavorite(n); }
 static inline bool nexus_is_ignored(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteIsIgnored(n); }
 static inline bool nexus_via_mqtt(const meshtastic_NodeInfoLite *n) { return nodeInfoLiteViaMqtt(n); }
@@ -405,7 +413,7 @@ static void onNexusTraceResult(const String &result, int8_t rssi, float freqErr,
     float elapsed = (Time::getMillis() - nexusModule->trace_start_time) / 1000.0f;
 
     char replyMsg[NEXUS_MAX_REPLY]; // Stack reduction for nRF
-    int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TRACE (%.2fs):\n%s\n", elapsed, result.c_str());
+    int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TRACE (%.2fs):\n%s\n", elapsed, result.c_str());
     if (l < 0 || (size_t)l >= sizeof(replyMsg)) l = sizeof(replyMsg) - 1;
     snprintf(replyMsg + l, sizeof(replyMsg) - l, "[Last: %ddBm, %.2fHz]", rssi, freqErr);
 
@@ -707,27 +715,47 @@ static const LoRaPresetDef s_loraPresets[] = {
     {{"MINI8", "MICRO8", nullptr}, 6, 31, 5, 867.5812f, meshtastic_Config_LoRaConfig_RegionCode_EU_866},
 };
 
+// "YYYY-MM-DD" and "YYYY-MM-DD HH:MM:SS" by hand: strftime() would pull about 3 KB of newlib time formatting into the image.
+static void formatDate(char *out, size_t outLen, const struct tm &t)
+{
+    snprintf(out, outLen, "%04d-%02d-%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+}
+
+static void formatDateTime(char *out, size_t outLen, const struct tm &t)
+{
+    snprintf(out, outLen, "%04d-%02d-%02d %02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min,
+             t.tm_sec);
+}
+
 // === END FILE-SCOPE HELPERS ===
 
 // === BEGIN handleNexusCommand (from NexusModule.cpp:1651-8873) ===
 
 // True when a reply starts with one of the three CHECKSIG prefixes. Each literal is compared in full.
 static bool isChecksigReplyText(const char *text) {
-    return strncmp(text, "✅ MESHTACORE CHECKSIG", sizeof("✅ MESHTACORE CHECKSIG") - 1) == 0 ||
-           strncmp(text, "🚫 MESHTACORE CHECKSIG", sizeof("🚫 MESHTACORE CHECKSIG") - 1) == 0 ||
-           strncmp(text, "📄 MESHTACORE CHECKSIG", sizeof("📄 MESHTACORE CHECKSIG") - 1) == 0;
+    return strncmp(text, "✅ " MTC_NAME " CHECKSIG", sizeof("✅ " MTC_NAME " CHECKSIG") - 1) == 0 ||
+           strncmp(text, "🚫 " MTC_NAME " CHECKSIG", sizeof("🚫 " MTC_NAME " CHECKSIG") - 1) == 0 ||
+           strncmp(text, "📄 " MTC_NAME " CHECKSIG", sizeof("📄 " MTC_NAME " CHECKSIG") - 1) == 0;
 }
 
 void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly, int redirect_depth) {
     if (!cmd) return;
-    if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH) {
+    const char *refusal = nullptr;
+    if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH)
+        refusal = MTC_NAME ": Command nesting limit exceeded (max 3).";
+    if (refusal) {
         ReplyContext context{mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
                              toPhoneOnly || (mp.to != myNodeInfo.my_node_num)};
-        const char *error = "MESHTACORE: Command nesting limit exceeded (max 3).";
-        sendReply(context, error, strlen(error));
+        sendReply(context, refusal, strlen(refusal));
         return;
     }
     const unsigned pagingGenerationBefore = pagingGeneration;
+    const auto commandScratchFailure = [&]() {
+        if (pagingRendering || pagingGeneration != pagingGenerationBefore)
+            cancelPagingForScratchFailure();
+        sendScratchFailure({mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
+                            toPhoneOnly || (mp.to != myNodeInfo.my_node_num)});
+    };
     struct CommandScope {
         NexusModule &module;
         const char *command;
@@ -816,7 +844,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
             size_t pp_curLen = strlen(replyMsg);
             size_t pp_preLen = strlen(pp_sigEmoji);
-            if (pp_curLen + pp_preLen < NEXUS_MAX_REPLY) {
+            if (expandedFirmwareNameLength(replyMsg, pp_curLen) + pp_preLen < NEXUS_MAX_REPLY) {
                 memmove(replyMsg + pp_preLen, replyMsg, pp_curLen + 1);
                 memcpy(replyMsg, pp_sigEmoji, pp_preLen);
             }
@@ -953,7 +981,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strcasecmp(p, "OFF") == 0) {
             hop_mask_active = false;
             // saveVault();
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Hop Masking DISABLED.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Hop Masking DISABLED.");
         } else {
             uint32_t startU = 0, limitU = 0;
             const char *hp = p;
@@ -965,14 +993,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 hop_mask_start = (uint8_t)start;
                 hop_mask_limit = (uint8_t)limit;
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Hop Masking ACTIVE (Start:%d, Limit:%d)", start, limit);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Hop Masking ACTIVE (Start:%d, Limit:%d)", start, limit);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Hop Mask (0-7)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
             }
         }
     }
     else if (strcasecmp(cmd, "HOPMASK") == 0) {
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Hop Masking: %s (S:%d, L:%d)",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Hop Masking: %s (S:%d, L:%d)",
                  hop_mask_active ? "ACTIVE" : "OFF", hop_mask_start, hop_mask_limit);
     }
     else if (strncasecmp(cmd, "CH-HOPMASK ", 11) == 0 || strncasecmp(cmd, "CHM ", 4) == 0) {
@@ -983,7 +1011,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (ch >= 0 && ch < 8) {
             if (strcasecmp(next, "OFF") == 0) {
                 nexus_per_ch_hopmask[ch].active = 0;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %d (%s) Hopmask DISABLED", ch, channels.getByIndex(ch).settings.name);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d (%s) Hopmask DISABLED", ch, channels.getByIndex(ch).settings.name);
             } else {
                 uint32_t startU = 0, limitU = 0;
                 const char *hp = next;
@@ -993,13 +1021,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     nexus_per_ch_hopmask[ch].active = 1;
                     nexus_per_ch_hopmask[ch].start = (uint8_t)start;
                     nexus_per_ch_hopmask[ch].limit = (uint8_t)limit;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %d (%s) Hopmask ACTIVE (S:%d, L:%d)", ch, channels.getByIndex(ch).settings.name, start, limit);
-                } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Hop Mask (0-7)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d (%s) Hopmask ACTIVE (S:%d, L:%d)", ch, channels.getByIndex(ch).settings.name, start, limit);
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
             }
-        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Channel");
+        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Channel");
     }
     else if (strcasecmp(cmd, "CH-HOPMASK") == 0 || strcasecmp(cmd, "CHM") == 0) {
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Ch Hopmasks:\n");
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Ch Hopmasks:\n");
         for (int i = 0; i < 8; i++) {
             if (nexus_per_ch_hopmask[i].active) {
                 if (l < (int)sizeof(replyMsg) - 40) {
@@ -1029,7 +1057,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (portIdx != -1) {
             if (strcasecmp(p, "OFF") == 0) {
                 nexus_per_port_hopmask[portIdx].active = 0;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Port %s Hopmask DISABLED", portStr);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Port %s Hopmask DISABLED", portStr);
             } else {
                 uint32_t startU = 0, limitU = 0;
                 const char *hp = p;
@@ -1039,13 +1067,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     nexus_per_port_hopmask[portIdx].active = 1;
                     nexus_per_port_hopmask[portIdx].start = (uint8_t)start;
                     nexus_per_port_hopmask[portIdx].limit = (uint8_t)limit;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Port %s Hopmask ACTIVE (S:%d, L:%d)", portStr, start, limit);
-                } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Hop Mask (0-7)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Port %s Hopmask ACTIVE (S:%d, L:%d)", portStr, start, limit);
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
             }
-        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Port (NI|TL|PO|TR)");
+        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Port (NI|TL|PO|TR)");
     }
     else if (strcasecmp(cmd, "PORT-HOPMASK") == 0 || strcasecmp(cmd, "PHM") == 0) {
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Port Hopmasks:\n");
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Port Hopmasks:\n");
         const char* pNames[] = {"NI", "TL", "PO", "TR", "TX"};
         for (int i = 0; i < 5; i++) {
             if (nexus_per_port_hopmask[i].active) {
@@ -1070,9 +1098,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strncasecmp(p, "ADD ", 4) == 0) {
             uint32_t ch = 0;
             if (!parseUIntAuto(p + 4, ch)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - %s ADD <channel hash>", isWhite ? "PRWHITELIST" : "PRBLACKLIST");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - %s ADD <channel hash>", isWhite ? "PRWHITELIST" : "PRBLACKLIST");
             } else if (ch < 8) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s - Only Ch 8+ allowed", isWhite ? "Whitelist" : "Blacklist");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s - Only Ch 8+ allowed", isWhite ? "Whitelist" : "Blacklist");
             } else {
                 uint32_t *list = isWhite ? nexus_ch_whitelist : nexus_ch_blacklist;
                 int slot = -1;
@@ -1080,12 +1108,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     if (list[i] == ch) { slot = -2; break; }
                     if (list[i] == 0 && slot == -1) slot = i;
                 }
-                if (slot == -2) snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %u (0x%X) already in list", (unsigned int)ch, (unsigned int)ch);
-                else if (slot == -1) snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: List full (max 16)");
+                if (slot == -2) snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %u (0x%X) already in list", (unsigned int)ch, (unsigned int)ch);
+                else if (slot == -1) snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": List full (max 16)");
                 else {
                     list[slot] = ch;
                     // saveVault();
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %u (0x%X) added to %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %u (0x%X) added to %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
                 }
             }
         }
@@ -1098,18 +1126,18 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (list[i] == ch) { list[i] = 0; found = true; break; }
             }
             if (!chOk) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - %s REM <channel hash>", isWhite ? "PRWHITELIST" : "PRBLACKLIST");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - %s REM <channel hash>", isWhite ? "PRWHITELIST" : "PRBLACKLIST");
             } else if (found) {
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %u (0x%X) removed from %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %u (0x%X) removed from %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %u (0x%X) not found in %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %u (0x%X) not found in %s", (unsigned int)ch, (unsigned int)ch, isWhite ? "Whitelist" : "Blacklist");
             }
         }
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
             uint32_t *list = isWhite ? nexus_ch_whitelist : nexus_ch_blacklist;
             memset(cmdBuf.lBuf, 0, sizeof(cmdBuf.lBuf));
-            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), "MESHTACORE %s: ", isWhite ? "Whitelist" : "Blacklist");
+            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), MTC_NAME " %s: ", isWhite ? "Whitelist" : "Blacklist");
             for(int i=0; i<16; i++) {
                 if (list[i] != 0) {
                     if (lLen < (int)sizeof(cmdBuf.lBuf) - 15) {
@@ -1138,9 +1166,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             handled = meshCoreFirewallSetRule(portStr, setDrop); // MC* tags: the MeshCore rules
 
         if (handled) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s filter %s", portStr, setDrop ? "ACTIVE" : "DISABLED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s filter %s", portStr, setDrop ? "ACTIVE" : "DISABLED");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid filter target");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid filter target");
         }
     } else if (kFirewallCommands && (strncasecmp(cmd, "OUTDROP ", 8) == 0 || strncasecmp(cmd, "UNOUTDROP ", 10) == 0)) {
         bool setDrop = (strncasecmp(cmd, "OUTDROP ", 8) == 0);
@@ -1156,9 +1184,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         if (handled) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Output: %s filter %s", portStr, setDrop ? "ACTIVE" : "DISABLED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Output: %s filter %s", portStr, setDrop ? "ACTIVE" : "DISABLED");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid output filter target");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid output filter target");
         }
     }
     else if (strncasecmp(cmd, "ZH ", 3) == 0 || strcasecmp(cmd, "ZH") == 0) {
@@ -1168,7 +1196,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto zhFlag = [&](const char *verb, uint8_t bit) {
             bool on = false;
             if (!parseOnOff(verb, on)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - ZH [POS|TELE|ROUTER|CLIENT] <ON|OFF>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - ZH [POS|TELE|ROUTER|CLIENT] <ON|OFF>");
                 return;
             }
             if (on) zero_hop_config |= bit; else zero_hop_config &= ~bit;
@@ -1191,19 +1219,19 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         else if (strncasecmp(p, "ADD ", 4) == 0) {
             uint8_t id = 0;
             if (!parseHexByte(p + 4, id)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - ZH ADD <hex id>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - ZH ADD <hex id>");
             } else {
                 setZeroHopNode(id, true);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH ID 0x%02X ADDED", id);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH ID 0x%02X ADDED", id);
             }
         }
         else if (strncasecmp(p, "DEL ", 4) == 0) {
             uint8_t id = 0;
             if (!parseHexByte(p + 4, id)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - ZH DEL <hex id>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - ZH DEL <hex id>");
             } else {
                 setZeroHopNode(id, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH ID 0x%02X REMOVED", id);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH ID 0x%02X REMOVED", id);
             }
         }
         else if (strcasecmp(p, "SYNC") == 0) {
@@ -1218,24 +1246,24 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     count++;
                 }
             }
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH SYNC OK (%d nodes)", count);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH SYNC OK (%d nodes)", count);
         }
         else if (strncasecmp(p, "CLEAR ", 6) == 0) {
             const char *target = skipToken(p);
             if (strcasecmp(target, "ROUTER") == 0 || strcasecmp(target, "RT") == 0) {
                 memset(zero_hop_auto_router_mask, 0, sizeof(zero_hop_auto_router_mask));
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH ROUTER MASK CLEARED");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH ROUTER MASK CLEARED");
             } else if (strcasecmp(target, "CLIENT") == 0 || strcasecmp(target, "CLIENT_BASE") == 0 ||
                        strcasecmp(target, "CB") == 0) {
                 memset(zero_hop_auto_client_mask, 0, sizeof(zero_hop_auto_client_mask));
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH CLIENT MASK CLEARED");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH CLIENT MASK CLEARED");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH CLEAR <ROUTER|CLIENT>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH CLEAR <ROUTER|CLIENT>");
             }
         }
         else if (strcasecmp(p, "CLEAR") == 0) {
             memset(zero_hop_mask, 0, sizeof(zero_hop_mask));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH MASK CLEARED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH MASK CLEARED");
         }
         else if (strcasecmp(p, "EXPORT") == 0 || strcasecmp(p, "OUTPUT") == 0 ||
                  strcasecmp(p, "OUT") == 0 || strcasecmp(p, "B64") == 0) {
@@ -1244,7 +1272,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // a notebook. Companion to ZH IMPORT.
             memset(cmdBuf.b64, 0, sizeof(cmdBuf.b64));
             nexus_base64_encode(cmdBuf.b64, zero_hop_mask, sizeof(zero_hop_mask), false);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ZH B64: %s", cmdBuf.b64);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ZH B64: %s", cmdBuf.b64);
         }
         else if (strncasecmp(p, "IMPORT ", 7) == 0 || strncasecmp(p, "INPUT ", 6) == 0 ||
                  strncasecmp(p, "IN ", 3) == 0) {
@@ -1256,10 +1284,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             size_t written = 0;
             int err = this->nexus_base64_decode(decoded, sizeof(decoded), &written, b64);
             if (err != 0 || written != sizeof(zero_hop_mask)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH IMPORT failed (got %u bytes, need %u)", (unsigned)written, (unsigned)sizeof(zero_hop_mask));
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH IMPORT failed (got %u bytes, need %u)", (unsigned)written, (unsigned)sizeof(zero_hop_mask));
             } else {
                 memcpy(zero_hop_mask, decoded, sizeof(zero_hop_mask));
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH IMPORT OK (32 bytes / 256 relays)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH IMPORT OK (32 bytes / 256 relays)");
             }
         }
         else if (strcasecmp(p, "LIST") == 0 || strncasecmp(p, "LIST ", 5) == 0) {
@@ -1269,13 +1297,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char *vlabel = "manual";
             const uint8_t *zhMask = zeroHopListMask(tgt, &vok, &vlabel);
             if (!vok) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
             } else {
             memset(cmdBuf.lBuf, 0, sizeof(cmdBuf.lBuf));
             cmdBuf.lBuf[0] = '\0';
             int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), "ZH List (%s):\n", vlabel);
             int count = 0;
-            static char names[32];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
             for(int i=0; i<256; i++) {
                 bool inList = zhMask ? ((zhMask[i / 8] & (1 << (i % 8))) != 0) : isZeroHopNode(i);
                 if (inList) {
@@ -1288,7 +1317,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
             }
             if (count == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH List (%s) is EMPTY", vlabel);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH List (%s) is EMPTY", vlabel);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg), "%s", cmdBuf.lBuf);
             }
@@ -1306,7 +1335,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char *vlabel = "manual";
             const uint8_t *zhMask = zeroHopListMask(tgt, &vok, &vlabel);
             if (!vok) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
             } else {
             char *dst = cmdBuf.lBuf;
             size_t left = sizeof(cmdBuf.lBuf);
@@ -1323,9 +1352,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
             *dst = '\0';
             if (count == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH [%s] (short) empty", vlabel);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH [%s] (short) empty", vlabel);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ZH [%s] (%u): %s", vlabel, (unsigned)count, cmdBuf.lBuf);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ZH [%s] (%u): %s", vlabel, (unsigned)count, cmdBuf.lBuf);
             }
             }
         }
@@ -1340,13 +1369,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char *vlabel = "manual";
             const uint8_t *zhMask = zeroHopListMask(tgt, &vok, &vlabel);
             if (!vok) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH unknown list '%s' (MANUAL|ROUTER|CLIENT|ALL)", tgt);
             } else {
             uint32_t to = (mp.to == myNodeInfo.my_node_num) ? mp.from : 0xFFFFFFFF;
             char ptitle[32];
             snprintf(ptitle, sizeof(ptitle), "ZH List (%s)", vlabel);
             startPaging(to, mp.channel, replyId, ptitle);
-            static char names[32];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
             int count = 0;
             for (int i = 0; i < 256; i++) {
                 bool inList = zhMask ? ((zhMask[i / 8] & (1 << (i % 8))) != 0) : isZeroHopNode(i);
@@ -1367,7 +1397,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 appendPaging(footer);
             }
             memset(names, 0, sizeof(names));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ZH [%s] list (%u entries)...", vlabel, (unsigned)count);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging ZH [%s] list (%u entries)...", vlabel, (unsigned)count);
             }
         }
         else if (strcasecmp(p, "LISTS") == 0) {
@@ -1377,9 +1407,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // zero-hop relay came from. Disabled auto lists get an [OFF] tag.
             uint32_t to = (mp.to == myNodeInfo.my_node_num) ? mp.from : 0xFFFFFFFF;
             startPaging(to, mp.channel, replyId, "ZH Lists");
-            static char names[32];
-            static char hdr[48];
-            static char foot[48];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[32], names, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[48], hdr, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[48], foot, return commandScratchFailure());
             const uint8_t *masks[3] = { zero_hop_mask, zero_hop_auto_router_mask, zero_hop_auto_client_mask };
             static const char *const labels[3] = { "manual", "router", "client" };
             const bool on[3] = { true, isZeroHopAutoRouterEnabled(), isZeroHopAutoClientEnabled() };
@@ -1404,7 +1435,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(foot, sizeof(foot), "-- all: %d entries --", grand);
             appendPaging(foot);
             memset(names, 0, sizeof(names));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ZH lists (manual/router/client, %d total)...", grand);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging ZH lists (manual/router/client, %d total)...", grand);
         }
 
         if (replyMsg[0] == '\0') {
@@ -1415,7 +1446,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 for (int b = 0; b < 32; b++) c += __builtin_popcount(m[b]);
                 return c;
             };
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH %s (POS:%s TELE:%s RTR:%s[%d] CLI:%s[%d])",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ZH %s (POS:%s TELE:%s RTR:%s[%d] CLI:%s[%d])",
                 isZeroHopEnabled() ? "ON" : "OFF",
                 shouldPreservePosition() ? "ON" : "OFF",
                 shouldPreserveTelemetry() ? "ON" : "OFF",
@@ -1433,25 +1464,25 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (*sub) {
                     if (strcasecmp(sub, "OFF") == 0) {
                         gpio_watch_mask = 0;
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO Watching DISABLED");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO Watching DISABLED");
                     } else {
                         int pin = tokenInt(sub);
                         if (pin >= 0 && pin <= 63) {
                             if (gpio_watch_mask & (1ULL << pin)) {
                                 gpio_watch_mask &= ~(1ULL << pin);
-                                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Unwatched GPIO %d", pin);
+                                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Unwatched GPIO %d", pin);
                             } else {
                                 gpio_watch_mask |= (1ULL << pin);
                                 pinMode(pin, INPUT_PULLUP);
                                 if (digitalRead(pin)) gpio_watch_prev |= (1ULL << pin);
                                 else gpio_watch_prev &= ~(1ULL << pin);
-                                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Watching GPIO %d", pin);
+                                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Watching GPIO %d", pin);
                             }
-                        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Pin (0-63)");
+                        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Pin (0-63)");
                     }
                     // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE GPIO Watch Mask: 0x%08lX%08lX",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " GPIO Watch Mask: 0x%08lX%08lX",
                              (unsigned long)(gpio_watch_mask >> 32), (unsigned long)(gpio_watch_mask & 0xFFFFFFFFu));
                 }
             } else {
@@ -1467,17 +1498,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                                 if (strcasecmp(p, "H") == 0 || strcasecmp(p, "HIGH") == 0 || tokenInt(p) > 0) val = 1;
                                 else if (strcasecmp(p, "L") == 0 || strcasecmp(p, "LOW") == 0 || strcmp(p, "0") == 0) val = 0;
                                 if (val < 0) {
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: GPIO W <pin> <H|L>");
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: GPIO W <pin> <H|L>");
                                 } else {
                                     pinMode(pin, OUTPUT);
                                     digitalWrite(pin, val);
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO %d set to %s", pin, val ? "HIGH" : "LOW");
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO %d set to %s", pin, val ? "HIGH" : "LOW");
                                 }
-                            } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: GPIO W <pin> <H|L>");
+                            } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: GPIO W <pin> <H|L>");
                         } else if (op == 'R') {
                             pinMode(pin, INPUT_PULLUP);
                             int val = digitalRead(pin);
-                            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO %d is %s", pin, val ? "HIGH" : "LOW");
+                            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO %d is %s", pin, val ? "HIGH" : "LOW");
                         } else if (op == 'M') {
                             p = skipToken(p);
                             if (*p) {
@@ -1488,22 +1519,22 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                                 if (strcasecmp(mBuf, "IN") == 0) {
                                     pinMode(pin, INPUT);
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO %d mode set to INPUT", pin);
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO %d mode set to INPUT", pin);
                                 } else if (strcasecmp(mBuf, "OUT") == 0) {
                                     pinMode(pin, OUTPUT);
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO %d mode set to OUTPUT", pin);
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO %d mode set to OUTPUT", pin);
                                 } else if (strcasecmp(mBuf, "PU") == 0) {
                                     pinMode(pin, INPUT_PULLUP);
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO %d mode set to INPUT_PULLUP", pin);
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO %d mode set to INPUT_PULLUP", pin);
                                 } else {
-                                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO M invalid mode (IN|OUT|PU)");
+                                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO M invalid mode (IN|OUT|PU)");
                                 }
-                            } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: GPIO M <pin> <IN|OUT|PU>");
-                        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO [W|R|M|WATCH]");
-                    } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Pin (0-128)");
-                } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO <W|R|M|WATCH> <pin>");
+                            } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: GPIO M <pin> <IN|OUT|PU>");
+                        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO [W|R|M|WATCH]");
+                    } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Pin (0-128)");
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO <W|R|M|WATCH> <pin>");
             }
-        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: GPIO <W|R|M|WATCH> <pin> [val]");
+        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": GPIO <W|R|M|WATCH> <pin> [val]");
     }
     else if (strncasecmp(cmd, "TA ", 3) == 0 || strcasecmp(cmd, "TA") == 0 ||
              strncasecmp(cmd, "TR_ALERT ", 9) == 0 || strcasecmp(cmd, "TR_ALERT") == 0) {
@@ -1528,9 +1559,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
         }
         if (badArg)
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - TA [ON|OFF] [mode 0-2]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - TA [ON|OFF] [mode 0-2]");
         else
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trace Alert %s (Mode: %u)", trace_alert ? "ON" : "OFF", (unsigned int)trace_alert_mode);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Trace Alert %s (Mode: %u)", trace_alert ? "ON" : "OFF", (unsigned int)trace_alert_mode);
     }
     else if (strncasecmp(cmd, "TRUSTED ", 8) == 0 || strcasecmp(cmd, "TRUSTED") == 0) {
         const char* slotStr = (cmd[7] == ' ') ? cmd + 8 : nullptr;
@@ -1553,22 +1584,22 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (nameStr) {
                     if (strcasecmp(nameStr, "OFF") == 0) {
                         trusted_ch_active[slot] = false;
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trusted Slot %d DISABLED", slot);
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Trusted Slot %d DISABLED", slot);
                     } else {
                         trusted_ch_active[slot] = true;
                         strncpy(trusted_ch_names[slot], nameStr, 15);
                         trusted_ch_names[slot][15] = '\0';
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trusted Slot %d -> '%s'", slot, trusted_ch_names[slot]);
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Trusted Slot %d -> '%s'", slot, trusted_ch_names[slot]);
                     }
                 } else {
-                     snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TRUSTED [%d]: %s (%s)",
+                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TRUSTED [%d]: %s (%s)",
                               slot, trusted_ch_names[slot], trusted_ch_active[slot] ? "ON" : "OFF");
                 }
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid slot (0-1)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid slot (0-1)");
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TRUSTED Slots:\n[0] %s (%s)\n[1] %s (%s)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TRUSTED Slots:\n[0] %s (%s)\n[1] %s (%s)",
                      trusted_ch_names[0], trusted_ch_active[0] ? "ON" : "OFF",
                      trusted_ch_names[1], trusted_ch_active[1] ? "ON" : "OFF");
         }
@@ -1596,31 +1627,32 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
         }
         if (badArg)
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - MA [ON|OFF] [mode 0-2]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - MA [ON|OFF] [mode 0-2]");
         else
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Meta Alert %s (Mode: %u)", meta_alert ? "ON" : "OFF", (unsigned int)meta_alert_mode);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Meta Alert %s (Mode: %u)", meta_alert ? "ON" : "OFF", (unsigned int)meta_alert_mode);
     }
     else if (isCommandWord(cmd, "PREAMBLE") || isCommandWord(cmd, "PRE")) {
         const char *p = skipToken(cmd);
         if (*p != '\0') {
             int val = tokenInt(p);
             if (val >= 6 && val <= 1024) {
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 preamble_override = (uint16_t)val;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Preamble Length set to %d. Applying in 5s...", val);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Preamble Length set to %d. Applying in 5s...", val);
 
                 // Trigger radio re-init
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
+                pendingLoRaApplyAt = Time::getMillis() + 5000;
+                pendingLoRaConfig = true;
                 setIntervalFromNow(50);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Preamble (6-1024)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Preamble (6-1024)");
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Preamble Override: %u", preamble_override);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Preamble Override: %u", preamble_override);
         }
     }
     else if (isCommandWord(cmd, "SYNCWORD") || isCommandWord(cmd, "SW")) {
@@ -1631,15 +1663,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = skipToken(cmd);
         if (*p != '\0') {
             if (strcasecmp(p, "RESET") == 0 || strcasecmp(p, "DEFAULT") == 0 || strcasecmp(p, "DEF") == 0) {
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 syncword_override = 0;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Sync Word reset to default 0x2B. Applying in 5s...");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word reset to default 0x2B. Applying in 5s...");
 
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
+                pendingLoRaApplyAt = Time::getMillis() + 5000;
+                pendingLoRaConfig = true;
                 setIntervalFromNow(50);
             } else {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
@@ -1650,24 +1683,25 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // operator would get no confirmation of anything. Rejected on purpose. Build with
                 // -DMESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC=0 to get the original Nexus behaviour.
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: SYNCWORD disabled (hybrid RX 0x%04X). Build without MeshCore hybrid sync to use it.",
+                         MTC_NAME ": SYNCWORD disabled (hybrid RX 0x%04X). Build without MeshCore hybrid sync to use it.",
                          (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD);
 #else
                 // Parse hex (0x..) or decimal. SyncWord is a single byte 0x00-0xFF.
                 char *endptr = nullptr;
                 unsigned long val = strtoul(p, &endptr, 0);
                 if (endptr == p || val > 0xFF) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid SyncWord (0x00-0xFF, RESET)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid SyncWord (0x00-0xFF, RESET)");
                 } else {
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     syncword_override = (uint8_t)val;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Sync Word set to 0x%02X. Applying in 5s...", syncword_override);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word set to 0x%02X. Applying in 5s...", syncword_override);
 
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    pendingLoRaConfig = true;
-                    static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
+                    pendingLoRaApplyAt = Time::getMillis() + 5000;
+                    pendingLoRaConfig = true;
                     setIntervalFromNow(50);
                 }
 #endif // MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
@@ -1680,17 +1714,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
             if (syncword_override != 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE Sync Word: RX hybrid 0x%04X, TX 0x%02X (stale override, RESET to fix)",
+                         MTC_NAME " Sync Word: RX hybrid 0x%04X, TX 0x%02X (stale override, RESET to fix)",
                          (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD, syncword_override);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Sync Word: RX hybrid 0x%04X, TX 0x2B",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Sync Word: RX hybrid 0x%04X, TX 0x2B",
                          (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD);
             }
 #else
             if (syncword_override == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Sync Word: 0x2B (Meshtastic default)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Sync Word: 0x2B (Meshtastic default)");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Sync Word: 0x%02X (override)", syncword_override);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Sync Word: 0x%02X (override)", syncword_override);
             }
 #endif // MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
         }
@@ -1721,9 +1755,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     nexus_aliases[slot].nodeID = id;
                     strncpy(nexus_aliases[slot].alias, alias, 4);
                     nexus_aliases[slot].alias[4] = '\0';
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alias '%s' set for !%08x", alias, (unsigned int)id);
-                } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alias table full");
-            } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: ALIAS SET <node> <alias(4)>");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alias '%s' set for !%08x", alias, (unsigned int)id);
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alias table full");
+            } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: ALIAS SET <node> <alias(4)>");
         } else if (strncasecmp(sub, "DEL ", 4) == 0) {
             sub += 4;
             char target[16] = {0};
@@ -1736,8 +1770,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     found = true; break;
                 }
             }
-            if (found) { snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alias '%s' deleted", target); }
-            else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alias not found");
+            if (found) { snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alias '%s' deleted", target); }
+            else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alias not found");
         } else if (strcasecmp(sub, "LIST") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Aliases");
             for (int j = 0; j < 16; j++) {
@@ -1747,8 +1781,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     appendPaging(entry);
                 }
             }
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging aliases to mesh...");
-        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ALIAS [SET|DEL|LIST]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging aliases to mesh...");
+        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ALIAS [SET|DEL|LIST]");
     }
     else if (strncasecmp(cmd, "MACRO ", 6) == 0 || strcasecmp(cmd, "MACRO") == 0 ||
              strncasecmp(cmd, "MC ", 3) == 0 || strcasecmp(cmd, "MC") == 0 ||
@@ -1775,10 +1809,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     memset(nexus_macros[slot].command + commandLength, 0, sizeof(nexus_macros[slot].command) - commandLength);
                     nexus_macros[slot].name[11] = '\0';
                     nexus_macros[slot].command[127] = '\0';
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro '%s' stored", name);
-                } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro slots full");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Macro '%s' stored", name);
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Macro slots full");
             } else
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: MACRO SET <name> <cmd>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: MACRO SET <name> <cmd>");
         } else if (isRun || strncasecmp(sub, "RUN ", 4) == 0) {
             if (!isRun) sub += 4;
             char name[16] = {0};
@@ -1790,7 +1824,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (slot != -1) {
                 if (macroStepExecuting && strchr(nexus_macros[slot].command, ';')) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Nested macro sequences are not supported; sequence unchanged.");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Nested macro sequences are not supported; sequence unchanged.");
                 } else if (strchr(nexus_macros[slot].command, ';')) {
                     // Sequence macro
                     strncpy(macro_running_cmd, nexus_macros[slot].command, 127);
@@ -1803,15 +1837,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     macroIsBroadcast = isBroadcast;
                     macroDepth = redirect_depth + 1;
                     macro_to_phone = toPhoneOnly;
-                                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Running macro sequence '%s'...", name);
+                                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Running macro sequence '%s'...", name);
                     setIntervalFromNow(50);
                 } else {
                     // Direct macro
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Executing macro '%s'...", name);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Executing macro '%s'...", name);
                     handleNexusCommand(mp, nexus_macros[slot].command, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1);
                     return; // Prevent duplicate reply
                 }
-            } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro '%s' not found", name);
+            } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Macro '%s' not found", name);
         } else if (!isRun && strncasecmp(sub, "DEL ", 4) == 0) {
             sub += 4;
             char name[16] = {0};
@@ -1824,11 +1858,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     found = true; break;
                 }
             }
-            if (found) { snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro deleted"); }
-            else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro not found");
+            if (found) { snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Macro deleted"); }
+            else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Macro not found");
         } else if (!isRun && strcasecmp(sub, "LIST") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Macros");
-            static char entry[150];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[150], entry, return commandScratchFailure());
             for (int j = 0; j < 4; j++) {
                 if (nexus_macros[j].name[0] != '\0') {
                     memset(entry, 0, sizeof(entry));
@@ -1837,8 +1872,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
             }
             memset(entry, 0, sizeof(entry));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging macros to mesh...");
-        } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: MACRO [SET|RUN|DEL|LIST]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging macros to mesh...");
+        } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": MACRO [SET|RUN|DEL|LIST]");
     }
     else if (kFirewallCommands && strncasecmp(cmd, "FSIG", 4) == 0) {
         const char *p = cmd + 4;
@@ -1973,8 +2008,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (*p == '\0' || strcasecmp(p, "LIST") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Signatures");
-            static char buf[64];
-            static char line[96];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], buf, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[96], line, return commandScratchFailure());
             for (int i = 0; i < 8; i++) {
                 memset(buf, 0, sizeof(buf));
                 SigFmt::render(&nexus_signatures[i], buf, sizeof(buf));
@@ -1991,27 +2027,27 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
             memset(buf, 0, sizeof(buf));
             memset(line, 0, sizeof(line));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging signatures...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging signatures...");
         }
         else if (strncasecmp(p, "SET ", 4) == 0) {
             const char *args = p + 4;
             while (*args == ' ') args++;
             int slot = tokenInt(args);
             if (slot < 1 || slot > 8) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Slot must be 1-8.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Slot must be 1-8.");
             } else {
                 while (*args >= '0' && *args <= '9') args++;
                 while (*args == ' ') args++;
                 if (*args == '\0') {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FSIG SET <1-8> <hex|base64|text>");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": FSIG SET <1-8> <hex|base64|text>");
                 } else {
                     int type = SigFmt::detectType(args);
                     uint8_t buf[16];
                     int n = SigFmt::decode(args, type, buf, 16);
                     if (n < 0) {
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid format or too long (max 16B).");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid format or too long (max 16B).");
                     } else if (n == 0) {
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Empty signature not allowed.");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Empty signature not allowed.");
                     } else {
                         memset(&nexus_signatures[slot - 1], 0, sizeof(NexusSignature));
                         memcpy(nexus_signatures[slot - 1].bytes, buf, n);
@@ -2019,7 +2055,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         nexus_signatures[slot - 1].type = (uint8_t)type;
                         // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
                         const char *typeStr = (type == 0) ? "hex" : (type == 1) ? "base64" : "text";
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: S%d set (%s, %uB).", slot, typeStr, n);
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": S%d set (%s, %uB).", slot, typeStr, n);
                     }
                 }
             }
@@ -2027,15 +2063,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         else if (strncasecmp(p, "OFF ", 4) == 0) {
             int slot = tokenInt(p + 4);
             if (slot < 1 || slot > 8) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Slot must be 1-8.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Slot must be 1-8.");
             } else {
                 memset(&nexus_signatures[slot - 1], 0, sizeof(NexusSignature));
                 // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: S%d cleared.", slot);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": S%d cleared.", slot);
             }
         }
         else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FSIG [LIST|SET <1-8> <value>|OFF <1-8>]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": FSIG [LIST|SET <1-8> <value>|OFF <1-8>]");
         }
     }
     else if (strcasecmp(cmd, "FREEZE") == 0 || strncasecmp(cmd, "FREEZE ", 7) == 0) {
@@ -2060,7 +2096,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (*sub == '\0' || strcasecmp(sub, "STATUS") == 0) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE FREEZE:\n"
+                     MTC_NAME " FREEZE:\n"
                      "  NodeDB:  %s\n"
                      "  Warm:    %s\n"
                      "  Device:  %s\n"
@@ -2075,59 +2111,59 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             freeze_nodedb = freeze_warm = freeze_device = freeze_config = true;
             // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE: All freezes ACTIVE. saveToDisk() blocked on every segment.\n"
+                     MTC_NAME ": All freezes ACTIVE. saveToDisk() blocked on every segment.\n"
                      "Use 'FREEZE OFF' to resume or 'DBFLUSH' to force-flush.");
         } else if (strcasecmp(sub, "OFF") == 0) {
             freeze_nodedb = freeze_warm = freeze_device = freeze_config = false;
             // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE: All freezes cleared. Normal save resumes.");
+                     MTC_NAME ": All freezes cleared. Normal save resumes.");
         } else if (strncasecmp(sub, "NODEFREEZE", 10) == 0) {
             int v = parseOnOff(sub + 10);
             if (v < 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: FREEZE NODEFREEZE [ON|OFF] (current: %s)",
+                         MTC_NAME ": FREEZE NODEFREEZE [ON|OFF] (current: %s)",
                          freeze_nodedb ? "ON" : "OFF");
             } else {
                 freeze_nodedb = v;
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: NodeDB freeze %s. (Persist via /mtc SAVE.)",
+                         MTC_NAME ": NodeDB freeze %s. (Persist via /mtc SAVE.)",
                          freeze_nodedb ? "ON" : "OFF");
             }
         } else if (strncasecmp(sub, "WARMFREEZE", 10) == 0) {
             int v = parseOnOff(sub + 10);
             if (v < 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: FREEZE WARMFREEZE [ON|OFF] (current: %s)",
+                         MTC_NAME ": FREEZE WARMFREEZE [ON|OFF] (current: %s)",
                          freeze_warm ? "ON" : "OFF");
             } else {
                 freeze_warm = v;
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: Warm freeze %s. (Persist via /mtc SAVE.)",
+                         MTC_NAME ": Warm freeze %s. (Persist via /mtc SAVE.)",
                          freeze_warm ? "ON" : "OFF");
             }
         } else if (strncasecmp(sub, "DEVICEFREEZE", 12) == 0) {
             int v = parseOnOff(sub + 12);
             if (v < 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: FREEZE DEVICEFREEZE [ON|OFF] (current: %s)",
+                         MTC_NAME ": FREEZE DEVICEFREEZE [ON|OFF] (current: %s)",
                          freeze_device ? "ON" : "OFF");
             } else {
                 freeze_device = v;
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: Device freeze %s. (Persist via /mtc SAVE.)",
+                         MTC_NAME ": Device freeze %s. (Persist via /mtc SAVE.)",
                          freeze_device ? "ON" : "OFF");
             }
         } else if (strncasecmp(sub, "CONFIGFREEZE", 12) == 0) {
             int v = parseOnOff(sub + 12);
             if (v < 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: FREEZE CONFIGFREEZE [ON|OFF] (current: %s)",
+                         MTC_NAME ": FREEZE CONFIGFREEZE [ON|OFF] (current: %s)",
                          freeze_config ? "ON" : "OFF");
             } else {
                 freeze_config = v;
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: Config freeze %s. (Persist via /mtc SAVE.)",
+                         MTC_NAME ": Config freeze %s. (Persist via /mtc SAVE.)",
                          freeze_config ? "ON" : "OFF");
             }
         } else if (strcasecmp(sub, "DB") == 0 || strcasecmp(sub, "DBONLY") == 0) {
@@ -2138,11 +2174,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             freeze_nodedb = true;
             // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE: NodeDB freeze ACTIVE. nodes.proto frozen at current RAM state.\n"
+                     MTC_NAME ": NodeDB freeze ACTIVE. nodes.proto frozen at current RAM state.\n"
                      "Use 'FREEZE OFF' to resume or 'DBFLUSH' to force-flush.");
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE: FREEZE [ON|OFF|STATUS|NODEFREEZE|..]\n"
+                     MTC_NAME ": FREEZE [ON|OFF|STATUS|NODEFREEZE|..]\n"
                      "  ON/OFF  = all four on/off\n"
                      "  NODEFREEZE/WARMFREEZE/DEVICEFREEZE/CONFIGFREEZE [ON|OFF]\n"
                      "Legacy: DISK == ON, DB == NODEFREEZE ON. DBFLUSH bypasses all.");
@@ -2163,7 +2199,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         freeze_device = prevDevice;
         freeze_config = prevConfig;
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE: DBFLUSH %s (freeze flags unchanged: nodedb=%d warm=%d device=%d config=%d).",
+                 MTC_NAME ": DBFLUSH %s (freeze flags unchanged: nodedb=%d warm=%d device=%d config=%d).",
                  ok ? "OK" : "FAILED", (int)freeze_nodedb, (int)freeze_warm, (int)freeze_device, (int)freeze_config);
     }
     else if (kFirewallCommands && (strcasecmp(cmd, "FIREWALL") == 0 || strcasecmp(cmd, "FW") == 0 ||
@@ -2179,7 +2215,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // Anti-recursion: refuse nested FW/FIREWALL to avoid loops
             if (strncasecmp(sub, "FW ", 3) == 0 || strcasecmp(sub, "FW") == 0 ||
                 strncasecmp(sub, "FIREWALL ", 10) == 0 || strcasecmp(sub, "FIREWALL") == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FW nested call rejected (anti-recursion guard).");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": FW nested call rejected (anti-recursion guard).");
             } else {
                 // Delegate to existing handler with the sub-command as the new cmd.
                 // Original reply_id is preserved; sub-handler fills replyMsg.
@@ -2189,10 +2225,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             // No sub-command: build a single paged report with all sections.
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "FW STATUS");
-            // Use persistent member buffers (zero stack; safe because FW
-            // handler is terminal, not re-entered from another handler).
-            static char line[160];
-            static char sec[96];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
+            NEXUS_TAKE_SCRATCH(buffers, char[96], sec, return commandScratchFailure());
             memset(line, 0, sizeof(line));
             memset(sec, 0, sizeof(sec));
 
@@ -2305,7 +2340,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             bl2 += snprintf(line + bl2, sizeof(line) - bl2, "\n");
             appendPaging(line);
 
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging firewall status...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging firewall status...");
             // Clean up static scratch buffers so the next call starts fresh.
             memset(line, 0, sizeof(line));
             memset(sec, 0, sizeof(sec));
@@ -2329,7 +2364,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // two %08lX halves (high first, low second), mirroring the
             // HEXDROPS / MESHTACORE GPIO Watch Mask pattern in this file.
             uint64_t m = getNexusFeaturesHex();
-            int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: 0x%08lX%08lX\n",
+            int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: 0x%08lX%08lX\n",
                              (unsigned long)(m >> 32),
                              (unsigned long)(m & 0xFFFFFFFFu));
             l += snprintf(replyMsg + l, sizeof(replyMsg) - l,
@@ -2347,20 +2382,20 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else if (strcasecmp(sub, "OFF") == 0) {
             // FEATURES OFF: clear all bits.
             setNexusFeaturesHex(0);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: off (mask=0x0)");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: off (mask=0x0)");
         } else if (strncasecmp(sub, "0x", 2) == 0) {
             // FEATURES 0x<hex>: set mask directly via 0x-prefixed hex.
             char *endp = nullptr;
             unsigned long long v = strtoull(sub + 2, &endp, 16);
             if (endp == sub + 2 || (v == ULLONG_MAX && errno == ERANGE)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: bad hex '%s'", sub);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: bad hex '%s'", sub);
             } else {
                 setNexusFeaturesHex((uint64_t)v);
                 uint64_t m = getNexusFeaturesHex();
                 // Nexus-28006 (2026-09-16) — code review 2A fix.
                 // %016llX is unsupported on the Meshtastic newlib-nano printf.
                 // Split into two %08lX halves. See file-header note line ~20.
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: 0x%08lX%08lX",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: 0x%08lX%08lX",
                          (unsigned long)(m >> 32),
                          (unsigned long)(m & 0xFFFFFFFFu));
             }
@@ -2379,14 +2414,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 char *endp = nullptr;
                 unsigned long long v = strtoull(sub, &endp, 16);
                 if (endp != sub + strlen(sub) || (v == ULLONG_MAX && errno == ERANGE)) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: bad hex '%s'", sub);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: bad hex '%s'", sub);
                 } else {
                     setNexusFeaturesHex((uint64_t)v);
                     uint64_t m = getNexusFeaturesHex();
                     // Nexus-28006 (2026-09-16) — code review 2A fix.
                     // %016llX is unsupported on the Meshtastic newlib-nano printf.
                     // Split into two %08lX halves. See file-header note line ~20.
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: 0x%08lX%08lX",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: 0x%08lX%08lX",
                              (unsigned long)(m >> 32),
                              (unsigned long)(m & 0xFFFFFFFFu));
                 }
@@ -2429,7 +2464,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
                 if (bit == 0) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE FEATURES: unknown name '%s' (try FORWARD_OPAQUE_TO_PHONE / FORWARD_FOREIGN_PKI_TO_PHONE / DISABLE_AGC_RESET / LATEBASE)",
+                             MTC_NAME " FEATURES: unknown name '%s' (try FORWARD_OPAQUE_TO_PHONE / FORWARD_FOREIGN_PKI_TO_PHONE / DISABLE_AGC_RESET / LATEBASE)",
                              name);
                 } else {
                     bool turnOn = true;
@@ -2439,7 +2474,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         else if (strcasecmp(verb, "OFF") == 0) turnOn = false;
                         else {
                             snprintf(replyMsg, sizeof(replyMsg),
-                                     "MESHTACORE FEATURES: bad verb '%s' (ON|OFF)", verb);
+                                     MTC_NAME " FEATURES: bad verb '%s' (ON|OFF)", verb);
                             verbOk = false;
                         }
                     }
@@ -2451,7 +2486,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     // %016llX is unsupported on the Meshtastic newlib-nano printf.
                     // Split into two %08lX halves (high first, low second).
                     // See file-header note line ~20.
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: %s %s (mask=0x%08lX%08lX)",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FEATURES: %s %s (mask=0x%08lX%08lX)",
                              displayName, turnOn ? "ON" : "off",
                              (unsigned long)(m >> 32),
                              (unsigned long)(m & 0xFFFFFFFFu));
@@ -2510,10 +2545,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         LR2021Interface *lr2021 = static_cast<LR2021Interface *>(RadioLibInterface::instance);
         const char *sub = skipToken(cmd);
         if (!lr2021) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LR2021_SF: radio interface unavailable");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LR2021_SF: radio interface unavailable");
         } else if (!*sub || strcasecmp(sub, "LIST") == 0) {
             uint8_t count = lr2021->sideDetectorsCount();
-            int length = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LR2021_SF: side=%s", count ? "[" : "(empty)");
+            int length = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LR2021_SF: side=%s", count ? "[" : "(empty)");
             for (uint8_t i = 0; i < count; ++i)
                 length +=
                     snprintf(replyMsg + length, sizeof(replyMsg) - length, "%sSF%u", i ? "," : "", lr2021->sideDetectors()[i]);
@@ -2523,14 +2558,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             uint8_t sfs[LR2021Interface::MAX_SF_TABLE] = {};
             uint8_t count = 0;
             if (!nexus::parseSideDetectors(sub, sfs, LR2021Interface::MAX_SF_TABLE, count)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LR2021_SF: use OFF, 0, or 1-3 distinct SFs [5..12], spread <= 4");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LR2021_SF: use OFF, 0, or 1-3 distinct SFs [5..12], spread <= 4");
             } else if (lr2021->configureSideDetectors(sfs, count)) {
                 lr2021->setSideDetectors(sfs, count);
                 snprintf(replyMsg, sizeof(replyMsg),
-                         count ? "MESHTACORE LR2021_SF: stored and applied (n=%u)" : "MESHTACORE LR2021_SF: cleared and applied (single-SF RX)",
+                         count ? MTC_NAME " LR2021_SF: stored and applied (n=%u)" : MTC_NAME " LR2021_SF: cleared and applied (single-SF RX)",
                          count);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LR2021_SF: chip rejected change; previous stored table retained");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LR2021_SF: chip rejected change; previous stored table retained");
             }
         }
     }
@@ -2539,7 +2574,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // MCGAP / MCRATE: the MeshCore firewall's rate limits; the reply is already in replyMsg
     }
     else if (kFirewallCommands && strcasecmp(cmd, "DROPS") == 0) {
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ACTIVE DROPS:\n");
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ACTIVE DROPS:\n");
 
         for (const auto &r : s_dropRules) {
             if (this->*r.flag && l >= 0 && (size_t)l < sizeof(replyMsg) - 8) {
@@ -2581,7 +2616,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
         }
     } else if (strcasecmp(cmd, "OUTDROPS") == 0) {
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ACTIVE OUTDROPS:\n");
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ACTIVE OUTDROPS:\n");
         for (const auto &r : s_outDropRules) {
             if (this->*r.flag && l >= 0 && (size_t)l < sizeof(replyMsg) - 8) {
                 l += snprintf(replyMsg + l, sizeof(replyMsg) - l, "%s ", r.tag);
@@ -2592,28 +2627,28 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
     } else if (strcasecmp(cmd, "HEXDROPS") == 0) {
         uint64_t dr = getNexusDropHex();
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE HEXDROPS: 0x%08lX%08lX",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " HEXDROPS: 0x%08lX%08lX",
                  (unsigned long)(dr >> 32), (unsigned long)(dr & 0xFFFFFFFFu));
     } else if (strcasecmp(cmd, "HEXOUTDROPS") == 0) {
         uint64_t odr = getNexusOutDropHex();
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE HEXOUTDROPS: 0x%08lX%08lX",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " HEXOUTDROPS: 0x%08lX%08lX",
                  (unsigned long)(odr >> 32), (unsigned long)(odr & 0xFFFFFFFFu));
     } else if (isCommandWord(cmd, "HEX")) {
         uint64_t h = 0;
         if (!parseHex64(skipToken(cmd), h)) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - HEX <hex mask, up to 16 digits>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - HEX <hex mask, up to 16 digits>");
         } else {
             setNexusDropHex(h);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Drops updated to 0x%08lX%08lX",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Drops updated to 0x%08lX%08lX",
                      (unsigned long)(h >> 32), (unsigned long)(h & 0xFFFFFFFFu));
         }
     } else if (isCommandWord(cmd, "HEXOUT")) {
         uint64_t h = 0;
         if (!parseHex64(skipToken(cmd), h)) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - HEXOUT <hex mask, up to 16 digits>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - HEXOUT <hex mask, up to 16 digits>");
         } else {
             setNexusOutDropHex(h);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Output Drops updated to 0x%08lX%08lX",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Output Drops updated to 0x%08lX%08lX",
                      (unsigned long)(h >> 32), (unsigned long)(h & 0xFFFFFFFFu));
         }
     }
@@ -2621,12 +2656,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = skipToken(cmd);
         if (strcasecmp(cmd, "BSAVE") == 0 || strcasecmp(p, "BACKUP") == 0) {
             bool ok = nodeDB->backupPreferences(meshtastic_AdminMessage_BackupLocation_FLASH);
-            snprintf(replyMsg, sizeof(replyMsg), ok ? "MESHTACORE: Config snapshot saved to Flash." : "MESHTACORE: Backup save failed.");
+            snprintf(replyMsg, sizeof(replyMsg), ok ? MTC_NAME ": Config snapshot saved to Flash." : MTC_NAME ": Backup save failed.");
         } else {
             const bool saved = saveVault();
             if (saved) saveMeshCoreSettings();
             snprintf(replyMsg, sizeof(replyMsg),
-                     saved ? "MESHTACORE: Nexus vault saved and verified." : "MESHTACORE: SAVE failed. Previous vault preserved.");
+                     saved ? MTC_NAME ": Nexus vault saved and verified." : MTC_NAME ": SAVE failed. Previous vault preserved.");
         }
     }
     else if (isCommandWord(cmd, "LOAD") || strcasecmp(cmd, "BLOAD") == 0) {
@@ -2634,17 +2669,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strcasecmp(cmd, "BLOAD") == 0 || strcasecmp(p, "BACKUP") == 0) {
             if (nodeDB->restorePreferences(meshtastic_AdminMessage_BackupLocation_FLASH,
                                            SEGMENT_DEVICESTATE | SEGMENT_CONFIG | SEGMENT_MODULECONFIG | SEGMENT_CHANNELS)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Config restored. Rebooting...");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Config restored. Rebooting...");
                 if (adminModule) adminModule->reboot(5);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: BLOAD Error - Backup not found or invalid.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": BLOAD Error - Backup not found or invalid.");
             }
         } else {
             const bool loaded = loadVault();
             if (loaded) loadMeshCoreSettings();
             snprintf(replyMsg, sizeof(replyMsg),
-                     loaded ? "MESHTACORE: Nexus vault loaded and validated."
-                            : "MESHTACORE: LOAD failed. RAM unchanged; check vault CRC, size and version.");
+                     loaded ? MTC_NAME ": Nexus vault loaded and validated."
+                            : MTC_NAME ": LOAD failed. RAM unchanged; check vault CRC, size and version.");
         }
     }
     else if (strncasecmp(cmd, "BD ", 3) == 0 || strcasecmp(cmd, "BD") == 0) {
@@ -2656,7 +2691,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
         if (*p == '\0' || strcasecmp(p, "GET") == 0) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE BD: max delay = %us (range 100..%ums)",
+                     MTC_NAME " BD: max delay = %us (range 100..%ums)",
                      (unsigned)broadcast_delay_max_s,
                      (unsigned)(broadcast_delay_max_s * 1000U));
         } else if (strncasecmp(p, "SET ", 4) == 0) {
@@ -2666,50 +2701,50 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             long v = strtol(arg, &endp, 10);
             if (endp == arg || *endp != '\0' || v < 1 || v > 300) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE BD: invalid value '%s' (expected integer 1..300 seconds)",
+                         MTC_NAME " BD: invalid value '%s' (expected integer 1..300 seconds)",
                          arg);
             } else {
                 broadcast_delay_max_s = (uint16_t)v;
                 // saveVault removed (SCOPE RULE: only SAVE persists in tactical)
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE BD: max delay set to %us (jitter 100..%ums). (RAM-only; /mtc SAVE to persist.)",
+                         MTC_NAME " BD: max delay set to %us (jitter 100..%ums). (RAM-only; /mtc SAVE to persist.)",
                          (unsigned)broadcast_delay_max_s,
                          (unsigned)(broadcast_delay_max_s * 1000U));
             }
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE BD: usage BD SET <1..300> | BD GET");
+                     MTC_NAME " BD: usage BD SET <1..300> | BD GET");
         }
     }
     else if (strcasecmp(cmd, "LS") == 0) {
         auto files = getFiles("/", 1);
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "File List (LS)");
-        static char entry[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], entry, return commandScratchFailure());
         for (const auto& f : files) {
             memset(entry, 0, sizeof(entry));
             snprintf(entry, sizeof(entry), "%.24s:%uB\n", f.file_name, (unsigned int)f.size_bytes);
             appendPaging(entry);
         }
         memset(entry, 0, sizeof(entry));
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging file list to mesh...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging file list to mesh...");
     }
     else if (strncasecmp(cmd, "RM ", 3) == 0) {
         const char *filename = cmd + 3;
         while (*filename == ' ') filename++;
 
-        static char path[64];
-        memset(path, 0, sizeof(path));
-        if (filename[0] != '/') snprintf(path, sizeof(path), "/%s", filename);
-        else strncpy(path, filename, sizeof(path));
-
-        if (FSCom.exists(path)) {
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], path, return commandScratchFailure());
+        if (!absolutePath(path, sizeof(path), filename)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
+        } else if (FSCom.exists(path)) {
             if (FSCom.remove(path)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: File '%s' deleted", filename);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File '%s' deleted", filename);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Failed to delete '%s'", filename);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Failed to delete '%s'", filename);
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: File '%s' not found", filename);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File '%s' not found", filename);
         }
         memset(path, 0, sizeof(path));
     }
@@ -2717,16 +2752,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *filename = cmd + 4;
         while (*filename == ' ') filename++;
 
-        static char path[64];
-        memset(path, 0, sizeof(path));
-        if (filename[0] != '/') snprintf(path, sizeof(path), "/%s", filename);
-        else strncpy(path, filename, sizeof(path));
-
-        File f = FSCom.open(path, FILE_O_READ);
-        if (f) {
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], path, return commandScratchFailure());
+        if (!absolutePath(path, sizeof(path), filename)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Path too long");
+        } else if (File f = FSCom.open(path, FILE_O_READ)) {
             size_t s = f.size();
             if (s > 700) { // Safety limit for 1024B paging buffer (700 * 1.37 < 1024)
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: File too large (%uB > 700B)", (unsigned int)s);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File too large (%uB > 700B)", (unsigned int)s);
             } else {
                 uint8_t *fBuf = (uint8_t*)malloc(s);
                 if (fBuf) {
@@ -2738,25 +2771,25 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         pagingRawBytes = true;
                         appendPaging(b64);
                         free(b64);
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging file '%s' (%uB) to mesh...", filename, (unsigned int)s);
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging file '%s' (%uB) to mesh...", filename, (unsigned int)s);
                     } else {
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Malloc failed (B64)");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Malloc failed (B64)");
                     }
                     free(fBuf);
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Malloc failed (Read)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Malloc failed (Read)");
                 }
             }
             f.close();
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: File '%s' not found", filename);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": File '%s' not found", filename);
         }
     }
     else if (strcasecmp(cmd, "FS") == 0) {
 #if defined(ARCH_ESP32)
         uint32_t total = FSCom.totalBytes();
         uint32_t used = FSCom.usedBytes();
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FS:\nUsed: %uB\nTotal: %uB\nFree: %uB",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FS:\nUsed: %uB\nTotal: %uB\nFree: %uB",
                  used, total, total - used);
 #elif defined(ARCH_NRF52)
         // nRF52 / Adafruit_LittleFS: use the abstracted fsTotalBytes() /
@@ -2769,12 +2802,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t used  = (uint32_t)fsUsedBytes();
         uint32_t free  = (total >= used) ? (total - used) : 0;
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE FS (nRF52):\n"
+                 MTC_NAME " FS (nRF52):\n"
                  "  LittleFS: %uB / %uB (%uB free)\n"
                  "  Warm ring: 12288B reserved (raw flash, 0xEA000-0xED000)",
                  used, total, free);
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FS: N/A");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FS: N/A");
 #endif
     }
     else if (strcasecmp(cmd, "FAVS") == 0 || strcasecmp(cmd, "IGNORED") == 0 || strcasecmp(cmd, "ADMINS") == 0) {
@@ -2800,7 +2833,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 appendPaging(entry);
             }
         }
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging %s to mesh...", tag);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging %s to mesh...", tag);
     }
     else if (strcasecmp(cmd, "NEIGHBORS") == 0 || strcasecmp(cmd, "NEIGHBOURS") == 0 || strcasecmp(cmd, "VECINOS") == 0 ||
              strcasecmp(cmd, "DIRECT") == 0) {
@@ -2813,7 +2846,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             formatAllNeighbors(replyMsg, sizeof(replyMsg));
     }
     else if (strncasecmp(cmd, "FNODE", 5) == 0 && *skipSpaces(cmd + 5) == '\0') {
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Use FNODE <search/!id>");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Use FNODE <search/!id>");
     }
     else if ((strncasecmp(cmd, "NODES", 5) == 0 && (cmd[5] == '\0' || cmd[5] == ' '))
              || strncasecmp(cmd, "FNODE", 5) == 0) {
@@ -2826,11 +2859,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId,
                     isFull ? "Node Detail" : "NodeDB");
 
-        // Static buffers (BSS, not stack) to avoid 250B+64B stack frames inside
-        // the loop. Both are mutually exclusive per iteration (isFull vs !isFull)
-        // so they can share BSS without conflict.
-        static char b[250];
-        static char entry[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[250], b, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[64], entry, return commandScratchFailure());
 
         for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
             auto n = nodeDB->getMeshNodeByIndex(i);
@@ -2903,7 +2934,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
         memset(b, 0, sizeof(b));
         memset(entry, 0, sizeof(entry));
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s results paged...", isFull ? "Detail" : "NodeDB");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s results paged...", isFull ? "Detail" : "NodeDB");
     }
     else if (strncasecmp(cmd, "MQTT ", 5) == 0 || strcasecmp(cmd, "MQTT") == 0) {
         const char *p = (strlen(cmd) > 5) ? cmd + 5 : "";
@@ -2914,22 +2945,22 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char* status = (moduleConfig.mqtt.enabled) ? "ENABLED" : "DISABLED";
             const char* conn = (mqtt && mqtt->isConnectedDirectly()) ? "CONNECTED" : (mqtt && moduleConfig.mqtt.proxy_to_client_enabled ? "PROXY" : "DISCONNECTED");
 
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE MQTT [%s]:\nStatus: %s\nMode: %s\nSrv: %s\nMap: %s",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " MQTT [%s]:\nStatus: %s\nMode: %s\nSrv: %s\nMap: %s",
                      conn, status,
                      mqtt_override_mode <= 2 ? modes[mqtt_override_mode] : "UNK",
                      moduleConfig.mqtt.address,
                      moduleConfig.mqtt.map_reporting_enabled ? "ON" : "OFF");
         } else if (strcasecmp(p, "DEFAULT") == 0 || strcasecmp(p, "0") == 0) {
             mqtt_override_mode = 0;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: MQTT Override set to DEFAULT.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": MQTT Override set to DEFAULT.");
         } else if (strcasecmp(p, "ALWAYS") == 0 || strcasecmp(p, "1") == 0 || strcasecmp(p, "ALWAYS-UPLOAD") == 0) {
             mqtt_override_mode = 1;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: MQTT Override set to ALWAYS-UPLOAD.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": MQTT Override set to ALWAYS-UPLOAD.");
         } else if (strcasecmp(p, "STRICT") == 0 || strcasecmp(p, "2") == 0 || strcasecmp(p, "STRICT-PRIVACY") == 0) {
             mqtt_override_mode = 2;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: MQTT Override set to STRICT-PRIVACY.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": MQTT Override set to STRICT-PRIVACY.");
         } else {
-             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid MQTT Mode (DEFAULT|ALWAYS|STRICT)");
+             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid MQTT Mode (DEFAULT|ALWAYS|STRICT)");
         }
     }
     else if (strncasecmp(cmd, "INALM ", 6) == 0 || strcasecmp(cmd, "INALM") == 0) {
@@ -2937,14 +2968,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE INA Legacy Math: %s", ina_legacy_math ? "ON" : "OFF");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " INA Legacy Math: %s", ina_legacy_math ? "ON" : "OFF");
         } else {
             bool enable = false;
             if (!parseOnOff(p, enable)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - INALM [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - INALM [ON|OFF]");
             } else {
                 ina_legacy_math = enable;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: INA Legacy Math set to %s.", enable ? "ON" : "OFF");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": INA Legacy Math set to %s.", enable ? "ON" : "OFF");
             }
         }
     }
@@ -2963,32 +2994,30 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         size_t dlen = 0;
-        // Static (BSS, not stack). DU/ADDURL runs in handleNexusCommand,
-        // 512 B on stack is OK on ESP32 (8 KB loopTask) but tight on nRF52
-        // (4 KB loopTask). The base64 payload for a SharedContact protobuf
-        // is bounded by the URL parser anyway, so this never re-enters.
-        static unsigned char buffer[512];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, unsigned char[512], buffer, return commandScratchFailure());
         memset(buffer, 0, sizeof(buffer));
         if (nexus_base64_decode(buffer, sizeof(buffer), &dlen, url) == 0) {
-            static meshtastic_SharedContact sc; sc = meshtastic_SharedContact meshtastic_SharedContact_init_default; // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_SharedContact, sc, return commandScratchFailure()); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
             if (pb_decode_from_bytes(buffer, dlen, &meshtastic_SharedContact_msg, &sc)) {
                 if (addNode) {
                     nodeDB->addFromContact(sc);
                     nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Added node !%08x (%s) from URL",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Added node !%08x (%s) from URL",
                              (unsigned int)sc.node_num, sc.user.short_name);
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE DU !%08x:\nLName: %.32s\nSName: %.8s\nHW: %d Role: %s\nPK: %02x%02x..%02x%02x",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " DU !%08x:\nLName: %.32s\nSName: %.8s\nHW: %d Role: %s\nPK: %02x%02x..%02x%02x",
                              (unsigned int)sc.node_num, sc.user.long_name, sc.user.short_name,
                              (int)sc.user.hw_model, getRoleName(sc.user.role),
                              sc.user.public_key.bytes[0], sc.user.public_key.bytes[1],
                              sc.user.public_key.bytes[30], sc.user.public_key.bytes[31]);
                 }
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s Protobuf Decode Failed.", addNode ? "ADDURL" : "DU");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s Protobuf Decode Failed.", addNode ? "ADDURL" : "DU");
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s Base64 Decode Failed.", addNode ? "ADDURL" : "DU");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s Base64 Decode Failed.", addNode ? "ADDURL" : "DU");
         }
     }
     else if (kFirewallCommands && (strncasecmp(cmd, "RDROP ", 6) == 0 || strncasecmp(cmd, "RUNDROP ", 8) == 0 || strcasecmp(cmd, "RDROP") == 0)) {
@@ -2999,10 +3028,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (strcasecmp(p, "CLEAR") == 0) {
             memset(relay_drop_mask, 0, sizeof(relay_drop_mask));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Relay Drop Mask CLEARED.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Relay Drop Mask CLEARED.");
         } else if (strcasecmp(p, "LIST") == 0) {
             memset(cmdBuf.lBuf, 0, sizeof(cmdBuf.lBuf));
-            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), "MESHTACORE RDROP: ");
+            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), MTC_NAME " RDROP: ");
             for(int i=0; i<256; i++) {
                 if (isRelayDropped(i)) {
                     if (lLen < (int)sizeof(cmdBuf.lBuf) - 10) {
@@ -3015,10 +3044,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             uint8_t id = 0;
             if (!parseHexByte(p, id)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - RDROP <*hex>|LIST|CLEAR");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - RDROP <*hex>|LIST|CLEAR");
             } else {
                 setRelayDropped(id, setDrop);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Relay *%02X %s", id, setDrop ? "DROPPED" : "ALLOWED");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Relay *%02X %s", id, setDrop ? "DROPPED" : "ALLOWED");
             }
         }
     }
@@ -3031,10 +3060,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (strcasecmp(p, "CLEAR") == 0) {
             memset(ignore_dupe_relay_mask, 0, sizeof(ignore_dupe_relay_mask));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: IDR Mask CLEARED.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": IDR Mask CLEARED.");
         } else if (strcasecmp(p, "LIST") == 0) {
             memset(cmdBuf.lBuf, 0, sizeof(cmdBuf.lBuf));
-            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), "MESHTACORE IDR: ");
+            int lLen = snprintf(cmdBuf.lBuf, sizeof(cmdBuf.lBuf), MTC_NAME " IDR: ");
             for(int i=0; i<256; i++) {
                 if (isIgnoreDupeRelay(i)) {
                     if (lLen < (int)sizeof(cmdBuf.lBuf) - 10) {
@@ -3047,10 +3076,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             uint8_t id = 0;
             if (!parseHexByte(p, id)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - IDR [LIST|CLEAR|<hex id>]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - IDR [LIST|CLEAR|<hex id>]");
             } else {
                 setIgnoreDupeRelay(id, true);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Relay *%02X added to IDR", id);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Relay *%02X added to IDR", id);
             }
         }
     }
@@ -3059,10 +3088,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
         uint8_t id = 0;
         if (!parseHexByte(p, id)) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - UNIDR <hex id>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - UNIDR <hex id>");
         } else {
             setIgnoreDupeRelay(id, false);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Relay *%02X removed from IDR", id);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Relay *%02X removed from IDR", id);
         }
     }
     else if (strcasecmp(cmd, "CONFIG") == 0) {
@@ -3074,7 +3103,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t powInt = Default::getConfiguredOrDefaultMs(moduleConfig.telemetry.power_update_interval, default_telemetry_broadcast_interval_secs) / 1000;
 
         auto ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
-        static char posBuf[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], posBuf, return commandScratchFailure());
         memset(posBuf, 0, sizeof(posBuf));
         snprintf(posBuf, sizeof(posBuf), "None");
         if (ourNode && nexus_has_position(ourNode)) {
@@ -3082,7 +3112,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE CONFIG:\nRole: %s\nNI:%us\nTEL: D:%us E:%us P:%us\nPOS:%us(%d) Smart:%d\nGPS:%d Fixed:%d HM:%d RM:%d\nLoc: %s",
+                 MTC_NAME " CONFIG:\nRole: %s\nNI:%us\nTEL: D:%us E:%us P:%us\nPOS:%us(%d) Smart:%d\nGPS:%d Fixed:%d HM:%d RM:%d\nLoc: %s",
                  getRoleName(config.device.role),
                  niInt, telInt, envInt, powInt,
                  posInt, (int)config.position.position_flags, (int)config.position.position_broadcast_smart_enabled,
@@ -3102,8 +3132,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const bool numOk = parseUInt(valStr, num);
         const bool onOffOk = parseOnOff(valStr, onOff);
 
-        static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
-        static meshtastic_ModuleConfig mc; mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default; // static: keeps the recursive frame small
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_ModuleConfig, mc, return commandScratchFailure()); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
 
         if (strncasecmp(p, "NI", 2) == 0) {
             pc.which_payload_variant = meshtastic_Config_device_tag;
@@ -3172,16 +3203,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (!parseFloat(latStr, lat, -90.0f, 90.0f) || !parseFloat(comma + 1, lon, -180.0f, 180.0f)) {
                     valid = false;
                 } else if (adminModule) {
-                    static meshtastic_AdminMessage am; am = meshtastic_AdminMessage meshtastic_AdminMessage_init_default; // static: keeps the recursive frame small
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_AdminMessage, am, return commandScratchFailure()); am = meshtastic_AdminMessage meshtastic_AdminMessage_init_default;
                     am.which_payload_variant = meshtastic_AdminMessage_set_fixed_position_tag;
                     am.set_fixed_position.latitude_i = (int32_t)(lat * 1e7);
                     am.set_fixed_position.longitude_i = (int32_t)(lon * 1e7);
                     am.set_fixed_position.time = getTime();
 
-                    static meshtastic_MeshPacket dummyPacket; dummyPacket = meshtastic_MeshPacket meshtastic_MeshPacket_init_default; // static: keeps the recursive frame small
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_MeshPacket, dummyPacket, return commandScratchFailure()); dummyPacket = meshtastic_MeshPacket meshtastic_MeshPacket_init_default;
                     adminModule->handleReceivedProtobuf(dummyPacket, &am);
 
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Manual location set to %.5f,%.5f", lat, lon);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Manual location set to %.5f,%.5f", lat, lon);
                     valid = true;
                 } else valid = false;
             } else {
@@ -3196,22 +3228,23 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             if (setBase && adminModule) adminModule->handleSetConfig(pc, false);
             if (setModule && adminModule) adminModule->handleSetModuleConfig(mc);
             if (replyMsg[0] == '\0') {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Config updated.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Config updated.");
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CONFIG: NI|TEL_D|TEL_E|TEL_P|POS|SMART|FIXED|GPS <val> | LOC lat,lon");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " CONFIG: NI|TEL_D|TEL_E|TEL_P|POS|SMART|FIXED|GPS <val> | LOC lat,lon");
         }
     }
     else if (strncasecmp(cmd, "SHARE ", 6) == 0) {
         const char *target = cmd + 6;
         uint32_t nodeID = findNodeByShortNameOrHex(target);
         if (nodeID == 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Share Error - Node '%s' not found.", target);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Share Error - Node '%s' not found.", target);
         } else {
             auto node = nodeDB->getMeshNode(nodeID);
             if (node) {
                 // Construct SharedContact for serialization (Minimal)
-                static meshtastic_SharedContact sc; sc = meshtastic_SharedContact meshtastic_SharedContact_init_default; // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_SharedContact, sc, return commandScratchFailure()); sc = meshtastic_SharedContact meshtastic_SharedContact_init_default;
                 sc.node_num = node->num;
                 sc.has_user = true;
 
@@ -3225,32 +3258,32 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 sc.user.public_key.size = node->public_key.size;
                 memcpy(sc.user.public_key.bytes, node->public_key.bytes, node->public_key.size);
 
-                // Static (BSS) so 256B+400B don't stack-frame this handler.
-                static uint8_t buffer[256];
+                NEXUS_TAKE_SCRATCH(buffers, uint8_t[256], buffer, return commandScratchFailure());
                 memset(buffer, 0, sizeof(buffer));
                 memset(cmdBuf.b64, 0, sizeof(cmdBuf.b64));
                 pb_ostream_t stream = pb_ostream_from_buffer(buffer, sizeof(buffer));
                 if (pb_encode(&stream, meshtastic_SharedContact_fields, &sc)) {
                     nexus_base64_encode(cmdBuf.b64, buffer, stream.bytes_written, true);
 
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE SHARE (%s): https://meshtastic.org/v/#%s",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " SHARE (%s): https://meshtastic.org/v/#%s",
                              node->short_name[0] != '\0' ? node->short_name : target, cmdBuf.b64);
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Encode failed.");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Encode failed.");
                 }
                 memset(buffer, 0, sizeof(buffer));
                 memset(cmdBuf.b64, 0, sizeof(cmdBuf.b64));
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Internal NodeDB error.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Internal NodeDB error.");
             }
         }
     }
     else if (strcasecmp(cmd, "INFRA") == 0) {
         size_t total = nodeDB->getNumMeshNodes();
         int infraCount = 0;
-        startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "MESHTACORE Infrastructure");
+        startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, MTC_NAME " Infrastructure");
 
-        static char line[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
         for (size_t i = 0; i < total; i++) {
             auto n = nodeDB->getMeshNodeByIndex(i);
             if (n && nexus_has_user(n)) {
@@ -3276,7 +3309,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("No infrastructure nodes found in NodeDB.\n");
         }
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging infrastructure (%d nodes)...", infraCount);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging infrastructure (%d nodes)...", infraCount);
     }
     else if (strcasecmp(cmd, "DBINFO") == 0) {
         size_t total = nodeDB->getNumMeshNodes();
@@ -3293,7 +3326,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE DBINFO:\nNodes: %u/%d (%u%%)\nOnline: %u\nDirect: %d\nFavs: %d",
+                 MTC_NAME " DBINFO:\nNodes: %u/%d (%u%%)\nOnline: %u\nDirect: %d\nFavs: %d",
                  (unsigned int)total, MAX_NUM_NODES, (unsigned int)(total * 100 / MAX_NUM_NODES),
                  (unsigned int)online, direct, favs);
     }
@@ -3303,7 +3336,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // only NEXUS_MAX_REPLY bytes per reply.
         const std::vector<MeshModule *> *all = MeshModule::getAllModules();
         if (!all || all->empty()) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE MODULES: none loaded");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " MODULES: none loaded");
         } else {
             size_t n = all->size();
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Loaded Modules");
@@ -3314,7 +3347,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 snprintf(entry, sizeof(entry), "[%02u/%02u] %s\n", (unsigned)(i + 1), (unsigned)n, nm);
                 appendPaging(entry);
             }
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging %u loaded modules...", (unsigned)n);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging %u loaded modules...", (unsigned)n);
         }
     }
     else if (strcasecmp(cmd, "TELEMETRY") == 0) {
@@ -3333,31 +3366,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // (promicro, rak3401, heltec_v3), so the previous shim-based lookup lost the
         // "DB:" line on those targets even though DeviceTelemetryModule was alive and
         // collecting data. getNexusDeviceTelemetry() reads the live snapshot directly.
-        // Nexus-28006 (2026-09-17) — TELEMETRY stack-overflow fix.
-        // Bug report 2026-09-17 19:10 UTC: /mtc R CH Channel
-        // TELEMETRY crashed the node (reboot). Root cause: the three
-        // meshtastic_Telemetry locals (dm/pm/em, ~300-500 bytes each,
-        // protobuf-generated struct with device + environment + power +
-        // health + air quality variants) plus the 200-byte metricsBuf
-        // pushed the TELEMETRY handler's stack frame to ~1.5 KB on nRF52's
-        // 4 KB loopTask. When called via REDIRECT recursion (depth 0→1
-        // adds another meshtastic_MeshPacket mock = ~200 bytes to the
-        // outer frame), the recursion's own TELEMETRY handler invocation
-        // pushed the cumulative stack usage close to the loopTask limit.
-        // In the VALIDATION data (bug report 2026-09-17 19:10 UTC),
-        // the crash manifests as a node reboot (panic + reboot
-        // path), which matches a stack overflow → FreeRTOS configASSERT
-        // failure → ESP-IDF / nRF52 hard fault → bootloader reset.
-        //
-        // Fix: convert the three meshtastic_Telemetry locals from stack
-        // to static (BSS). Mirrors the existing pattern at
-        // NexusModule.cpp:636 and :1725 (`static meshtastic_Telemetry
-        // tele;`). Static allocation is safe here because the TELEMETRY
-        // handler is single-threaded (FreeRTOS task); the static buffers
-        // are not shared with concurrent callers. Saves ~1-1.5 KB of
-        // stack frame per TELEMETRY invocation — the recursion path is
-        // now well within the 4 KB loopTask budget.
-        static meshtastic_Telemetry dm = meshtastic_Telemetry_init_zero;
+        // The three Telemetry structs come from the scratch arena: on the stack they pushed this handler to ~1.5 KB and a
+        // REDIRECT into TELEMETRY overflowed the 4 KB nRF52 loopTask (Nexus-28006, 2026-09-17).
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, dm, return commandScratchFailure());
         if (meshtastic::getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
             const auto &d = dm.variant.device_metrics;
             int vLen = snprintf(metricsBuf + len, sizeof(metricsBuf) - len, "DB:%.2fV(%u%%)",
@@ -3368,10 +3380,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         // 3. Real-time Power (INA/MAX Hardware)
-        // See the static-storage tombstone above the `dm` declaration for
-        // why this is static instead of stack-allocated. Same pattern,
-        // same Nexus-28006 stack-overflow fix (2026-09-17 19:10 UTC).
-        static meshtastic_Telemetry pm = meshtastic_Telemetry_init_zero;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, pm, return commandScratchFailure());
         if (meshtastic::getNexusPowerTelemetry(&pm) && pm.which_variant == meshtastic_Telemetry_power_metrics_tag) {
             auto &p = pm.variant.power_metrics;
             if (p.has_ch1_voltage) {
@@ -3404,11 +3413,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // See the static-storage tombstone above the `dm` declaration for
         // why this is static instead of stack-allocated. Same pattern,
         // same Nexus-28006 stack-overflow fix (2026-09-17 19:10 UTC).
-        // Note: there is a SEPARATE `em` declaration in the /mtc ENV
-        // handler below — that one stays stack-allocated because the
-        // bug report was about TELEMETRY specifically. Don't convert
-        // the ENV one's `em` without auditing that handler first.
-        static meshtastic_Telemetry em = meshtastic_Telemetry_init_zero;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure());
         if (meshtastic::getNexusEnvironmentTelemetry(&em) && em.which_variant == meshtastic_Telemetry_environment_metrics_tag) {
             auto &e = em.variant.environment_metrics;
             len += snprintf(metricsBuf + len, sizeof(metricsBuf) - len, "T:%.1fC H:%.0f%% P:%.2f\n",
@@ -3421,10 +3426,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
         }
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TELEMETRY:\n%s", metricsBuf);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TELEMETRY:\n%s", metricsBuf);
     }
     else if (strcasecmp(cmd, "ENV") == 0) {
-        static meshtastic_Telemetry em; em = meshtastic_Telemetry meshtastic_Telemetry_init_zero; // static: keeps the recursive frame small
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure()); em = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
         if (meshtastic::getNexusEnvironmentTelemetry(&em) && em.which_variant == meshtastic_Telemetry_environment_metrics_tag) {
             auto &e = em.variant.environment_metrics;
             memset(cmdBuf.envBuf, 0, sizeof(cmdBuf.envBuf));
@@ -3435,14 +3441,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             if (e.has_lux) eLen += snprintf(cmdBuf.envBuf + eLen, sizeof(cmdBuf.envBuf) - eLen, "Lux:%.0f ", e.lux);
             if (e.has_uv_lux) eLen += snprintf(cmdBuf.envBuf + eLen, sizeof(cmdBuf.envBuf) - eLen, "UV Index:%.0f", e.uv_lux);
 
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ENV:\n%s", cmdBuf.envBuf);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ENV:\n%s", cmdBuf.envBuf);
             memset(cmdBuf.envBuf, 0, sizeof(cmdBuf.envBuf));
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ENV: No sensor data available");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ENV: No sensor data available");
         }
     }
     else if (strcasecmp(cmd, "POWER") == 0) {
-        static meshtastic_Telemetry m; m = meshtastic_Telemetry meshtastic_Telemetry_init_zero; // static: keeps the recursive frame small
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, m, return commandScratchFailure()); m = meshtastic_Telemetry meshtastic_Telemetry_init_zero;
         bool hasLive = meshtastic::getNexusPowerTelemetry(&m);
 
         float v1 = 0, i1 = 0, v2 = 0, i2 = 0, v3 = 0, i3 = 0;
@@ -3462,7 +3469,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         float liveChUtil = (airTime != NULL) ? airTime->channelUtilizationPercent() : 0.0f;
         float liveTxUtil = (airTime != NULL) ? airTime->utilizationTXPercent() : 0.0f;
 
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE POWER:\n");
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " POWER:\n");
         if (l < 0 || (size_t)l >= sizeof(replyMsg)) l = sizeof(replyMsg) - 1;
 
         if (v1 > 0 || i1 != 0) {
@@ -3488,12 +3495,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (*p == '\0') {
             auto &c = config.power;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE PMGT:\nPS:%d SD:%u BT:%u\nSDS:%u LS:%u MW:%u",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " PMGT:\nPS:%d SD:%u BT:%u\nSDS:%u LS:%u MW:%u",
                      c.is_power_saving, (unsigned int)c.on_battery_shutdown_after_secs,
                      (unsigned int)c.wait_bluetooth_secs, (unsigned int)c.sds_secs,
                      (unsigned int)c.ls_secs, (unsigned int)c.min_wake_secs);
         } else {
-            static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
             pc.which_payload_variant = meshtastic_Config_power_tag;
             pc.payload_variant.power = config.power;
             bool valid = true;
@@ -3520,9 +3528,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (valid && adminModule) {
                 adminModule->handleSetConfig(pc, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Power Config Updated.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Power Config Updated.");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE PMGT: Unknown sub-command or invalid value.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " PMGT: Unknown sub-command or invalid value.");
             }
         }
     }
@@ -3533,18 +3541,19 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strcasecmp(p, "STATUS") == 0) {
 #if defined(ARCH_ESP32) && !MESHTASTIC_EXCLUDE_WIFI
             if (WiFi.status() == WL_CONNECTED) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI STATUS:\nSSID:%s\nPSK:%s\nRSSI:%d BSSID:%s\nIP:%s",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI STATUS:\nSSID:%s\nPSK:%s\nRSSI:%d BSSID:%s\nIP:%s",
                          WiFi.SSID().c_str(), "[redacted]", WiFi.RSSI(), WiFi.BSSIDstr().c_str(),
                          WiFi.localIP().toString().c_str());
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI: Not Connected.\nSSID:%s\nPSK:%s", config.network.wifi_ssid,
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI: Not Connected.\nSSID:%s\nPSK:%s", config.network.wifi_ssid,
                          "[redacted]");
             }
 #else
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI: N/A (Hardware)");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI: N/A (Hardware)");
 #endif
         } else {
-            static meshtastic_Config nc; nc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, nc, return commandScratchFailure()); nc = meshtastic_Config meshtastic_Config_init_default;
             nc.which_payload_variant = meshtastic_Config_network_tag;
             nc.payload_variant.network = config.network;
             bool valid = true;
@@ -3557,9 +3566,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (valid && adminModule) {
                 adminModule->handleSetConfig(nc, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: WiFi Config Updated.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": WiFi Config Updated.");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI: Usage ON|OFF|SSID|PSK|STATUS");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI: Usage ON|OFF|SSID|PSK|STATUS");
             }
         }
     }
@@ -3567,14 +3576,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #if defined(ARCH_ESP32) && !MESHTASTIC_EXCLUDE_WIFI
         if (WiFi.status() == WL_CONNECTED) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE WIFI:\nSSID:%s\nRSSI:%d BSSID:%s\nIP:%s",
+                     MTC_NAME " WIFI:\nSSID:%s\nRSSI:%d BSSID:%s\nIP:%s",
                      WiFi.SSID().c_str(), WiFi.RSSI(), WiFi.BSSIDstr().c_str(),
                      WiFi.localIP().toString().c_str());
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI: Not Connected (Status:%d)", WiFi.status());
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI: Not Connected (Status:%d)", WiFi.status());
         }
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WIFI: N/A (No WiFi Hardware)");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WIFI: N/A (No WiFi Hardware)");
 #endif
     }
     else if (isCommandWord(cmd, "CHNAME") || isCommandWord(cmd, "UCHNAME")) {
@@ -3586,11 +3595,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         p = next;
 
         if (idx < 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid channel");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid channel");
         } else if (!p || *p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Missing new channel name");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing new channel name");
         } else {
-            static meshtastic_Channel ch; ch = channels.getByIndex(idx); // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic: Identify Trusted Channels (Nexus/Nexus2)
             const char *trusted1 =
@@ -3607,7 +3617,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
             if (!unprotected && (strcasecmp(ch.settings.name, trusted1) == 0 || strcasecmp(ch.settings.name, trusted2) == 0)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - Trusted channel protected.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - Trusted channel protected.");
             } else {
                 ch.index = idx; // Ensure index is correct for setChannel()
                 strncpy(ch.settings.name, p, sizeof(ch.settings.name));
@@ -3619,7 +3629,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 nodeDB->saveToDisk(SEGMENT_CHANNELS);
                 if (service) service->configChanged.notifyObservers(nullptr);
 
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %d name set to '%s'", idx, p);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d name set to '%s'", idx, p);
             }
         }
     }
@@ -3631,11 +3641,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         int idx = findChannelByNameOrIndex(p, &next);
 
         if (idx < 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid channel");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid channel");
         } else if (!next || *next == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Missing PSK");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing PSK");
         } else {
-            static meshtastic_Channel ch; ch = channels.getByIndex(idx); // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic
             const char *trusted1 =
@@ -3652,7 +3663,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
             if (!unprotected && (strcasecmp(ch.settings.name, trusted1) == 0 || strcasecmp(ch.settings.name, trusted2) == 0)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - Trusted channel protected.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - Trusted channel protected.");
             } else {
                 size_t dlen = 0;
                 unsigned char buffer[32];
@@ -3664,9 +3675,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     channels.onConfigChanged();
                     nodeDB->saveToDisk(SEGMENT_CHANNELS);
                     if (service) service->configChanged.notifyObservers(nullptr);
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ch %d PSK updated (%d bytes)", idx, (int)dlen);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d PSK updated (%d bytes)", idx, (int)dlen);
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Base64 or Hex PSK");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Base64 or Hex PSK");
                 }
             }
         }
@@ -3683,7 +3694,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (strlen(name) == 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Missing channel name");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing channel name");
         } else {
             int freeIdx = -1;
             for (int j = 0; j < (int)MAX_NUM_CHANNELS; j++) {
@@ -3694,9 +3705,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
 
             if (freeIdx < 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: No free channel slots");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": No free channel slots");
             } else {
-                static meshtastic_Channel ch; ch = channels.getByIndex(freeIdx); // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(freeIdx);
                 ch.index = freeIdx;
                 ch.role = meshtastic_Channel_Role_SECONDARY;
                 ch.has_settings = true;
@@ -3719,7 +3731,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 channels.onConfigChanged();
                 nodeDB->saveToDisk(SEGMENT_CHANNELS);
                 if (service) service->configChanged.notifyObservers(nullptr);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Added Ch %d '%s'", freeIdx, name);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Added Ch %d '%s'", freeIdx, name);
             }
         }
     }
@@ -3730,11 +3742,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         int idx = findChannelByNameOrIndex(p);
 
         if (idx < 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid channel");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid channel");
         } else if (idx == 0) {
-             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - Cannot delete Primary (Index 0)");
+             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - Cannot delete Primary (Index 0)");
         } else {
-            static meshtastic_Channel ch; ch = channels.getByIndex(idx); // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_Channel, ch, return commandScratchFailure()); ch = channels.getByIndex(idx);
 
             // Protection Logic
             const char *trusted1 =
@@ -3751,7 +3764,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
             if (!unprotected && (strcasecmp(ch.settings.name, trusted1) == 0 || strcasecmp(ch.settings.name, trusted2) == 0)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - Trusted channel protected.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - Trusted channel protected.");
             } else {
                 ch.index = idx;
                 ch.role = meshtastic_Channel_Role_DISABLED;
@@ -3760,7 +3773,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 channels.onConfigChanged();
                 nodeDB->saveToDisk(SEGMENT_CHANNELS);
                 if (service) service->configChanged.notifyObservers(nullptr);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Deleted Ch %d", idx);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Deleted Ch %d", idx);
             }
         }
     }
@@ -3794,7 +3807,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 #endif
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE PHONE:\nBT:%s RSSI:%d\nSerial:%s\nWiFi:%s%s", btConnected ? "YES" : "NO", btRSSI,
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " PHONE:\nBT:%s RSSI:%d\nSerial:%s\nWiFi:%s%s", btConnected ? "YES" : "NO", btRSSI,
                  serConnected ? "YES" : "NO", wifiConnected ? "YES" : "NO", wifiClientStr.c_str());
     }
     else if (strcasecmp(cmd, "POS") == 0) {
@@ -3824,7 +3837,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 int32_t lon = gpsStatus->getLongitude();
                 int32_t alt = gpsStatus->getAltitude();
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE POS [%s]:\nLat:%.5f Lon:%.5f\nAlt:%dm \nGPS:%s (%s)\nSats:%u PDOP:%.2f",
+                         MTC_NAME " POS [%s]:\nLat:%.5f Lon:%.5f\nAlt:%dm \nGPS:%s (%s)\nSats:%u PDOP:%.2f",
                          source,
                          lat / 1e7, lon / 1e7, (int)alt,
                          getGnssModelName(gps->p.location_source),
@@ -3834,7 +3847,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             } else {
                 // GPS online but no lock yet — report hardware status, skip Lat/Lon.
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE POS [%s]:\nGPS:%s (%s)\nSats:%u PDOP:%.2f",
+                         MTC_NAME " POS [%s]:\nGPS:%s (%s)\nSats:%u PDOP:%.2f",
                          source,
                          getGnssModelName(gps->p.location_source),
                          fix,
@@ -3851,11 +3864,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // Nexus-28001: slim NodeInfoLite doesn't have `position`; use the shim.
                 const meshtastic_PositionLite *p = nexus_pos(node);
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE POS [%s]:\nLat:%.5f Lon:%.5f\nAlt:%dm",
+                         MTC_NAME " POS [%s]:\nLat:%.5f Lon:%.5f\nAlt:%dm",
                          source,
                          p->latitude_i / 1e7, p->longitude_i / 1e7, (int)p->altitude);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE POS: No fix.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " POS: No fix.");
             }
         }
     }
@@ -3866,7 +3879,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t targetNum = (uint32_t)parsedNum;
         auto node = idOk ? nodeDB->getMeshNode(targetNum) : nullptr;
         if (!idOk) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - METRICS <!hex node id>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - METRICS <!hex node id>");
         } else if (node) {
             memset(cmdBuf.mBuf, 0, sizeof(cmdBuf.mBuf));
             int mLen = 0;
@@ -3876,22 +3889,22 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
 
             if (mLen > 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE METRICS %08x:\n%s", targetNum, cmdBuf.mBuf);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " METRICS %08x:\n%s", targetNum, cmdBuf.mBuf);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: No metrics for %08x", targetNum);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": No metrics for %08x", targetNum);
             }
             memset(cmdBuf.mBuf, 0, sizeof(cmdBuf.mBuf));
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node %08x not found", targetNum);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node %08x not found", targetNum);
         }
     }
     else if (strcasecmp(cmd, "REBOOT") == 0) {
         LOG_INFO("MTC: Reboot triggered");
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Rebooting in 20s...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Rebooting in 20s...");
         if (adminModule) {
             adminModule->reboot(20);
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - adminModule NULL");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - adminModule NULL");
         }
     }
     // Nexus LORACHIPSTATS / LCS — % of sampled seconds per LoRa chip state.
@@ -3901,16 +3914,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
              strncasecmp(cmd, "LORACHIPSTATS ", 14) == 0 || strncasecmp(cmd, "LCS ", 4) == 0) {
         RadioLibInterface *ri = RadioLibInterface::instance;
         if (!ri) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LCS: no radio");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LCS: no radio");
         } else {
             const char *sub = strchr(cmd, ' ');
             while (sub && *sub == ' ') sub++;
             if (sub && strcasecmp(sub, "RESET") == 0) {
                 memset(ri->chipStateCount, 0, sizeof(ri->chipStateCount));
                 ri->chipStateTotal = 0;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LCS: counters reset");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LCS: counters reset");
             } else if (ri->chipStateTotal == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LCS: no samples yet");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LCS: no samples yet");
             } else {
                 uint32_t total = ri->chipStateTotal;
                 // tenths of a percent per bucket — integer math (newlib-nano has no %f),
@@ -3918,7 +3931,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 uint32_t t[RadioLibInterface::CHIP_STATE_COUNT];
                 for (int i = 0; i < RadioLibInterface::CHIP_STATE_COUNT; i++)
                     t[i] = (uint32_t)((uint64_t)ri->chipStateCount[i] * 1000 / total);
-                int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LCS: n=%lu (~%lud)\n",
+                int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LCS: n=%lu (~%lud)\n",
                                  (unsigned long)total, (unsigned long)(total / 86400));
                 // One state per line (2026-10-07) with the raw sample count
                 // next to the percentage. t[] holds tenths-of-a-percent; names[] must
@@ -3972,22 +3985,24 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM U:%lu F:%lu T:%lu\n"
-                     "NEXUS bss:%u\n"
+                     "NEXUS bss:%u Scratch peak:%u/%u spill:%lu\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
                      (unsigned long)pUsed, (unsigned long)pFree, (unsigned long)pTotal,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), (unsigned)scratch.peak(), (unsigned)NEXUS_SCRATCH_BYTES,
+                     (unsigned long)scratch.spills(),
                      tn, (unsigned)hereFree);
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
                      "HEAP U:%u(%d%%) F:%u T:%u MB:%u Frag:%d%%\n"
                      "PSRAM n/a\n"
-                     "NEXUS bss:%u\n"
+                     "NEXUS bss:%u Scratch peak:%u/%u spill:%lu\n"
                      "STACK %s free:%u words",
                      (unsigned)hUsed, hUsedPerc, (unsigned)hFree, (unsigned)hTotal,
                      (unsigned)hBlk, hFragPerc,
-                     (unsigned)sizeof(NexusModule),
+                     (unsigned)sizeof(NexusModule), (unsigned)scratch.peak(), (unsigned)NEXUS_SCRATCH_BYTES,
+                     (unsigned long)scratch.spills(),
                      tn, (unsigned)hereFree);
         }
     }
@@ -3997,7 +4012,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         int mqttPerc = (total > 0) ? (int)(mqtt_ok_off_flag_on * 100 / total) : 0;
         int offPerc = (total > 0) ? (int)(mqtt_both_off * 100 / total) : 0;
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE MQTT:\nON:%u(%d%%) MQTT:%u(%d%%)\nOFF:%u(%d%%) Tot:%u",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " MQTT:\nON:%u(%d%%) MQTT:%u(%d%%)\nOFF:%u(%d%%) Tot:%u",
                  mqtt_ok_on, onPerc, mqtt_ok_off_flag_on, mqttPerc, mqtt_both_off, offPerc, total);
     }
     else if (strcasecmp(cmd, "STATS") == 0) {
@@ -4018,10 +4033,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         uint32_t unexp = getUnexpectedRebootCount();
         if (unexp > 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE STATS:\nTX:%u RX:%u\nBad:%u(%d%%) Dp:%u(%d%%)\nRelay:%u Can:%u\nDrop:%u Noise:%d\nReboots:%u(%u unexp)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " STATS:\nTX:%u RX:%u\nBad:%u(%d%%) Dp:%u(%d%%)\nRelay:%u Can:%u\nDrop:%u Noise:%d\nReboots:%u(%u unexp)",
                      tx, rx, rxBad, rxBadPerc, rxDupe, dupePerc, txRelay, txCanceled, txDrop, noise, (unsigned)myNodeInfo.reboot_count, (unsigned)unexp);
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE STATS:\nTX:%u RX:%u\nBad:%u(%d%%) Dp:%u(%d%%)\nRelay:%u Can:%u\nDrop:%u Noise:%d\nReboots:%u",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " STATS:\nTX:%u RX:%u\nBad:%u(%d%%) Dp:%u(%d%%)\nRelay:%u Can:%u\nDrop:%u Noise:%d\nReboots:%u",
                      tx, rx, rxBad, rxBadPerc, rxDupe, dupePerc, txRelay, txCanceled, txDrop, noise, (unsigned)myNodeInfo.reboot_count);
         }
     }
@@ -4033,11 +4048,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         size_t dlen = 0;
         unsigned char searchPK[32];
         if (nexus_base64_decode(searchPK, sizeof(searchPK), &dlen, p) != 0 || dlen != 32) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid 32-byte Base64 key");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid 32-byte Base64 key");
         } else {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "SearchKey Results");
             int matches = 0;
-            static char line[64];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
                 auto n = nodeDB->getMeshNodeByIndex(i);
                 if (n->public_key.size == 32 && memcmp(n->public_key.bytes, searchPK, 32) == 0) {
@@ -4048,7 +4064,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
             }
             if (matches == 0) appendPaging("No matches found.\n");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Found %d matching nodes", matches);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Found %d matching nodes", matches);
             memset(line, 0, sizeof(line));
         }
     }
@@ -4058,7 +4074,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t decPerc = (this->rx_total_count > 0) ? (decryptedCount * 100 / this->rx_total_count) : 0;
         int32_t noise = (RadioLibInterface::instance) ? RadioLibInterface::instance->getAverageNoiseFloor() : -120;
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE SIG-STATS:\nTotal Wire: %u\nPrivate: %u (%u%%)\nKnown/Dec: %u (%u%%)\nNoise Floor: %d dBm",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " SIG-STATS:\nTotal Wire: %u\nPrivate: %u (%u%%)\nKnown/Dec: %u (%u%%)\nNoise Floor: %d dBm",
                  this->rx_total_count, this->rx_private_count, privPerc, decryptedCount, decPerc, noise);
     }
     else if (strcasecmp(cmd, "VERIFYSTATS") == 0 || strcasecmp(cmd, "VS") == 0) {
@@ -4078,7 +4094,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         uint32_t okPct = (total > 0) ? (this->rx_sig_valid_count * 100 / total) : 0;
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE VERIFY-STATS:\nNoSig:  %u pkts, %u B (%u%%)\nSigInv: %u pkts, %u B (%u%%)\nSigOK:  %u pkts, %u B (%u%%)\nTotal:  %u pkts, %u B",
+                 MTC_NAME " VERIFY-STATS:\nNoSig:  %u pkts, %u B (%u%%)\nSigInv: %u pkts, %u B (%u%%)\nSigOK:  %u pkts, %u B (%u%%)\nTotal:  %u pkts, %u B",
                  this->rx_no_sig_count, this->rx_no_sig_bytes, noPct,
                  this->rx_sig_invalid_count, this->rx_sig_invalid_bytes, invPct,
                  this->rx_sig_valid_count, this->rx_sig_valid_bytes, okPct,
@@ -4087,7 +4103,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     else if (isCommandWord(cmd, "ROLE")) {
         const char *roleStr = skipToken(cmd);
         if (*roleStr == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE ROLE: %s (%u)", getRoleName(config.device.role), (uint32_t)config.device.role);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " ROLE: %s (%u)", getRoleName(config.device.role), (uint32_t)config.device.role);
         } else {
             int role = -1;
             if (strcasecmp(roleStr, "CLIENT") == 0) role = meshtastic_Config_DeviceConfig_Role_CLIENT;
@@ -4103,15 +4119,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             else if (isdigit((unsigned char)roleStr[0])) role = tokenInt(roleStr);
 
             if (role >= 0 && role <= (int)_meshtastic_Config_DeviceConfig_Role_MAX) {
-                static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default;
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_device_tag;
                 c.payload_variant.device = config.device;
                 c.payload_variant.device.role = (meshtastic_Config_DeviceConfig_Role)role;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Role updated to %s (%d).", roleStr, role);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Role updated to %s (%d).", roleStr, role);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid role '%s'", roleStr);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid role '%s'", roleStr);
             }
         }
     }
@@ -4121,7 +4138,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char *p = skipToken(cmd);
             if (*p == '\0') {
                 bool lnaEnabled = (config.lora.fem_lna_mode == meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LNA: %s", lnaEnabled ? "ENABLED" : "BYPASS");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LNA: %s", lnaEnabled ? "ENABLED" : "BYPASS");
             } else {
                 bool enable = false, valid = false;
                 if (strcasecmp(p, "ON") == 0 || strcasecmp(p, "ENABLED") == 0 || strcasecmp(p, "1") == 0) {
@@ -4130,25 +4147,26 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     enable = false; valid = true;
                 }
                 if (valid) {
-                    static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default;
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                     c.which_payload_variant = meshtastic_Config_lora_tag;
                     c.payload_variant.lora = config.lora;
                     c.payload_variant.lora.fem_lna_mode = enable ? meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED : meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED;
                     if (adminModule) {
                         adminModule->handleSetConfig(c, false);
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LNA set to %s", enable ? "ENABLED" : "BYPASS");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LNA set to %s", enable ? "ENABLED" : "BYPASS");
                     } else {
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - adminModule NULL");
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - adminModule NULL");
                     }
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid LNA param (ON|OFF|BYPASS)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid LNA param (ON|OFF|BYPASS)");
                 }
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LNA: Hardware does not support LNA control");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LNA: Hardware does not support LNA control");
         }
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LNA: NO_FEM");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LNA: NO_FEM");
 #endif
     }
     else if (strcasecmp(cmd, "GETTXPOWER") == 0 || isCommandWord(cmd, "TXPOWER") || isCommandWord(cmd, "POWER")) {
@@ -4156,21 +4174,22 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (*p == '\0') {
             int activePwr = (int)config.lora.tx_power;
             int sxPwr = (int)getChipPower(activePwr);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TX Power:\nActive: %d dBm\nChip: %d dBm",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TX Power:\nActive: %d dBm\nChip: %d dBm",
                      activePwr, sxPwr);
         } else {
             const int pwrI = tokenInt(p, INT_MIN);
             const int8_t pwr = (int8_t)pwrI;
             if (pwrI >= -9 && pwrI <= 31) {
-                static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default;
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.tx_power = pwr;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: TX Power set to %d dBm.", pwr);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": TX Power set to %d dBm.", pwr);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Power (-9 to 31)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Power (-9 to 31)");
             }
         }
     }
@@ -4182,15 +4201,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Client Always is %s", client_always ? "ON" : "OFF");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Client Always is %s", client_always ? "ON" : "OFF");
         } else {
             bool enable = false;
             if (!parseOnOff(p, enable)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - CLIENTALWAYS [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - CLIENTALWAYS [ON|OFF]");
             } else {
                 client_always = enable;
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Client Always set to %s", enable ? "ON" : "OFF");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Client Always set to %s", enable ? "ON" : "OFF");
             }
         }
     }
@@ -4199,15 +4218,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Base Texts is %s", base_texts ? "ON" : "OFF");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Base Texts is %s", base_texts ? "ON" : "OFF");
         } else {
             bool enable = false;
             if (!parseOnOff(p, enable)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - BASETEXTS [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - BASETEXTS [ON|OFF]");
             } else {
                 base_texts = enable;
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Base Texts set to %s", enable ? "ON" : "OFF");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Base Texts set to %s", enable ? "ON" : "OFF");
             }
         }
     }
@@ -4236,7 +4255,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         unsigned long dmask_lo = (unsigned long)(dmask & 0xFFFFFFFFu);
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE SETTINGS:\nRole:%s Hops:%s\nCA:%d BT:%d DMF:%d\nDrops:0x%08lX%08lX\nPPing:0x%03X SK:%d/4 BD:%us",
+                 MTC_NAME " SETTINGS:\nRole:%s Hops:%s\nCA:%d BT:%d DMF:%d\nDrops:0x%08lX%08lX\nPPing:0x%03X SK:%d/4 BD:%us",
                  getRoleName(config.device.role), hMask,
                  client_always, base_texts, dm_forward,
                  dmask_hi, dmask_lo,
@@ -4366,7 +4385,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         turnOn = true;
                     } else {
                         snprintf(replyMsg, sizeof(replyMsg),
-                                 "MESHTACORE SECURITY: AUTO_FAV_EXTRA channel must be 0-7");
+                                 MTC_NAME " SECURITY: AUTO_FAV_EXTRA channel must be 0-7");
                         securityReject = true;
                     }
                 } else {
@@ -4378,7 +4397,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 isOverview = true;
             } else if (sub[0] != '\0') {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE SECURITY: unknown bit '%s' (valid: REQ_SIG/RSIG/RS, ALLOW_DM/AD/ADM, SILENT_LOG/SL/SIL, AUTO_FAV_NEXUS/AFN/AN, AUTO_FAV_TRUSTED/AFT/AT, AUTO_FAV_EXTRA/AFX, BYPASS_RP/BRP)", sub);
+                         MTC_NAME " SECURITY: unknown bit '%s' (valid: REQ_SIG/RSIG/RS, ALLOW_DM/AD/ADM, SILENT_LOG/SL/SIL, AUTO_FAV_NEXUS/AFN/AN, AUTO_FAV_TRUSTED/AFT/AT, AUTO_FAV_EXTRA/AFX, BYPASS_RP/BRP)", sub);
                 // Nexus-28006 (2026-09-16) — code review 1D fix.
                 // Previously: `return;` here dropped replyMsg before the
                 // dispatcher tail at the end of handleNexusCommand could
@@ -4428,11 +4447,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // dispatcher tail picks up replyMsg and delivers the ack.
             if (hasExtraCh) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE SECURITY: AUTO_FAV_EXTRA ON ch%u -> 0x%08lX (run /mtc SAVE to persist)",
+                         MTC_NAME " SECURITY: AUTO_FAV_EXTRA ON ch%u -> 0x%08lX (run /mtc SAVE to persist)",
                          (unsigned)setExtraCh, (unsigned long)newMask);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE SECURITY: %s -> 0x%08lX (run /mtc SAVE to persist)",
+                         MTC_NAME " SECURITY: %s -> 0x%08lX (run /mtc SAVE to persist)",
                          targetName,
                          (unsigned long)newMask);
             }
@@ -4469,7 +4488,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // reply. Mirrors the same fix in the bit-toggle block above.
         snprintf(
             replyMsg, sizeof(replyMsg),
-            "MESHTACORE SECURITY:\n REQ_SIG:%s\n ALLOW_DM:%s\n SILENT:%s\n FAV_NX:%s\n FAV_TR:%s\n FAV_XT:%s ch%u\n BYPASS_RP:%s (%u/%u)",
+            MTC_NAME " SECURITY:\n REQ_SIG:%s\n ALLOW_DM:%s\n SILENT:%s\n FAV_NX:%s\n FAV_TR:%s\n FAV_XT:%s ch%u\n BYPASS_RP:%s (%u/%u)",
             (nexus_security_bitmask & NEXUS_SECURITY_REQUIRE_SIG) ? "ON " : "off",
             (nexus_security_bitmask & NEXUS_SECURITY_ALLOW_DM) ? "ON " : "off",
             (nexus_security_bitmask & NEXUS_SECURITY_SILENT_LOG) ? "ON " : "off",
@@ -4499,7 +4518,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // route the message back via replyId.
             if (!v) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE VAULT: OOM allocating scratch vault (%u B)",
+                         MTC_NAME " VAULT: OOM allocating scratch vault (%u B)",
                          (unsigned)sizeof(NexusVault));
                 return;
             }
@@ -4514,7 +4533,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         bool valid = readVaultForDisplay(v, &reason);
         if (!valid) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE VAULT:\nState: INVALID (%s)\nFile: /nexus.bin missing or unreadable",
+                     MTC_NAME " VAULT:\nState: INVALID (%s)\nFile: /nexus.bin missing or unreadable",
                      reason);
         } else {
             // Field summary (subset of what's persisted)
@@ -4527,7 +4546,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             uint8_t cronUsed = 0;
             for (int i = 0; i < 8; i++) if (v->cron_table[i].active) cronUsed++;
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE VAULT:\nVer:v%u Size:%uB\nDrop:0x%08lX%08lX\nOutDr:0x%08lX%08lX\nInv:0x%08X\nGroups:%u/4\nAliases:%u/16\nMacros:%u/4\nCron:%u/8",
+                     MTC_NAME " VAULT:\nVer:v%u Size:%uB\nDrop:0x%08lX%08lX\nOutDr:0x%08lX%08lX\nInv:0x%08X\nGroups:%u/4\nAliases:%u/16\nMacros:%u/4\nCron:%u/8",
                      (unsigned int)v->version, (unsigned int)sizeof(NexusVault),
                      (unsigned long)(v->drop_mask >> 32), (unsigned long)(v->drop_mask & 0xFFFFFFFFu),
                      (unsigned long)(v->out_drop_mask >> 32), (unsigned long)(v->out_drop_mask & 0xFFFFFFFFu),
@@ -4551,7 +4570,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // route it back to the operator.
             if (!v) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE VAULT DIFF: OOM allocating scratch vault (%u B)",
+                         MTC_NAME " VAULT DIFF: OOM allocating scratch vault (%u B)",
                          (unsigned)sizeof(NexusVault));
                 return;
             }
@@ -4561,7 +4580,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         bool valid = readVaultForDisplay(v, &reason);
         if (!valid) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE VAULT DIFF:\nNo valid vault (%s) - any RAM state will be saved on next /mtc SAVE",
+                     MTC_NAME " VAULT DIFF:\nNo valid vault (%s) - any RAM state will be saved on next /mtc SAVE",
                      reason);
         } else {
             // Build a paginated diff. We compare every persisted field in
@@ -4778,7 +4797,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     cron_table[i].mode != v->cron_table[i].mode ||
                     cron_table[i].value != v->cron_table[i].value ||
                     strncmp(cron_table[i].command, v->cron_table[i].command, 64) != 0) {
-                    static char line[160];
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
                     snprintf(line, sizeof(line),
                              "cron[%d]: RAM=%d/m%d/v%u/cmd='%.32s' Vault=%d/m%d/v%u/cmd='%.32s'",
                              i,
@@ -4935,7 +4955,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             for (int i = 0; i < 4; i++) {
                 if (strncmp(nexus_macros[i].name, v->macros[i].name, 12) != 0 ||
                     strncmp(nexus_macros[i].command, v->macros[i].command, 128) != 0) {
-                    static char line[160];
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
                     snprintf(line, sizeof(line),
                              "macro[%d]: RAM='%.12s'/'%.32s' Vault='%.12s'/'%.32s'",
                              i, nexus_macros[i].name, nexus_macros[i].command,
@@ -5116,7 +5137,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     }
     else if (strcasecmp(cmd, "LORA") == 0 || strcasecmp(cmd, "LR") == 0) {
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE LORA:\nSF:%u BW:%u CR:%u\nPreset:%u (%s)\nFreq:%.4fMHz\nPower:%ddBm\nIgnoreMQTT:%d\nRebroadcast:%s",
+                 MTC_NAME " LORA:\nSF:%u BW:%u CR:%u\nPreset:%u (%s)\nFreq:%.4fMHz\nPower:%ddBm\nIgnoreMQTT:%d\nRebroadcast:%s",
                  config.lora.spread_factor, config.lora.bandwidth, config.lora.coding_rate,
                  config.lora.modem_preset, config.lora.use_preset ? "ACTIVE" : "OFF",
                  config.lora.override_frequency, (int)config.lora.tx_power,
@@ -5129,19 +5150,20 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LoRa Ignore MQTT is %s", config.lora.ignore_mqtt ? "ON" : "OFF");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa Ignore MQTT is %s", config.lora.ignore_mqtt ? "ON" : "OFF");
         } else {
             bool enable = false;
             if (!parseOnOff(p, enable)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - IGNOREMQTT [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - IGNOREMQTT [ON|OFF]");
             } else {
-                static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.ignore_mqtt = enable;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LoRa Ignore MQTT set to %s", enable ? "ON" : "OFF");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa Ignore MQTT set to %s", enable ? "ON" : "OFF");
             }
         }
     }
@@ -5150,7 +5172,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Rebroadcast Mode is %s (%u)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Rebroadcast Mode is %s (%u)",
                      getRebroadcastModeName(config.device.rebroadcast_mode), (uint32_t)config.device.rebroadcast_mode);
         } else {
             int mode = -1;
@@ -5163,15 +5185,16 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             else if (isdigit(p[0])) mode = tokenInt(p);
 
             if (mode >= 0 && mode <= 5) {
-                static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, c, return commandScratchFailure()); c = meshtastic_Config meshtastic_Config_init_default;
                 c.which_payload_variant = meshtastic_Config_device_tag;
                 c.payload_variant.device = config.device;
                 c.payload_variant.device.rebroadcast_mode = (meshtastic_Config_DeviceConfig_RebroadcastMode)mode;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Rebroadcast Mode set to %s (%d)", getRebroadcastModeName(mode), mode);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Rebroadcast Mode set to %s (%d)", getRebroadcastModeName(mode), mode);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Mode (ALL|ALL_SKIP|LOCAL|KNOWN|NONE|CORE)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Mode (ALL|ALL_SKIP|LOCAL|KNOWN|NONE|CORE)");
             }
         }
     }
@@ -5180,7 +5203,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: PRESET <name>. See HELP PRESET for list.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: PRESET <name>. See HELP PRESET for list.");
         } else {
             struct LoRaParams {
                 uint8_t sf;
@@ -5214,7 +5237,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
 
             if (!found) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Unknown Preset '%s'", p);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Unknown Preset '%s'", p);
             } else {
                 // Magnemite tweak at apply (R4, Jenny 2026-10-20): band capability comes
                 // from radioType, NOT the currently-configured region. Region is only a
@@ -5239,11 +5262,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     (radioType == LR1110_RADIO || radioType == LR1120_RADIO || radioType == LR1121_RADIO);
 
                 if (isTarget24 && !cap24) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Cannot set 2.4GHz preset on this single-band radio.");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Cannot set 2.4GHz preset on this single-band radio.");
                 } else if (!isTarget24 && !capSub) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Cannot set Sub-GHz preset on this single-band radio.");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Cannot set Sub-GHz preset on this single-band radio.");
                 } else if (isMiniUnsupported) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Mini presets (BW 31.25 kHz) are not supported on this radio.");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Mini presets (BW 31.25 kHz) are not supported on this radio.");
                 } else {
                     memset(&pendingConfig, 0, sizeof(pendingConfig));
                     pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
@@ -5260,7 +5283,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                                        (target.region == meshtastic_Config_LoRaConfig_RegionCode_EU_866) ? "EU_866" :
                                        (target.region == meshtastic_Config_LoRaConfig_RegionCode_EU_N_868) ? "EU_N_868" : "LoRa";
 
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Preset '%s' accepted (%s). SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.",
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Preset '%s' accepted (%s). SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.",
                              p, rStr, target.sf, target.bw, target.cr, target.freq);
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
@@ -5307,14 +5330,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             pendingConfig.payload_variant.lora.coding_rate = cr;
             pendingConfig.payload_variant.lora.override_frequency = freq;
 
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LoRa accepted. SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.", sf, bw, cr, freq);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa accepted. SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.", sf, bw, cr, freq);
             pendingLoRaConfig = true;
             pendingLoRaApplyAt = Time::getMillis() + 5000;
         } else {
             if (freq >= 2400.0f && freq <= 2500.0f) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid 2.4GHz params (SF:5-12, CR:5-8, BW:200|400|800|1600, Freq:2400-2500)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid 2.4GHz params (SF:5-12, CR:5-8, BW:200|400|800|1600, Freq:2400-2500)");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid sub-GHz params (SF:5-12, CR:5-8, BW:31|62|125|250|500, Freq:863-873)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid sub-GHz params (SF:5-12, CR:5-8, BW:31|62|125|250|500, Freq:863-873)");
             }
         }
     }
@@ -5333,27 +5356,28 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (strcasecmp(sub, "OFF") == 0 || strcasecmp(sub, "RESET") == 0 || strcasecmp(sub, "DEFAULT") == 0) {
             if (altModem.mode == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alt modem already off (LoRa).");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alt modem already off (LoRa).");
             } else {
                 altModem = NexusAltModem{0, 0.0f, 0.0f, 0.0f, 0};
                 pendingLoRaConfig = true;
                 pendingLoRaApplyAt = Time::getMillis() + 5000;
-                static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
                 setIntervalFromNow(50);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Alt modem disabled (back to LoRa). Applying in 5s...");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alt modem disabled (back to LoRa). Applying in 5s...");
             }
         } else if (*sub == '\0') {
             static const char *modeName[] = {"LORA", "FSK", "FLRC"};
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Alt Modem: %s BR:%.1fk dev:%.1fk bw:%.1fk pre:%u | caps:%s%s%s",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Alt Modem: %s BR:%.1fk dev:%.1fk bw:%.1fk pre:%u | caps:%s%s%s",
                      modeName[altModem.mode <= 2 ? altModem.mode : 0], altModem.brKbps, altModem.freqDevKHz,
                      altModem.rxBwKHz, (unsigned)altModem.preambleBits,
                      (caps & 0x01) ? "FSK " : "", (caps & 0x02) ? "FLRC " : "", (caps == 0) ? "none" : "");
         } else {
             if (!(caps & need)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s not supported on this radio", isFlrc ? "FLRC" : "FSK");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s not supported on this radio", isFlrc ? "FLRC" : "FSK");
             } else if (isFlrc) {
                 // FLRC <br_kbps> <cr 2|3|4> [bt 0|1|2] [preamble_bits]
                 //   cr: 2 -> 1/2, 3 -> 3/4, 4 -> uncoded 1/1 (per-chip RadioLib constants)
@@ -5397,24 +5421,25 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     altModem.rxBwKHz = 0.0f;
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
                     setIntervalFromNow(50);
                     const char *crName = (crc == 2) ? "1/2" : (crc == 3) ? "3/4" : "1/1";
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: FLRC accepted. BR:%.1fk CR:%s BT:%d PRE:%d. Applying LIVE in 5s.",
+                             MTC_NAME ": FLRC accepted. BR:%.1fk CR:%s BT:%d PRE:%d. Applying LIVE in 5s.",
                              br, crName, bt, pre);
                 } else if (radioType == SX1280_RADIO) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FLRC params (SX128x BR:260|325|520|650|1000|1300k, CR:2|3|4, BT:0|2, PRE:4-32 step 4)");
+                             MTC_NAME ": Invalid FLRC params (SX128x BR:260|325|520|650|1000|1300k, CR:2|3|4, BT:0|2, PRE:4-32 step 4)");
                 } else if (radioType == LR2021_RADIO) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FLRC params (LR2021 BR:260|325|520|650|1040|1300|2080|2600k, CR:2|3|4, BT:0|1|2, PRE:4-32 step 4)");
+                             MTC_NAME ": Invalid FLRC params (LR2021 BR:260|325|520|650|1040|1300|2080|2600k, CR:2|3|4, BT:0|1|2, PRE:4-32 step 4)");
                 } else {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FLRC params (BR:1-2600k, CR:2|3|4 = 1/2|3/4|uncoded, BT:0|1|2, PRE:4-1024)");
+                             MTC_NAME ": Invalid FLRC params (BR:1-2600k, CR:2|3|4 = 1/2|3/4|uncoded, BT:0|1|2, PRE:4-1024)");
                 }
             } else {
                 // FSK <br_kbps> [freqDev_kHz] [rxBw_kHz] [preamble_bits]
@@ -5475,24 +5500,25 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     altModem.preambleBits = (uint16_t)pre;
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    static meshtastic_Config pc; pc = meshtastic_Config meshtastic_Config_init_default; // static: keeps the recursive frame small
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
                     setIntervalFromNow(50);
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: FSK accepted. BR:%.1fk DEV:%.1fk BW:%.1fk PRE:%d. Applying LIVE in 5s.",
+                             MTC_NAME ": FSK accepted. BR:%.1fk DEV:%.1fk BW:%.1fk PRE:%d. Applying LIVE in 5s.",
                              br, dev, rbw, pre);
                 } else if (sx128x) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FSK params (SX128x BR:125|250|400|500|800|1000|1600|2000k, DEV:62.5-1000k and "
+                             MTC_NAME ": Invalid FSK params (SX128x BR:125|250|400|500|800|1000|1600|2000k, DEV:62.5-1000k and "
                              "BR/8-2*BR, PRE:4-32 step 4)");
                 } else if (lr2021) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FSK params (LR2021 BR:0.5-2000k, DEV:0.6-500k, BW:4.8-3076k, PRE:4-1024)");
+                             MTC_NAME ": Invalid FSK params (LR2021 BR:0.5-2000k, DEV:0.6-500k, BW:4.8-3076k, PRE:4-1024)");
                 } else {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE: Invalid FSK params (BR:0.6-300k, DEV:1.5-200k, BW:4.8-500k, PRE:4-1024)");
+                             MTC_NAME ": Invalid FSK params (BR:0.6-300k, DEV:1.5-200k, BW:4.8-500k, PRE:4-1024)");
                 }
             }
         }
@@ -5501,14 +5527,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = cmd + (strncasecmp(cmd, "SRELAY ", 7) == 0 ? 7 : 12);
         while (*p == ' ') p++;
         uint8_t suffix = 0;
-        static char names[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], names, return commandScratchFailure());
         memset(names, 0, sizeof(names));
         if (!parseHexByte(p, suffix)) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - SRELAY <*hex>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - SRELAY <*hex>");
         } else if (getRelayNames(names, sizeof(names), suffix), names[0] != '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Relay *%02x Matches:\n%s", suffix, names);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Relay *%02x Matches:\n%s", suffix, names);
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Relay *%02x: No matches in NodeDB", suffix);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Relay *%02x: No matches in NodeDB", suffix);
         }
         memset(names, 0, sizeof(names));
     }
@@ -5517,7 +5544,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*targetStr == ' ') targetStr++;
 
         if (strlen(targetStr) < 2) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid NODEDB target");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid NODEDB target");
         } else {
             uint32_t targetNum = 0;
             // 1. Try to find by short name (case-insensitive)
@@ -5540,7 +5567,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
 
             if (targetNum == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE NODEDB: Target '%s' not found", targetStr);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " NODEDB: Target '%s' not found", targetStr);
             } else {
                 auto node = nodeDB->getMeshNode(targetNum);
                 if (node) {
@@ -5561,10 +5588,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     int ch = nodeDB->getMeshNodeChannel(targetNum);
 
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE NODEDB %08x:\nName: %.20s [%s]\nSeen: %us ago, Role:%s\nSNR: %.1f, Hop: %d, Ch: %d\nFav:%d Ign:%d Adm:%d",
+                             MTC_NAME " NODEDB %08x:\nName: %.20s [%s]\nSeen: %us ago, Role:%s\nSNR: %.1f, Hop: %d, Ch: %d\nFav:%d Ign:%d Adm:%d",
                              (unsigned int)targetNum, name, sname, (unsigned int)lastSeen, roleName, snr, hops, ch, nexus_is_favorite(node), nexus_is_ignored(node), isAdmin);
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE NODEDB: Node %08x not found", (unsigned int)targetNum);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " NODEDB: Node %08x not found", (unsigned int)targetNum);
                 }
             }
         }
@@ -5606,9 +5633,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             if (targetNum != 0) {
                 nodeDB->removeNodeByNum(targetNum);
                 nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node !%08x removed from DB", (unsigned int)targetNum);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node !%08x removed from DB", (unsigned int)targetNum);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DELNODE Error - Node '%s' not found", targetStr);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": DELNODE Error - Node '%s' not found", targetStr);
             }
             // Nexus-28006 (2026-09-16) — code review 1D fix.
             // Previously: `return;` here dropped replyMsg before the
@@ -5636,10 +5663,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 else
                     nexus_set_ignored(node, false);
                 nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: %s node !%08x (%s)", force ? "Forced" : "Updated",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s node !%08x (%s)", force ? "Forced" : "Updated",
                          (unsigned int)targetNum, node->short_name[0] ? node->short_name : "UNK");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node '%s' not found%s", targetStr,
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node '%s' not found%s", targetStr,
                          force ? " (and could not create)" : "");
             }
         }
@@ -5659,7 +5686,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         formatRLBuckets(cmdBuf.rlsBuf, sizeof(cmdBuf.rlsBuf));
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "RL Buckets");
         appendPaging(cmdBuf.rlsBuf);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RL buckets...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RL buckets...");
     }
     else if (strcasecmp(cmd, "FULLCONFIGDUMP") == 0 ||
              strcasecmp(cmd, "FCD") == 0 ||
@@ -5686,9 +5713,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         appendFCDSection_TELEMETRY();
         appendFCDSection_CANNEDMSG();
         appendFCDSection_AUDIO();
-        appendFCDSection_REMOTEHW();
+        if (!appendFCDSection_REMOTEHW())
+            return commandScratchFailure();
         appendFCDSection_NEIGHBORINFO();
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging full config dump...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging full config dump...");
     }
     else if (kFirewallCommands && (strncasecmp(cmd, "RATELIMIT ", 10) == 0 || strcasecmp(cmd, "RATELIMIT") == 0 ||
              strncasecmp(cmd, "RL ", 3) == 0 || strcasecmp(cmd, "RL") == 0)) {
@@ -5710,35 +5738,35 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                                 strcasecmp(target, "BUCKETS") != 0;
 
         if (needsValue && !valOk) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - RL <TEXT|TRACE|OTHER|NI|PO|TL|PR> <0-65535>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - RL <TEXT|TRACE|OTHER|NI|PO|TL|PR> <0-65535>");
         } else if (strcasecmp(target, "TEXT") == 0) {
             rl_text_limit = val;
             rl_tokens[0] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL TEXT set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL TEXT set to %u pkts/hr", val);
         } else if (strcasecmp(target, "TRACE") == 0) {
             rl_trace_limit = val;
             rl_tokens[1] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL TRACE set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL TRACE set to %u pkts/hr", val);
         } else if (strcasecmp(target, "OTHER") == 0) {
             rl_other_limit = val;
             rl_tokens[2] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL OTHER set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL OTHER set to %u pkts/hr", val);
         } else if (strcasecmp(target, "NODEINFO") == 0 || strcasecmp(target, "NI") == 0) {
             rl_nodeinfo_limit = val;
             rl_tokens[3] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL NODEINFO set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL NODEINFO set to %u pkts/hr", val);
         } else if (strcasecmp(target, "POSITION") == 0 || strcasecmp(target, "PO") == 0) {
             rl_position_limit = val;
             rl_tokens[4] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL POSITION set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL POSITION set to %u pkts/hr", val);
         } else if (strcasecmp(target, "TELEMETRY") == 0 || strcasecmp(target, "TL") == 0) {
             rl_telemetry_limit = val;
             rl_tokens[5] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL TELEMETRY set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL TELEMETRY set to %u pkts/hr", val);
         } else if (strcasecmp(target, "PRIVATE") == 0 || strcasecmp(target, "PR") == 0) {
             rl_private_limit = val;
             rl_tokens[6] = (float)val;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RL PRIVATE set to %u pkts/hr", val);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RL PRIVATE set to %u pkts/hr", val);
         } else if (strcasecmp(target, "STATUS") == 0 || strcasecmp(target, "STAT") == 0 ||
                    strcasecmp(target, "BUCKETS") == 0) {
             // /mtc RATELIMIT STATUS [alias STAT/BUCKETS] - delegate to the
@@ -5747,12 +5775,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             formatRLBuckets(cmdBuf.rlsBuf, sizeof(cmdBuf.rlsBuf));
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "RL Buckets");
             appendPaging(cmdBuf.rlsBuf);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RL buckets...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RL buckets...");
         } else {
             // No target: print the 7 limits (configuration view). Kept short
             // (under 200 bytes) so it fits in a single reply packet.
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE RL Limits: TX:%u TR:%u OT:%u NI:%u PO:%u TL:%u PR:%u",
+                MTC_NAME " RL Limits: TX:%u TR:%u OT:%u NI:%u PO:%u TL:%u PR:%u",
                 (unsigned)rl_text_limit, (unsigned)rl_trace_limit, (unsigned)rl_other_limit,
                 (unsigned)rl_nodeinfo_limit, (unsigned)rl_position_limit,
                 (unsigned)rl_telemetry_limit, (unsigned)rl_private_limit);
@@ -5766,7 +5794,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         bool setInv = (strncasecmp(cmd, "UN", 2) != 0);
 
         if (isCheck) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE INVALID Rules:\nNULL:%s (%u) SPAIN:%s (%u)\nGERM:%s (%u) HW:%s (%u)\nID:%s (%u)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " INVALID Rules:\nNULL:%s (%u) SPAIN:%s (%u)\nGERM:%s (%u) HW:%s (%u)\nID:%s (%u)",
                      inv_null_island ? "ON" : "OFF", (unsigned int)inv_drop_null,
                      inv_out_spain ? "ON" : "OFF", (unsigned int)inv_drop_spain,
                      inv_out_germany ? "ON" : "OFF", (unsigned int)inv_drop_germany,
@@ -5785,9 +5813,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             else handled = false;
 
             if (handled) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: INVALID %s %s", p, setInv ? "ACTIVE" : "DISABLED");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": INVALID %s %s", p, setInv ? "ACTIVE" : "DISABLED");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE INVALID Rules:\nNULL:%s (%u) SPAIN:%s (%u)\nGERM:%s (%u) HW:%s (%u)\nID:%s (%u)",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " INVALID Rules:\nNULL:%s (%u) SPAIN:%s (%u)\nGERM:%s (%u) HW:%s (%u)\nID:%s (%u)",
                          inv_null_island ? "ON" : "OFF", (unsigned int)inv_drop_null,
                          inv_out_spain ? "ON" : "OFF", (unsigned int)inv_drop_spain,
                          inv_out_germany ? "ON" : "OFF", (unsigned int)inv_drop_germany,
@@ -5801,7 +5829,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // Summary names only, never values (userPrefs may hold channel keys).
         char excluded[120];
         describeExcludedModules(getDeviceMetadata().excluded_modules, excluded, sizeof(excluded));
-        static char buildLine[140];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[140], buildLine, return commandScratchFailure());
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Build");
         snprintf(buildLine, sizeof(buildLine), "Id: %s\nTgt: %s\nVer: %s\n", MTC_BUILD_ID_TEXT, optstr(APP_ENV),
                  optstr(APP_VERSION));
@@ -5810,12 +5839,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         appendPaging(buildLine);
         snprintf(buildLine, sizeof(buildLine), "Nexus: %s\nMeshCore relay: %s", mtcNexusFeatures(), MTC_MESHCORE_RELAY_TEXT);
         appendPaging(buildLine);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging BUILD...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging BUILD...");
         memset(buildLine, 0, sizeof(buildLine));
     }
     else if (strcasecmp(cmd, "VERSION") == 0 || strcasecmp(cmd, "V") == 0) {
         auto metadata = getDeviceMetadata();
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE VERSION: %s", metadata.firmware_version);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " VERSION: %s", metadata.firmware_version);
     }
     else if (strcasecmp(cmd, "LORA-STATUS") == 0 || strcasecmp(cmd, "LRS") == 0) {
         // Nexus-28002 (2026-08-21): /mtc LRS sources ALL chip-side values from
@@ -5835,7 +5864,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // byte shows the actual on-air byte 0x2B vs override 0xNN).
         RadioInterface *radio = (router) ? router->getInterface() : nullptr;
         if (!radio) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: RadioInterface NULL!");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": RadioInterface NULL!");
         } else {
             // Read every chip-side value through the wrapper getter set.
             // syncWord lives on RadioLibInterface, cast to access getSyncWord().
@@ -5860,12 +5889,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 if (altModem.mode == 2) {
                     const char *crName = (altModem.cr == 2) ? "1/2" : (altModem.cr == 3) ? "3/4" : "1/1";
                     snprintf(replyMsg, sizeof(replyMsg),
-                        "MESHTACORE LORA Status:\nMode: FLRC\nFreq: %.3fMHz\nBR:%.1fk CR:%s BT:%d\nPre:%u bits\nChipPwr:%ddBm\nSpeed:%u b/s",
+                        MTC_NAME " LORA Status:\nMode: FLRC\nFreq: %.3fMHz\nBR:%.1fk CR:%s BT:%d\nPre:%u bits\nChipPwr:%ddBm\nSpeed:%u b/s",
                         freqMHz, altModem.brKbps, crName, (int)altModem.bt,
                         (unsigned)altModem.preambleBits, chipPwr, altSpeed);
                 } else {
                     snprintf(replyMsg, sizeof(replyMsg),
-                        "MESHTACORE LORA Status:\nMode: FSK (GFSK)\nFreq: %.3fMHz\nBR:%.1fk dev:%.1fk RXBW:%.1fk\nPre:%u bits\nSW:0x12AD (wire profile)\nChipPwr:%ddBm\nSpeed:%u b/s",
+                        MTC_NAME " LORA Status:\nMode: FSK (GFSK)\nFreq: %.3fMHz\nBR:%.1fk dev:%.1fk RXBW:%.1fk\nPre:%u bits\nSW:0x12AD (wire profile)\nChipPwr:%ddBm\nSpeed:%u b/s",
                         freqMHz, altModem.brKbps, altModem.freqDevKHz, altModem.rxBwKHz,
                         (unsigned)altModem.preambleBits, chipPwr, altSpeed);
                 }
@@ -5880,7 +5909,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // CWmin/CWmax are static constexpr on RadioInterface. Access via the class
             // directly (no instance needed).
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE LORA Status:\nFreq: %.3fMHz\nBW:%.2fkHz SF:%d CR:%d\nPre:%u (%ums)\nSlot:%ums CW:%u-%u\nSW:0x%02X\nChipPwr:%ddBm\nSpeed:%u b/s",
+                MTC_NAME " LORA Status:\nFreq: %.3fMHz\nBW:%.2fkHz SF:%d CR:%d\nPre:%u (%ums)\nSlot:%ums CW:%u-%u\nSW:0x%02X\nChipPwr:%ddBm\nSpeed:%u b/s",
                 freqMHz, bw, sf, crDenom,
                 (unsigned)pre, (unsigned)preMs,
                 (unsigned)slotMs, (unsigned)RadioInterface::CWmin, (unsigned)RadioInterface::CWmax,
@@ -5892,7 +5921,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     else if (strcasecmp(cmd, "HOPMATRIX") == 0 || strcasecmp(cmd, "HM") == 0) {
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Hop Matrix");
         appendPaging("S\\U: 0 1 2 3 4 5 6 7\n");
-        static char line[128];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[128], line, return commandScratchFailure());
         for (int s = 0; s < 8; s++) {
             memset(line, 0, sizeof(line));
             int l = snprintf(line, sizeof(line), "S%d: ", s);
@@ -5903,7 +5933,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging(line);
         }
         memset(line, 0, sizeof(line));
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging hop matrix...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging hop matrix...");
     }
     else if (strcasecmp(cmd, "HOPSTATS") == 0 || strcasecmp(cmd, "HS") == 0) {
         uint32_t summary[8] = {0};
@@ -5914,7 +5944,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 total += nexus_hop_matrix[s][u];
             }
         }
-        int len = snprintf(shared_buf, sizeof(shared_buf), "MESHTACORE HOPSTATS (T:%u):\n", (unsigned int)total);
+        int len = snprintf(shared_buf, sizeof(shared_buf), MTC_NAME " HOPSTATS (T:%u):\n", (unsigned int)total);
         for (int i = 0; i < 8; i++) {
             if (summary[i] > 0 || i < 3) {
                 len += snprintf(shared_buf + len, sizeof(shared_buf) - len, "H%d:%u ", i, (unsigned int)summary[i]);
@@ -5962,13 +5992,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto pktsSinceClear  = [&](int i) -> uint32_t { return nexus_port_stats[i]; };
         auto bytesSinceClear = [&](int i) -> uint32_t { return nexus_port_bytes[i]; };
 
-        // Static buffers (BSS, not stack).
-        static char tLine[96];
-        static char bytesBuf[32];
-        static char rateBuf[48];
-        static char pLine160[160];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[96], tLine, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[32], bytesBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[48], rateBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[160], pLine160, return commandScratchFailure());
         struct PortEntry { uint8_t id; uint32_t pkts; uint32_t bytes; };
-        static PortEntry sortKey;  // single slot used as swap scratch
+        NEXUS_TAKE_SCRATCH(buffers, PortEntry, sortKey, return commandScratchFailure()); // single slot used as swap scratch
         memset(tLine, 0, sizeof(tLine));
         memset(bytesBuf, 0, sizeof(bytesBuf));
         if (have_window) {
@@ -6074,10 +6104,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
                 delete[] entries;
             } else {
-                appendPaging("MESHTACORE: Out of memory for sorted packet stats.");
+                appendPaging(MTC_NAME ": Out of memory for sorted packet stats.");
             }
         }
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sorted packet stats (%u of %u active)...", (unsigned int)spsToShow, (unsigned int)activeCount);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sorted packet stats (%u of %u active)...", (unsigned int)spsToShow, (unsigned int)activeCount);
         // Rate snapshot is now anchored to /mtc CS (sets sps_last_clear_ms
         // and zeroes the live counters). No per-call snapshot staging needed.
         // Clean up static scratch buffers so the next call starts fresh.
@@ -6095,10 +6125,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = cmd + 11;
         while (*p == ' ') p++;
         if (!p || *p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Empty status text");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Empty status text");
         } else {
             sendNexusStatusMessage(p);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Status sent (%zu chars)", strlen(p));
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Status sent (%zu chars)", strlen(p));
         }
     }
     else if (strncasecmp(cmd, "STATUSPS ", 9) == 0 || strcasecmp(cmd, "STATUSPS") == 0) {
@@ -6121,13 +6151,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
         if (activeCount == 0) {
             sendNexusStatusMessage("PS: no traffic recorded");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Status sent (no traffic)");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Status sent (no traffic)");
         } else {
             // Collect active ports, sort desc by pkts (asc by id as tiebreak).
             struct PortEntry { uint8_t id; uint32_t pkts; };
             PortEntry *entries = new PortEntry[activeCount];
             if (!entries) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: OOM (STATUSPS)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": OOM (STATUSPS)");
             } else {
                 int idx = 0;
                 for (int i = 0; i < 32; i++) {
@@ -6154,7 +6184,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // Build status text into a scratch buffer (128B; status string
                 // caps at 80). Truncate gracefully if the requested top-N
                 // would overflow — drop trailing rows rather than chop names.
-                static char smsg[128];
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, char[128], smsg, return commandScratchFailure());
                 size_t off2 = 0;
                 int n = snprintf(smsg + off2, sizeof(smsg) - off2, "PS:");
                 if (n > 0 && (size_t)n < sizeof(smsg) - off2) off2 += n;
@@ -6182,7 +6213,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // the last appended row was rejected for overflow).
                 uint32_t rowsAdded = overflowed ? (toShow > 0 ? toShow - 1 : 0) : toShow;
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: Status sent (%u of %u active ports, %s)",
+                         MTC_NAME ": Status sent (%u of %u active ports, %s)",
                          (unsigned)rowsAdded,
                          (unsigned)activeCount, overflowed ? "truncated" : "exact");
                 delete[] entries;
@@ -6202,21 +6233,21 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = cmd + 8;
         while (*p == ' ') p++;
         if (!p || *p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage: NODECRC <base64-pubkey>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage: NODECRC <base64-pubkey>");
         } else if (!meshtastic::nexusModule) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NexusModule NULL");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": NexusModule NULL");
         } else {
             uint8_t pk[32];
             size_t dlen = 0;
             if (meshtastic::nexusModule->nexus_base64_decode(pk, sizeof(pk), &dlen, p) != 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Base64 decode failed");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Base64 decode failed");
             } else if (dlen != 32) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: Expected 32-byte pubkey, got %u bytes", (unsigned)dlen);
+                         MTC_NAME ": Expected 32-byte pubkey, got %u bytes", (unsigned)dlen);
             } else {
                 uint32_t nodeNum = crc32Buffer(pk, dlen);
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: !%08x (%u)", (unsigned)nodeNum, (unsigned)nodeNum);
+                         MTC_NAME ": !%08x (%u)", (unsigned)nodeNum, (unsigned)nodeNum);
             }
         }
     }
@@ -6230,11 +6261,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (grandTotal == 0) {
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE CR Stats:\nNo packets recorded.\nReset with /mtc CS (CLRSTATS).");
+                MTC_NAME " CR Stats:\nNo packets recorded.\nReset with /mtc CS (CLRSTATS).");
         } else {
-            static char line[64];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             size_t off = 0;
-            int n = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CR Stats:\n");
+            int n = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " CR Stats:\n");
             if (n > 0) off += (size_t)n;
             for (int i = 0; i < 4; i++) {
                 uint32_t d = cr_stats[i][0];
@@ -6266,10 +6298,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     else if (strcasecmp(cmd, "FIXMYINFO") == 0 || strcasecmp(cmd, "FMI") == 0) {
         meshtastic_NodeInfoLite *us = nodeDB->getMeshNode(nodeDB->getNodeNum());
         if (!us) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FMI Error: Local node not found in NodeDB!");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FMI Error: Local node not found in NodeDB!");
         } else {
             bool changed = false;
-            static char fixes[128];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[128], fixes, return commandScratchFailure());
             memset(fixes, 0, sizeof(fixes));
 
             // Long Name
@@ -6304,9 +6337,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
             if (changed) {
                 nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FMI: Fixed fields: %s", fixes);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FMI: Fixed fields: %s", fixes);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FMI: Info already in sync.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " FMI: Info already in sync.");
             }
             memset(fixes, 0, sizeof(fixes));
         }
@@ -6431,7 +6464,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         sps_last_clear_ms = Time::getMillis();
         schs_last_clear_ms = sps_last_clear_ms;
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: All tactical stats cleared.");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": All tactical stats cleared.");
     }
     else if (strncasecmp(cmd, "SORTEDCHANNELSTATS", 18) == 0 || strcasecmp(cmd, "SORTEDCHANNELSTATS") == 0 ||
              strncasecmp(cmd, "CHANNELSTATS", 12) == 0 || strcasecmp(cmd, "CHANNELSTATS") == 0 ||
@@ -6472,13 +6505,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         auto chPktSinceClear  = [&](int i) -> uint32_t { return channel_stats[i]; };
         auto chByteSinceClear = [&](int i) -> uint32_t { return channel_bytes[i]; };
 
-        // Static buffers (BSS, not stack).
-        static char tLine[96];
-        static char bytesBuf[32];
-        static char rateBuf[48];
-        static char pLine128[128];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[96], tLine, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[32], bytesBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[48], rateBuf, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, char[128], pLine128, return commandScratchFailure());
         struct ChEntry { uint8_t id; uint32_t pkts; uint32_t bytes; };
-        static ChEntry sortChKey;  // single slot used as swap scratch
+        NEXUS_TAKE_SCRATCH(buffers, ChEntry, sortChKey, return commandScratchFailure()); // single slot used as swap scratch
         memset(tLine, 0, sizeof(tLine));
         memset(bytesBuf, 0, sizeof(bytesBuf));
         if (ch_have_window) {
@@ -6564,10 +6597,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
                 delete[] entries;
             } else {
-                appendPaging("MESHTACORE: Out of memory for sorted channel stats.");
+                appendPaging(MTC_NAME ": Out of memory for sorted channel stats.");
             }
         }
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sorted channel stats (%u of %u active)...", (unsigned int)schsToShow, (unsigned int)activeCount);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sorted channel stats (%u of %u active)...", (unsigned int)schsToShow, (unsigned int)activeCount);
         // Rate snapshot is now anchored to /mtc CS (sets schs_last_clear_ms
         // and zeroes the live counters). No per-call snapshot staging needed.
         // Clean up static scratch buffers so the next call starts fresh.
@@ -6585,25 +6618,26 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         for (int i = 0; i < 8; i++) total += nexus_transport_stats[i];
 
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Transport Stats");
-        // Static to avoid 64+64 = 128B on stack
-        static char tLine[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], tLine, return commandScratchFailure());
         snprintf(tLine, sizeof(tLine), "Total Packets: %u\n", (unsigned int)total);
         appendPaging(tLine);
 
         for (int i = 0; i < 8; i++) {
             if (nexus_transport_stats[i] > 0) {
-                // Static to avoid 64B on stack
-                static char pLine[64];
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, char[64], pLine, return commandScratchFailure());
                 float pct = (total > 0) ? (float)nexus_transport_stats[i] * 100.0f / (float)total : 0.0f;
                 snprintf(pLine, sizeof(pLine), "%s: %u (%.1f%%)\n", transNames[i], (unsigned int)nexus_transport_stats[i], pct);
                 appendPaging(pLine);
             }
         }
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging transport stats...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging transport stats...");
     }
     else if (kFirewallCommands && (strcasecmp(cmd, "FIREWALLSTATS") == 0 || strcasecmp(cmd, "FWS") == 0)) {
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Firewall Stats");
-        static char line[96];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[96], line, return commandScratchFailure());
 
         // Aggregate totals for percentage calculations.
         // RL drops (rl_drop_*) are included here so the headline Drop%
@@ -6746,13 +6780,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("\n");
         }
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging firewall stats...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging firewall stats...");
         memset(line, 0, sizeof(line));
     }
     else if ((strncasecmp(cmd, "RELAYS ", 7) == 0 || strncasecmp(cmd, "RY ", 3) == 0) && isRelayIdArg(skipToken(cmd))) {
         const char *p = skipToken(cmd);
         uint32_t rid = strtoul((*p == '*') ? p + 1 : p, NULL, 16) & 0xFF;
-        static char relayNames[64];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, return commandScratchFailure());
         memset(relayNames, 0, sizeof(relayNames));
         getRelayNames(relayNames, sizeof(relayNames), (uint8_t)rid);
         snprintf(replyMsg, sizeof(replyMsg), "Relay *%02x (%s) Stats:\nDirect: %u\nRelayed: %u\nTotal: %u",
@@ -6773,13 +6808,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // multi-line buffer pages through the operator's view cleanly.
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "WiFiOTA Info");
         appendPaging(cmdBuf.otaInfo);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging WiFiOTA info...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging WiFiOTA info...");
 #else
         // Non-ESP32 platforms: short message (save airtime bytes).
         // The ota_1 partition is an ESP32 concept; on nRF52/Portduino/etc.
         // there is nothing equivalent to report.
         snprintf(replyMsg, sizeof(replyMsg),
-            "MESHTACORE WIFIOTA:\n"
+            MTC_NAME " WIFIOTA:\n"
             "Only available on ESP32");
 #endif
     }
@@ -6793,7 +6828,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         formatMCUInfo(cmdBuf.mcuBuf, sizeof(cmdBuf.mcuBuf));
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "MCU Info");
         appendPaging(cmdBuf.mcuBuf);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging MCU info...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging MCU info...");
     }
     else if (strcasecmp(cmd, "SENSORS") == 0) {
         // /mtc SENSORS: list I2C devices detected at boot + live power/env
@@ -6805,7 +6840,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         formatSensorsInfo(cmdBuf.sensBuf, sizeof(cmdBuf.sensBuf));
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Sensors");
         appendPaging(cmdBuf.sensBuf);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sensors...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sensors...");
     }
     else if (strncasecmp(cmd, "SORTEDRELAYSTATS", 16) == 0 || strcasecmp(cmd, "SORTEDRELAYSTATS") == 0 ||
              strncasecmp(cmd, "RELAYS", 6) == 0 || strcasecmp(cmd, "RELAYS") == 0 ||
@@ -6835,7 +6870,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (activeCount == 0 || requestedLimit == 0) {
             appendPaging("No traffic recorded.");
             uint32_t shown = 0;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sorted relay stats (%u of %u active)...", shown, (unsigned int)activeCount);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sorted relay stats (%u of %u active)...", shown, (unsigned int)activeCount);
         } else {
             // Heap-allocate with the EXACT active count (avoids 256-entry stack array).
             struct RyEntry { uint8_t id; uint32_t direct; uint32_t relayed; uint32_t total; };
@@ -6856,7 +6891,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
 
                 // Insertion sort: primary desc by total, secondary asc by id (matches SCHS).
-                static RyEntry sortRyKey; // BSS swap scratch (single slot, mirror SCHS)
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, RyEntry, sortRyKey, return commandScratchFailure());
                 for (int i = 1; i < activeCount; i++) {
                     sortRyKey = entries[i];
                     int j = i - 1;
@@ -6868,9 +6904,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     entries[j + 1] = sortRyKey;
                 }
 
-                // Static (BSS) so 96+32 = 128B doesn't frame-stack the paging loop.
-                static char relayNames[32];
-                static char entry[96];
+                NEXUS_TAKE_SCRATCH(buffers, char[32], relayNames, return commandScratchFailure());
+                NEXUS_TAKE_SCRATCH(buffers, char[96], entry, return commandScratchFailure());
                 uint32_t toShow = (uint32_t)requestedLimit < activeCount
                                   ? (uint32_t)requestedLimit : activeCount;
                 for (uint32_t n = 0; n < toShow; n++) {
@@ -6892,10 +6927,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 memset(entry, 0, sizeof(entry));
                 memset(&sortRyKey, 0, sizeof(sortRyKey));
                 delete[] entries;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sorted relay stats (%u of %u active)...", (unsigned int)toShow, (unsigned int)activeCount);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sorted relay stats (%u of %u active)...", (unsigned int)toShow, (unsigned int)activeCount);
             } else {
-                appendPaging("MESHTACORE: Out of memory for sorted relay stats.");
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging sorted relay stats...");
+                appendPaging(MTC_NAME ": Out of memory for sorted relay stats.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging sorted relay stats...");
             }
         }
     }
@@ -6919,8 +6954,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "RSSI Log");
         uint32_t now = Time::getMillis() / 1000;
 
-        // Static (BSS) so 72B doesn't frame-stack the paging loop.
-        static char entry[72];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[72], entry, return commandScratchFailure());
         for (int i = 0; i < requestedCount; i++) {
             int pos = (nexus_sigint_idx - 1 - i + 32) % 32;
             auto &e = nexus_sigint_log[pos];
@@ -6937,7 +6972,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging(entry);
         }
         memset(entry, 0, sizeof(entry));
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RSSILOG (%d entries) to mesh...", requestedCount);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RSSILOG (%d entries) to mesh...", requestedCount);
     }
     else if (strcasecmp(cmd, "CHASH") == 0 || strcasecmp(cmd, "CH") == 0 || strcasecmp(cmd, "CHANNELS") == 0 || strcasecmp(cmd, "CHHASHES") == 0) {
         bool showHashes = (strcasecmp(cmd, "CHASH") == 0 || strcasecmp(cmd, "CHANNELS") == 0 || strcasecmp(cmd, "CHHASHES") == 0);
@@ -6957,7 +6992,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
             }
         }
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE %s:\n%s", showHashes ? "CHASH" : "CHANNELS", shared_buf);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " %s:\n%s", showHashes ? "CHASH" : "CHANNELS", shared_buf);
     }
     else if (strcasecmp(cmd, "SHORTRSSI") == 0 || strcasecmp(cmd, "SR") == 0) {
         // Self-echo guard: don't reply to loopback / uninitialized rx metrics
@@ -6968,12 +7003,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (hopsUsed == 0) {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE SR:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f",
+                     MTC_NAME " SR:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f",
                      hopsUsed, mp.hop_start,
                      (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error);
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE SR:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f",
+                     MTC_NAME " SR:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f",
                      hopsUsed, mp.hop_start, relayByte,
                      (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error);
         }
@@ -6988,8 +7023,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         float liveChUtil = (airTime != NULL) ? airTime->channelUtilizationPercent() : 0.0f;
         float liveTxUtil = (airTime != NULL) ? airTime->utilizationTXPercent() : 0.0f;
 
-        // Device Metrics (B%, BV) - use static storage to protect loopTask stack
-        static meshtastic_Telemetry dm = meshtastic_Telemetry_init_zero;
+        // Device Metrics (B%, BV)
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, dm, return commandScratchFailure());
         uint32_t bPct = 0;
         float bVolt = 0.0f;
         if (meshtastic::getNexusDeviceTelemetry(&dm) && dm.which_variant == meshtastic_Telemetry_device_metrics_tag) {
@@ -6999,8 +7035,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         }
 
         // Power & Env Telemetry (single compact line if present)
-        static meshtastic_Telemetry pm = meshtastic_Telemetry_init_zero;
-        static meshtastic_Telemetry em = meshtastic_Telemetry_init_zero;
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, pm, return commandScratchFailure());
+        NEXUS_TAKE_SCRATCH(buffers, meshtastic_Telemetry, em, return commandScratchFailure());
         char peBuf[96] = {0};
         int peLen = 0;
 
@@ -7035,7 +7071,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (hopsUsed == 0) {
             if (peLen > 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE RT:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\n%s\nCPUT:%.1fC Up:%.2f",
+                         MTC_NAME " RT:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\n%s\nCPUT:%.1fC Up:%.2f",
                          hopsUsed, mp.hop_start,
                          (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error,
                          liveChUtil, liveTxUtil,
@@ -7044,7 +7080,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                          cput, upDays);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE RT:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\nCPUT:%.1fC Up:%.2f",
+                         MTC_NAME " RT:\nH:%u/%u relay:none\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\nCPUT:%.1fC Up:%.2f",
                          hopsUsed, mp.hop_start,
                          (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error,
                          liveChUtil, liveTxUtil,
@@ -7054,7 +7090,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else {
             if (peLen > 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE RT:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\n%s\nCPUT:%.1fC Up:%.2f",
+                         MTC_NAME " RT:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\n%s\nCPUT:%.1fC Up:%.2f",
                          hopsUsed, mp.hop_start, relayByte,
                          (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error,
                          liveChUtil, liveTxUtil,
@@ -7063,7 +7099,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                          cput, upDays);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE RT:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\nCPUT:%.1fC Up:%.2f",
+                         MTC_NAME " RT:\nH:%u/%u relay:%02x\nR:%d S:%.1f F:%.1f\nCU:%.1f%% AT:%.1f%%\nB%%:%u%% BV:%.2fV\nCPUT:%.1fC Up:%.2f",
                          hopsUsed, mp.hop_start, relayByte,
                          (int)mp.rx_rssi, mp.rx_snr, mp.rx_frequency_error,
                          liveChUtil, liveTxUtil,
@@ -7081,13 +7117,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // Report signal metrics of the command packet itself
         uint32_t hopsUsed = (mp.hop_start >= mp.hop_limit) ? (mp.hop_start - mp.hop_limit) : 0;
 
-        int l = snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE RSSI:\n📡 Hops:%u/%u ", hopsUsed, mp.hop_start);
+        int l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " RSSI:\n📡 Hops:%u/%u ", hopsUsed, mp.hop_start);
         if (l < 0 || (size_t)l >= sizeof(replyMsg)) l = sizeof(replyMsg) - 1;
 
         if (hopsUsed == 0) {
             l += snprintf(replyMsg + l, sizeof(replyMsg) - l, "(Direct)\n");
         } else {
-            static char relayNames[64];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], relayNames, return commandScratchFailure());
             memset(relayNames, 0, sizeof(relayNames));
             uint8_t targetSuffix = (uint8_t)(mp.relay_node & 0xFF);
             getRelayNames(relayNames, sizeof(relayNames), targetSuffix);
@@ -7135,7 +7172,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         const char *p = cmd + 5;
         while (*p == ' ') p++;
         if (!p || strlen(p) == 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Empty message");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Empty message");
         } else {
             meshtastic_MeshPacket *tp = (router) ? router->allocForSending() : nullptr;
             if (tp) {
@@ -7148,7 +7185,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 tp->decoded.payload.size = msgLen;
 
                 if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch 0");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Text sent to Ch 0");
             }
         }
     }
@@ -7158,9 +7195,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         int chIdx = findChannelByNameOrIndex(p, &msgStart);
 
         if (chIdx < 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid channel");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid channel");
         } else if (!msgStart || *msgStart == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Empty message");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Empty message");
         } else {
             meshtastic_MeshPacket *tp = (router) ? router->allocForSending() : nullptr;
             if (tp) {
@@ -7173,7 +7210,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 tp->decoded.payload.size = msgLen;
 
                 if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch %d (%s)", chIdx, channels.getByIndex(chIdx).settings.name);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Text sent to Ch %d (%s)", chIdx, channels.getByIndex(chIdx).settings.name);
             }
         }
     }
@@ -7184,12 +7221,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (positionModule) {
             bool isDM = (mp.to == myNodeInfo.my_node_num);
             positionModule->sendOurPosition(isDM ? mp.from : NODENUM_BROADCAST, false, mp.channel);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Position injected to %s", isDM ? "DM" : "Channel");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Position injected to %s", isDM ? "DM" : "Channel");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: PositionModule not available.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": PositionModule not available.");
         }
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: PositionModule not available.");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": PositionModule not available.");
 #endif
     }
     else if (strncasecmp(cmd, "SENDNODE", 8) == 0 || strncasecmp(cmd, "SN", 2) == 0 ||
@@ -7227,7 +7264,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (customChannel) {
             targetCh = findChannelByNameOrIndex(cmdPtr, &next);
             if (targetCh < 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid channel");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid channel");
                 argsOk = false;
             } else {
                 cmdPtr = next;
@@ -7238,7 +7275,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (argsOk && customHops) {
             uint32_t hl = 0, hs = 0;
             if (!takeUInt(cmdPtr, hl, 7) || !takeUInt(cmdPtr, hs, 7)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid hops (limit and start, 0-7)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid hops (limit and start, 0-7)");
                 argsOk = false;
             } else {
                 hopLim = (int)hl;
@@ -7252,7 +7289,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (!argsOk) {
             // replyMsg already explains what was wrong.
         } else if (!node || node->long_name[0] == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node %08x not in DB or invalid", targetId);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node %08x not in DB or invalid", targetId);
         } else {
             meshtastic_MeshPacket *np = (router) ? router->allocForSending() : nullptr;
             if (np) {
@@ -7267,7 +7304,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     np->decoded.bitfield |= BITFIELD_OK_TO_MQTT_MASK;
                 }
 
-                static meshtastic_User user; user = meshtastic_User meshtastic_User_init_default; // static: keeps the recursive frame small
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_User, user, return commandScratchFailure()); user = meshtastic_User meshtastic_User_init_default;
                 user.hw_model = node->hw_model;
                 user.is_licensed = nexus_is_licensed(node);
                 user.role = node->role;
@@ -7280,7 +7318,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 np->decoded.payload.size = pb_encode_to_bytes(np->decoded.payload.bytes, sizeof(np->decoded.payload.bytes), &meshtastic_User_msg, &user);
 
                 if (service) service->sendToMesh(np);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NodeInfo injected for !%08x on Ch:%d (%s)%s",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": NodeInfo injected for !%08x on Ch:%d (%s)%s",
                          targetId, targetCh, channels.getByIndex(targetCh).settings.name, isMqtt ? " [MQTT]" : "");
             }
         }
@@ -7289,12 +7327,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // NAME <long_name>: everything after the command is the long name, spaces included.
         const char *newName = skipToken(cmd);
         if (*newName == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - NAME <long_name>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - NAME <long_name>");
         } else {
             memset(owner.long_name, 0, sizeof(owner.long_name));
             strncpy(owner.long_name, newName, sizeof(owner.long_name) - 1);
             nodeDB->pickNewNodeNum();
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Name set to '%s'. New NodeNum.", owner.long_name);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Name set to '%s'. New NodeNum.", owner.long_name);
         }
     }
     else if (strncasecmp(cmd, "OWNER ", 6) == 0) {
@@ -7312,9 +7350,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             memset(owner.long_name, 0, sizeof(owner.long_name));
             strncpy(owner.long_name, second, sizeof(owner.long_name) - 1);
             nodeDB->pickNewNodeNum();
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Owner updated to %s / %s. New NodeNum.", owner.short_name, owner.long_name);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Owner updated to %s / %s. New NodeNum.", owner.short_name, owner.long_name);
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - OWNER <short> <long>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - OWNER <short> <long>");
         }
     }
     else if (strncasecmp(cmd, "TRACE ", 6) == 0 || strncasecmp(cmd, "TR ", 3) == 0) {
@@ -7347,7 +7385,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
         if (targetId != 0 && traceRouteModule) {
             if (trace_active) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trace busy. Try again.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Trace busy. Try again.");
             } else {
                 // Nexus: Store context for the asynchronous reply.
                 trace_active = true;
@@ -7357,15 +7395,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 traceReply = {isDM ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
                 traceRouteModule->setNexusTraceCallback(onNexusTraceResult);
                 if (traceRouteModule->startTraceRoute(targetId)) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Starting trace to !%08x...", targetId);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Starting trace to !%08x...", targetId);
                 } else {
                     trace_active = false;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trace failed to start");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Trace failed to start");
                     trace_reply_to = 0;
                 }
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid trace target '%s'", target);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid trace target '%s'", target);
         }
     }
     else if (strncasecmp(cmd, "GROUP ", 6) == 0) {
@@ -7376,7 +7414,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             const char *name = p + 4;
             while (*name == ' ') name++;
             if (*name == '\0') {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage GROUP ADD <name>");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage GROUP ADD <name>");
             } else {
                 // Trim trailing whitespace (\r, \n, space, tab) so that a
                 // name stored with a stray newline can still be matched by
@@ -7388,7 +7426,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
                 size_t nameLen = end - name;
                 if (nameLen == 0) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage GROUP ADD <name>");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage GROUP ADD <name>");
                 } else {
                     // Dedup: if the name (case-insensitive, exact length) is
                     // already in a slot, report the existing slot and skip
@@ -7406,7 +7444,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     }
                     if (existing != -1) {
                         snprintf(replyMsg, sizeof(replyMsg),
-                                 "MESHTACORE: Group '%.*s' already in slot %d",
+                                 MTC_NAME ": Group '%.*s' already in slot %d",
                                  (int)nameLen, name, existing);
                     } else {
                         int slot = -1;
@@ -7414,12 +7452,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                             if (nexus_groups[i][0] == '\0') { slot = i; break; }
                         }
                         if (slot == -1) {
-                            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Group slots full (max 4)");
+                            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Group slots full (max 4)");
                         } else {
                             size_t copyLen = (nameLen < 8) ? nameLen : 8;
                             memcpy(nexus_groups[slot], name, copyLen);
                             nexus_groups[slot][copyLen] = '\0';
-                            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Group '%s' ADDED to slot %d", nexus_groups[slot], slot);
+                            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Group '%s' ADDED to slot %d", nexus_groups[slot], slot);
                         }
                     }
                 }
@@ -7437,17 +7475,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 }
             }
             if (found != -1) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Group slot %d REMOVED", found);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Group slot %d REMOVED", found);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Group '%s' not found", name);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Group '%s' not found", name);
             }
         }
         else if (strcasecmp(p, "CLEAR") == 0) {
             for (int i=0; i<4; i++) nexus_groups[i][0] = '\0';
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: All groups CLEARED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": All groups CLEARED");
         }
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Groups: [%s] [%s] [%s] [%s]",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Groups: [%s] [%s] [%s] [%s]",
                      nexus_groups[0], nexus_groups[1], nexus_groups[2], nexus_groups[3]);
         }
     }
@@ -7465,7 +7503,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             uint32_t wallClock = getTime(false);
             if (!nexus::parseCron(modeStr, wallClock, mode, value, command)) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: CRON expects PER >=60, SCH HH:MM UTC, or future AT timestamp; command 1-63 bytes");
+                         MTC_NAME ": CRON expects PER >=60, SCH HH:MM UTC, or future AT timestamp; command 1-63 bytes");
             } else {
                 int slot = -1;
                 for (int i = 0; i < 8; ++i)
@@ -7474,7 +7512,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         break;
                     }
                 if (slot < 0) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CRON table full (max 8)");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": CRON table full (max 8)");
                 } else {
                     auto &job = cron_table[slot];
                     job.active = 1;
@@ -7483,7 +7521,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     job.last_run = mode == 0 ? static_cast<uint32_t>(Time::getUptimeSecs()) : wallClock;
                     cronLastRunMs[slot] = Time::getMillis();
                     strcpy(job.command, command);
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CRON Job %d ADDED.", slot);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": CRON Job %d ADDED.", slot);
                 }
             }
         }
@@ -7491,12 +7529,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             int id = tokenInt(p + 4);
             if (id >= 0 && id < 8) {
                 cron_table[id].active = 0;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CRON Job %d REMOVED.", id);
-            } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid CRON ID");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": CRON Job %d REMOVED.", id);
+            } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid CRON ID");
         }
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "CRON Table");
-            static char line[64];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[64], line, return commandScratchFailure());
             for (int i = 0; i < 8; i++) {
                 if (!cron_table[i].active) continue;
                 memset(line, 0, sizeof(line));
@@ -7505,12 +7544,12 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 appendPaging(line);
             }
             memset(line, 0, sizeof(line));
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging CRON list...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging CRON list...");
         }
     }
     // Without the firewall in the build, its commands get one honest answer instead of "unknown command".
     else if (!kFirewallCommands && isFirewallCommandWord(cmd)) {
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: firewall not included in this build");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": firewall not included in this build");
     }
     else if (kFirewallCommands && (strncasecmp(cmd, "NIGN ", 5) == 0 || strcasecmp(cmd, "NIGN") == 0)) {
         const char *p = (strlen(cmd) > 5) ? cmd + 5 : "";
@@ -7519,17 +7558,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strncasecmp(p, "ADD ", 4) == 0) {
             uint32_t targetNum = parseNexusID(p + 4);
             if (targetNum == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid node ID");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid node ID");
             } else if (nexus_ignore_count >= 64) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NIGN list full (64)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": NIGN list full (64)");
             } else {
                 bool exists = false;
                 for (int i=0; i<nexus_ignore_count; i++) if (nexus_ignore_list[i] == targetNum) exists = true;
                 if (exists) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: !%08x already ignored", (unsigned int)targetNum);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": !%08x already ignored", (unsigned int)targetNum);
                 } else {
                     nexus_ignore_list[nexus_ignore_count++] = targetNum;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: !%08x ADDED to ignores", (unsigned int)targetNum);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": !%08x ADDED to ignores", (unsigned int)targetNum);
                 }
             }
         }
@@ -7538,17 +7577,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             int idx = -1;
             for (int i=0; i<nexus_ignore_count; i++) if (nexus_ignore_list[i] == targetNum) { idx = i; break; }
             if (idx == -1) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: !%08x not in list", (unsigned int)targetNum);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": !%08x not in list", (unsigned int)targetNum);
             } else {
                 if (idx < nexus_ignore_count - 1) {
                     memmove(&nexus_ignore_list[idx], &nexus_ignore_list[idx + 1], (nexus_ignore_count - idx - 1) * sizeof(uint32_t));
                 }
                 nexus_ignore_count--;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: !%08x REMOVED", (unsigned int)targetNum);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": !%08x REMOVED", (unsigned int)targetNum);
             }
         }
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
-            startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "MESHTACORE Ignores");
+            startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, MTC_NAME " Ignores");
             if (nexus_ignore_count == 0) {
                 appendPaging("List empty.\n");
             } else {
@@ -7560,7 +7599,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     appendPaging(line);
                 }
             }
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ignore list (%d nodes)...", nexus_ignore_count);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging ignore list (%d nodes)...", nexus_ignore_count);
         }
     }
     else if (strncasecmp(cmd, "HELP ", 5) == 0 || strcasecmp(cmd, "HELP") == 0) {
@@ -7579,17 +7618,17 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("TARGETS: FAV, UNFAV, IGNORE, UNIGNORE, NIGN\n");
             appendPaging("STORAGE: LS, RM, CAT, FS\n");
             appendPaging("Try: HELP <topic> (e.g. HELP DROP)");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging help categories...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging help categories...");
         } else if (kFirewallCommands && strcasecmp(sub, "DROPS") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help DROPS");
             appendPaging("Usage: DROP <tag> | UNDROP <tag>\nTags:\n");
             appendPaging("NI:NodeInfo PO:Pos TL:Tele\nNB:Neighbr TR:Trace (All)\nTRR:TR Rem TRL:TR Loc PV:Priv\nH6:H6 H7:H7 AK:ACKs FB:Fav\nPK:PKI PKR:Rem PKL:Loc PH:PHop\nSF:S&F AD:Admin TX:Text\nKV:KeyV AL:Alert WP:Waypoint\nTRD:TR Dir TDR:Rem TDL:Loc\nSS:SS-Handle TA:TraceAlt\nMA:MetaAlt REQ:Requests\nPos sub: PM:Manual PG:GPS POO:Other\nTele sub: TD:Dev TP:Pwr TE:Env TO:Oth\nRL: RLTX RLTR RLOT RLNI RLPO RLTL RLPR\nBcast REQ: BRNI BRTL BRPO (broadcast-only)");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging DROPS list help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging DROPS list help...");
         } else if (strcasecmp(sub, "TEXT") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help TEXT/SEND");
             appendPaging("TEXTC <ch> <msg>: Standard on ch.\n");
             appendPaging("DM [!id|name] [msg]: Direct message.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging TEXT/SEND help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging TEXT/SEND help...");
         } else if (kFirewallCommands && strcasecmp(sub, "FW") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help FIREWALL");
             appendPaging("Usage: FIREWALL | FW   -> Aggregated status (DROPS, OUTDROPS, HEX, INVALID, PRALLOW, PRBLOCK)\n");
@@ -7597,7 +7636,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Sections: DROPS, OUTDROPS, INVALIDS, PRALLOW, PRBLOCK\n");
             appendPaging("Output: paged (P1:, P2:, ...). Sub-sections run via internal handler dispatch.\n");
             appendPaging("Note: HEXDROPS / HEXOUTDROPS / FIREWALLSTATS are still standalone.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging FW help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging FW help...");
         } else if (kFirewallCommands && (strcasecmp(sub, "DROP") == 0 || strcasecmp(sub, "FIREWALL") == 0 || strcasecmp(sub, "OUTDROP") == 0)) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help FIREWALL");
             appendPaging("Usage: [UN]DROP <target> | [UN]OUTDROP <target>\n");
@@ -7605,7 +7644,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Trace: TRR, TRL, TRD, TRDR, TRDL\n");
             appendPaging("OutTargets: NI, PO, TL, TR, AD\n");
             appendPaging("Bulk: HEX [hex] | HEXOUT [hex]");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging FIREWALL help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging FIREWALL help...");
         } else if (strcasecmp(sub, "FEATURES") == 0) {
             // Nexus v66: FEATURES help. Four bits today (FORWARD_OPAQUE_TO_PHONE,
             // FORWARD_FOREIGN_PKI_TO_PHONE, DISABLE_AGC_RESET, LATEBASE). RAM-only — persist via /mtc SAVE.
@@ -7616,7 +7655,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Usage: FEATURES <NAME> [ON|OFF]         -> Toggle named bit (default ON)\n");
             appendPaging("Names: FORWARD_OPAQUE_TO_PHONE (alias OPAQUE), FORWARD_FOREIGN_PKI_TO_PHONE (alias PKI), DISABLE_AGC_RESET (alias AGC), LATEBASE (alias LB)\n");
             appendPaging("Persistence: RAM-only. /mtc SAVE to write features_mask to /nexus.bin vault.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging FEATURES help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging FEATURES help...");
         } else if (strcasecmp(sub, "SIGINT") == 0 || strcasecmp(sub, "SCAN") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help SIGINT/SCAN");
             appendPaging("RSSILOG: Signal ring buffer.\nNETSCAN: Tactical survey.\nCLIENTSCAN [!id]: Repeat mapping.\n");
@@ -7624,52 +7663,52 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("RELAYS: Global relay ID stats.\nSRELAY <*hex>: Search relay ID names.\n");
             appendPaging("SEARCHKEY <base64>: Find nodes by PK.\n");
             appendPaging("HOPSTATS: Hop distribution.\nPPING: Public ping config (EMOJI <OFF|INDIRECT|ALWAYS>).\nMODULES: List loaded Meshtastic modules.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging SIGINT help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging SIGINT help...");
         } else if (strcasecmp(sub, "ADMIN") == 0 || strcasecmp(sub, "SYSTEM") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help ADMIN/SYS");
             appendPaging("SKEY [1|2] [Key]: Dynamic keys.\nROLE [role]: Get/set role.\nPOWER [dBm]: Get/set TX power.\n");
             appendPaging("CHNAME <idx> <name>.\nCHPSK <idx> <psk>.\nADDCH <name> [psk].\nDELCH <idx>.\nSAVE/LOAD: Vault/backup.\n");
             appendPaging("HEALTH: Full health report (Up/Boot/Bat/Heap/Temp/ChU/Noise).\nHW: Radio/Clock info.\nTELEMETRY: Power/Env report.\nINFO: Node/Firmware info.\nRAM: Heap and PSRAM info.\nWIFIOTA: ESP32 OTA loader info.\nMCUINFO: MCU identity + runtime state.\nSENSORS: Detected I2C/sensors + GPS.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ADMIN/SYS help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging ADMIN/SYS help...");
         } else if (strcasecmp(sub, "BD") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help BD");
             appendPaging("BD SET <1..300>: Broadcast reply / paging max delay (seconds).\n");
             appendPaging("BD GET: Report current value.\n");
             appendPaging("Jitter floor stays at 100ms; range scales to N*1000ms.\n");
             appendPaging("Default 5. Persisted to vault on SAVE.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ADMIN/SYS help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging ADMIN/SYS help...");
         } else if (strcasecmp(sub, "IDENTITY") == 0 || strcasecmp(sub, "NAME") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help IDENTITY");
             appendPaging("NAME <name>: Identity rotation + reboot.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging IDENTITY help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging IDENTITY help...");
         } else if (strcasecmp(sub, "GPIO") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help GPIO");
             appendPaging("W <pin> <H|L>: Write digital value.\n");
             appendPaging("R <pin>: Read digital value (INPUT_PULLUP).\n");
             appendPaging("M <pin> <IN|OUT|PU>: Set pin mode.\n");
             appendPaging("WATCH <pin|OFF>: Alert on pin change.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging GPIO help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging GPIO help...");
         } else if (strcasecmp(sub, "PPING") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help PPING");
             appendPaging("SubCmds: ON, OFF, CMD [cmd|DEFAULT], RSSI, SNR, FREQERR, FLAGS, DIRECT IGNORE, REMOTE IGNORE, CHAN [ON/OFF] [ID], EMOJI [OFF|INDIRECT|ALWAYS], SETHEX [hex]");
             appendPaging("CMD: Define el comando disparador (def: /ping, ej: !ping). Sin alias adicionales.\n");
             appendPaging("EMOJI: OFF=texto completo, INDIRECT=emoji si hops>0, ALWAYS=emoji siempre.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging PPING help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging PPING help...");
         } else if (strcasecmp(sub, "SKEY") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help SKEY");
             appendPaging("Usage: SKEY [1|2|3|4] [Base64|Hex|OFF]\nSet secondary dynamic master keys for remote auth.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging SKEY help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging SKEY help...");
         } else if (strcasecmp(sub, "LORA") == 0 || strcasecmp(sub, "PRESET") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help LORA");
             appendPaging("PRESET <name>: EU_868 (LF, MS, MF, SS, SF, LM, LS, ST, LT, P1, P7, SP, SPM, NARROWPROMAX)\n");
             appendPaging("EU_N_868 (NarrowFast/NF, NarrowSlow/NS) | EU_866 (LiteFast, LiteSlow, NAP-1..5, NAPN-1..5, Mini-1..8)\n");
             appendPaging("LORA_24 (Madrid24, LF24, MS24, MF24, SS24, SF24, LM24, LS24, ST24, LT24)\n");
             appendPaging("LORA: [SF] [BW] [CR] [Freq]");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging LORA help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging LORA help...");
         } else if (strcasecmp(sub, "TM") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help TM");
             appendPaging("Config Keys: ENABLE, DEDUP, DEDUP_PREC, DEDUP_INT, CACHE_REPLY, CACHE_HOPS, RATELIMIT, RATELIMIT_WIN, RATELIMIT_MAX, UNKNOWN, UNKNOWN_TH, EXHAUST_TELE, EXHAUST_POS, PRESERVE");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging TM help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging TM help...");
         } else if (strcasecmp(sub, "RL") == 0 || strcasecmp(sub, "RATELIMIT") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help RATELIMIT (Nexus)");
             appendPaging("Usage: RATELIMIT <TYPE> <pkts/hora>");
@@ -7677,7 +7716,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Sin argumento: muestra los 7 límites actuales.");
             appendPaging("STATUS/STAT/BUCKETS: estado live de los buckets (igual que RATELIMITSTAT).");
             appendPaging("IMPORTANTE: Activar también DROP RL_<TYPE> (bits 29-31, 42-45) para que el filtro aplique.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RATELIMIT help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RATELIMIT help...");
         } else if (kFirewallCommands && (strcasecmp(sub, "RLS") == 0 || strcasecmp(sub, "RATELIMITSTAT") == 0)) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help RATELIMITSTAT");
             appendPaging("Usage: RATELIMITSTAT (alias RLS)");
@@ -7686,7 +7725,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Une los contadores de FWS (Seen/Pass/Drop) con el estado de tokens en tiempo real.");
             appendPaging("El shortcut 'RL' pertenece a RATELIMIT (no a RSSILOG como se decía antes).");
             appendPaging("RLS = 3-char mnemonic para esta vista de estado (mismo prefijo RL pero específico).");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RATELIMITSTAT help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RATELIMITSTAT help...");
         } else if (strcasecmp(sub, "PL") == 0 || strcasecmp(sub, "RSSILOG") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help RSSILOG");
             appendPaging("Usage: RSSILOG (alias PL) [N]");
@@ -7694,7 +7733,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("Formato: ID,Hops,HopsTotal,RSSI,SNR,Relay,Age");
             appendPaging("El shortcut 'PL' (Ping Log) reemplaza al antiguo 'RL' que estaba en dead code.");
             appendPaging("El shortcut 'RL' actual pertenece a RATELIMIT (no a este comando).");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging RSSILOG help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging RSSILOG help...");
         } else if (strcasecmp(sub, "FSIG") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help FSIG");
             appendPaging("Signature firewall: drops decoded packets whose payload contains a configured byte sequence.");
@@ -7703,21 +7742,21 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             appendPaging("       FSIG OFF <1-8>");
             appendPaging("Detecta automáticamente el tipo (hex/base64/texto) y lo recuerda para el display.");
             appendPaging("Max 16 bytes por firma. Aplica a TODOS los canales decoded (excepto canales Nexus).");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging FSIG help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging FSIG help...");
         } else if (strcasecmp(sub, "CRON") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help CRON");
             appendPaging("PER <secs> <cmd>: Periodic interval.\nSCH <HH:MM> <cmd>: Daily wall-clock.\nAT <unix_ts> <cmd>: One-shot schedule.\nLIST: Show jobs.\nREM <id>: Delete job.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging CRON help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging CRON help...");
         } else if (kFirewallCommands && (strcasecmp(sub, "NIGN") == 0 || strcasecmp(sub, "IGNORE") == 0)) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help NIGN/IGNORE");
             appendPaging("IGNORE <!id|name>: RAM-only ignore.\nNIGN ADD <!id>: Persistent ignore (Vault).\nNIGN REM <!id>: Remove from vault.\nNIGN LIST: Show all persistent ignores.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging NIGN help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging NIGN help...");
         } else if (strcasecmp(sub, "NODE") == 0 || strcasecmp(sub, "TARGET") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help TARGETS");
             appendPaging("FAV <!id|name>: Set favorite.\nUNFAV <!id|name>: Unset favorite.\nIGNORE <!id|name>: RAM-only ignore.\nNIGN ADD <!id>: Persistent ignore.");
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging TARGET help...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging TARGET help...");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: No help for '%s'", sub);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": No help for '%s'", sub);
         }
     }
     else if (strcasecmp(cmd, "TIME") == 0) {
@@ -7726,27 +7765,27 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         RTCQuality q = getRTCQuality();
 
         time_t t_local = (time_t)local;
-        struct tm *tm_local = gmtime(&t_local);
-        char timeStr[32];
-        strftime(timeStr, sizeof(timeStr), "%Y-%m-%d %H:%M:%S", tm_local);
+        char timeStr[32] = "unknown";
+        if (const struct tm *tm_local = gmtime(&t_local))
+            formatDateTime(timeStr, sizeof(timeStr), *tm_local);
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TIME (%s):\nUTC: %u\nLOC: %s",
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TIME (%s):\nUTC: %u\nLOC: %s",
                  RtcName(q), (unsigned int)utc, timeStr);
     }
     else if (isCommandWord(cmd, "TIME")) {
         const char *p = skipToken(cmd);
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage TIME <unix_ts>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage TIME <unix_ts>");
         } else {
             uint32_t newTs = 0;
             if (!parseUInt(p, newTs) || newTs < 1700000000) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid timestamp");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid timestamp");
             } else {
                 struct timeval tv;
                 tv.tv_sec = newTs;
                 tv.tv_usec = 0;
                 perhapsSetRTC(RTCQualityNTP, &tv, true);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Time set to %u", (unsigned int)newTs);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Time set to %u", (unsigned int)newTs);
             }
         }
     }
@@ -7784,12 +7823,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #ifdef BUILD_EPOCH
         time_t be = (time_t)BUILD_EPOCH;
         char buildDate[16] = "unknown";
-        if (struct tm *btm = gmtime(&be)) strftime(buildDate, sizeof(buildDate), "%Y-%m-%d", btm);
+        if (const struct tm *btm = gmtime(&be)) formatDate(buildDate, sizeof(buildDate), *btm);
 #else
         const char *buildDate = "unknown";
 #endif
 
-        static char infoLine[120];
+        Scratch::Frame buffers(scratch);
+        NEXUS_TAKE_SCRATCH(buffers, char[120], infoLine, return commandScratchFailure());
         startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Info");
         snprintf(infoLine, sizeof(infoLine), "!%08x [%.8s] %s\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
                  (unsigned int)activeID, owner.short_name, getRoleName(config.device.role),
@@ -7799,7 +7839,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         appendPaging(infoLine);
         snprintf(infoLine, sizeof(infoLine), "Repo: %s\nBuilt: %s\nFlags: %s", optstr(APP_REPO), buildDate, buildFlags);
         appendPaging(infoLine);
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging INFO...");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Paging INFO...");
         memset(infoLine, 0, sizeof(infoLine));
     }
     // Nexus-28006 (2026-09-16) — code review 3.2 fix: a dead
@@ -7808,15 +7848,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     else if (strncasecmp(cmd, "TX ", 3) == 0 || strcasecmp(cmd, "TX") == 0) {
         const char *p = skipToken(cmd);
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LoRa TX %s", config.lora.tx_enabled ? "ENABLED" : "DISABLED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa TX %s", config.lora.tx_enabled ? "ENABLED" : "DISABLED");
         } else {
             bool on = false;
             if (!parseOnOff(p, on)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - TX [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - TX [ON|OFF]");
             } else {
                 config.lora.tx_enabled = on;
                 nodeDB->saveToDisk(SEGMENT_CONFIG);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LoRa TX %s", on ? "ENABLED" : "DISABLED (Silent)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa TX %s", on ? "ENABLED" : "DISABLED (Silent)");
             }
         }
     }
@@ -7840,7 +7880,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (service) service->configChanged.notifyObservers(nullptr);
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "MESHTACORE: GP applied: NI=72h, POS=72h, SmartPos=OFF, TelemBumped=%d", telemBumped);
+                 MTC_NAME ": GP applied: NI=72h, POS=72h, SmartPos=OFF, TelemBumped=%d", telemBumped);
     }
     else if (strcasecmp(cmd, "OKTOMQTT") == 0 ||
              strncasecmp(cmd, "OKTOMQTT ", 9) == 0 ||
@@ -7865,7 +7905,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (*p == '\0' || strcasecmp(p, "STATUS") == 0 || strcasecmp(p, "STAT") == 0) {
             // Bare or explicit STATUS: print current state.
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE OKTOMQTT: %s (LoRa config bit 105, ok_to_mqtt on outgoing packets)",
+                MTC_NAME " OKTOMQTT: %s (LoRa config bit 105, ok_to_mqtt on outgoing packets)",
                 config.lora.config_ok_to_mqtt ? "ON" : "OFF");
         } else if (strcasecmp(p, "ON") == 0 || strcasecmp(p, "TRUE") == 0 ||
                    strcasecmp(p, "ENABLE") == 0 || strcasecmp(p, "1") == 0) {
@@ -7873,32 +7913,32 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             config.lora.config_ok_to_mqtt = true;
             nodeDB->saveToDisk(SEGMENT_CONFIG);
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE: OKTOMQTT set to ON (saved; next outgoing packet will carry ok_to_mqtt=1)");
+                MTC_NAME ": OKTOMQTT set to ON (saved; next outgoing packet will carry ok_to_mqtt=1)");
         } else if (strcasecmp(p, "OFF") == 0 || strcasecmp(p, "FALSE") == 0 ||
                    strcasecmp(p, "DISABLE") == 0 || strcasecmp(p, "0") == 0) {
             LOG_INFO("MTC: OKTOMQTT set to OFF");
             config.lora.config_ok_to_mqtt = false;
             nodeDB->saveToDisk(SEGMENT_CONFIG);
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE: OKTOMQTT set to OFF (saved; next outgoing packet will carry ok_to_mqtt=0)");
+                MTC_NAME ": OKTOMQTT set to OFF (saved; next outgoing packet will carry ok_to_mqtt=0)");
         } else {
             snprintf(replyMsg, sizeof(replyMsg),
-                "MESHTACORE OKTOMQTT: unknown arg '%s'\nUsage: OKTOMQTT [ON|OFF|STATUS]", p);
+                MTC_NAME " OKTOMQTT: unknown arg '%s'\nUsage: OKTOMQTT [ON|OFF|STATUS]", p);
         }
     }
     else if (strncasecmp(cmd, "PLAY ", 5) == 0 || strcasecmp(cmd, "PLAY") == 0 || strcasecmp(cmd, "BELL") == 0) {
         if (!externalNotificationModule) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ExtNotification unavailable");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ExtNotification unavailable");
         } else if (strcasecmp(cmd, "BELL") == 0 || strcasecmp(skipToken(cmd), "BELL") == 0) {
             // BELL and PLAY BELL both ring the bell; any other PLAY argument is an RTTTL melody.
             externalNotificationModule->triggerNexusBell();
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Local BELL triggered");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Local BELL triggered");
         } else if (*skipToken(cmd) == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - PLAY [BELL|<rtttl melody>]");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - PLAY [BELL|<rtttl melody>]");
         } else {
             const char *melody = skipToken(cmd);
             externalNotificationModule->playRTTTL(melody);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Playing custom RTTTL...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Playing custom RTTTL...");
         }
     }
     else if (strncasecmp(cmd, "PPING", 5) == 0) {
@@ -7910,7 +7950,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (strncasecmp(sub, "ADD ", 4) == 0) {
             uint32_t targetId = findNodeByShortNameOrHex(sub + 4);
             if (targetId == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Target node not found.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Target node not found.");
             } else {
                 bool exists = false;
                 int freeIdx = -1;
@@ -7919,9 +7959,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     if (targetWatchlist[i].nodeID == 0 && freeIdx == -1) freeIdx = i;
                 }
                 if (exists) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node %08x already in watchlist.", targetId);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node %08x already in watchlist.", targetId);
                 } else if (freeIdx == -1) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Watchlist full (8 max).");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Watchlist full (8 max).");
                 } else {
                     memset(&targetWatchlist[freeIdx], 0, sizeof(NexusTargetStats));
                     targetWatchlist[freeIdx].nodeID = targetId;
@@ -7935,7 +7975,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     targetWatchlist[freeIdx].maxRssi = -128;
 
                     watchlistCount++;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Added %08x to watchlist.", targetId);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Added %08x to watchlist.", targetId);
                 }
             }
         }
@@ -7944,7 +7984,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // An unresolvable name returns 0, which used to match the empty
             // slots and decrement watchlistCount spuriously (A13 in the audit).
             if (targetId == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node not in list.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node not in list.");
             } else {
                 bool found = false;
                 for (int i = 0; i < 8; i++) {
@@ -7955,13 +7995,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         break;
                     }
                 }
-                snprintf(replyMsg, sizeof(replyMsg), found ? "MESHTACORE: Removed %08x." : "MESHTACORE: Node not in list.", targetId);
+                snprintf(replyMsg, sizeof(replyMsg), found ? MTC_NAME ": Removed %08x." : MTC_NAME ": Node not in list.", targetId);
             }
         }
         else if (strcasecmp(sub, "CLEAR") == 0) {
             for (int i = 0; i < 8; i++) targetWatchlist[i].nodeID = 0;
             watchlistCount = 0;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Watchlist cleared.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Watchlist cleared.");
         }
         else if (strcasecmp(sub, "RESET") == 0) {
             for (int i = 0; i < 8; i++) {
@@ -7977,15 +8017,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     targetWatchlist[i].maxRssi = -128;
                 }
             }
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Watchlist stats reset.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Watchlist stats reset.");
         }
         else if (strcasecmp(sub, "LIST") == 0) {
-            // Static buffers (BSS, not stack). Was 128B+32B stack-local.
-            static char buf[128];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[128], buf, return commandScratchFailure());
             memset(buf, 0, sizeof(buf));
             buf[0] = '\0';
             strcat(buf, "Watchlist:");
-            static char entry[32];
+            NEXUS_TAKE_SCRATCH(buffers, char[32], entry, return commandScratchFailure());
             int count = 0;
             for (int i = 0; i < 8; i++) {
                 if (targetWatchlist[i].nodeID != 0) {
@@ -8005,7 +8045,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     count++;
                 }
             }
-            if (count == 0) snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Watchlist empty.");
+            if (count == 0) snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Watchlist empty.");
             else snprintf(replyMsg, sizeof(replyMsg), "%s", buf);
             memset(buf, 0, sizeof(buf));
             memset(entry, 0, sizeof(entry));
@@ -8021,7 +8061,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             }
 
             if (!all && idx == -1) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Node not in watchlist.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Node not in watchlist.");
             } else {
                 bool headerStarted = false;
                 // Format buffer is a member of cmdBuf (typed array view of the
@@ -8033,7 +8073,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                     NexusTargetStats &s = targetWatchlist[i];
                     if (s.packetCount == 0 && !all) {
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: No packets seen from %08x.", targetWatchlist[i].nodeID);
+                        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": No packets seen from %08x.", targetWatchlist[i].nodeID);
                         continue;
                     }
                     if (s.packetCount == 0 && all) continue;
@@ -8088,19 +8128,19 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 memset(cmdBuf.pbuf, 0, sizeof(cmdBuf.pbuf));
 
                 if (!headerStarted) {
-                     snprintf(replyMsg, sizeof(replyMsg), all ? "MESHTACORE: Watchlist empty or no packets." : "MESHTACORE: Node not in watchlist.");
+                     snprintf(replyMsg, sizeof(replyMsg), all ? MTC_NAME ": Watchlist empty or no packets." : MTC_NAME ": Node not in watchlist.");
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Sending paged stats%s...", all ? " for all" : "");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sending paged stats%s...", all ? " for all" : "");
                 }
             }
         }
         else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE WATCH: ADD|DEL|LIST|CLEAR|RESET|STATS|ALL");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " WATCH: ADD|DEL|LIST|CLEAR|RESET|STATS|ALL");
         }
     }
     else if (strcasecmp(cmd, "NETSCAN") == 0) {
         if (netscan_active) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Scan already in progress (%us left)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Scan already in progress (%us left)",
                      60 - (uint32_t)((Time::getMillis() - netscan_start) / 1000));
         } else {
             netscan_active = true;
@@ -8121,13 +8161,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 tp->decoded.request_id = generatePacketId();
                 tp->decoded.payload.size = 0; // Standard Traceroute Start
                 if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NETSCAN started. Collecting for 60s...");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": NETSCAN started. Collecting for 60s...");
             }
         }
     }
     else if (strncasecmp(cmd, "CLIENTSCAN", 10) == 0) {
         if (clientscan_active) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ClientScan in progress (%us left)",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": ClientScan in progress (%us left)",
                      (uint32_t)((clientscan_duration_ms - (Time::getMillis() - clientscan_start)) / 1000));
         } else {
             const char *p = cmd + 10;
@@ -8154,7 +8194,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                                    toPhoneOnly || !isDM};
 
                 // 1. Generate the confirmation message
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CLIENTSCAN Start (%us)", (unsigned int)duration);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": CLIENTSCAN Start (%us)", (unsigned int)duration);
 
                 // 2. Allocate the confirmation packet
                 meshtastic_MeshPacket *reply = (router) ? router->allocForSending() : nullptr;
@@ -8173,9 +8213,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     reply->hop_limit = config.lora.hop_limit ? config.lora.hop_limit : 3;
                     reply->hop_start = reply->hop_limit;
 
-                    size_t rLen = strlen(replyMsg);
-                    memcpy(reply->decoded.payload.bytes, replyMsg, rLen);
-                    reply->decoded.payload.size = rLen;
+                    setReplyText(reply, replyMsg, strlen(replyMsg));
 
                     // 4. Send to mesh - neighbors will repeat this specific ID
                     if (service) service->sendToMesh(reply);
@@ -8186,7 +8224,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     replyMsg[0] = '\0';
                 }
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid ClientScan duration (1-600s)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid ClientScan duration (1-600s)");
             }
         }
     }
@@ -8196,31 +8234,31 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
         if (strcasecmp(p, "OFF") == 0) {
             nexus_airtag_enabled = false;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag Beacon DISABLED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag Beacon DISABLED");
         } else if (strcasecmp(p, "ON") == 0) {
             if (nexus_airtag_key[0] == 0) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag Error - No Key set (use AIRTAG !key)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag Error - No Key set (use AIRTAG !key)");
             } else {
                 nexus_airtag_enabled = true;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag Beacon ENABLED (Key active)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag Beacon ENABLED (Key active)");
             }
         } else if (*p == '!') {
             // Decoding the 28-byte public key (OpenHaystack keys are base64 encoded strings)
             size_t written = 0;
             if (nexus_base64_decode(nexus_airtag_key, sizeof(nexus_airtag_key), &written, p + 1) == 0) {
                 nexus_airtag_enabled = true;
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag Key SET and Beacon ENABLED");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag Key SET and Beacon ENABLED");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag Error - Base64 Decode Failed");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag Error - Base64 Decode Failed");
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: AirTag usage: AIRTAG ON|OFF|!<base64>");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": AirTag usage: AIRTAG ON|OFF|!<base64>");
         }
     }
 #endif
     else if (strncasecmp(cmd, "FREQSCAN ", 9) == 0) {
         if (freqscan_active || noise_sampling_active) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Radio busy.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Radio busy.");
         } else {
             // Syntax: FREQSCAN <freq_mhz> <bw_khz>
             const char *p = cmd + 9;
@@ -8251,7 +8289,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                 if (service) service->configChanged.notifyObservers(nullptr);
 
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FreqScan START (%.2fM/%uk). Deaf for 15s.", targetFreq, targetBw);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": FreqScan START (%.2fM/%uk). Deaf for 15s.", targetFreq, targetBw);
 
                 // Trigger noise sampling
                 noise_sampling_active = true;
@@ -8266,13 +8304,13 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                 setIntervalFromNow(50);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid Params (Freq: 100-2500, BW: 31|62|125|250|500)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Params (Freq: 100-2500, BW: 31|62|125|250|500)");
             }
         }
     }
     else if (strcasecmp(cmd, "NOISE") == 0) {
         if (noise_sampling_active) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Noise sampling already in progress.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Noise sampling already in progress.");
         } else {
             noise_sampling_active = true;
             noise_sampling_start = Time::getMillis();
@@ -8284,7 +8322,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             noise_sampling_reply_id = replyId;
             noiseReply = {isDM ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
 
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Noise snapshot started...");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Noise snapshot started...");
             setIntervalFromNow(10); // High-speed snapshot
         }
     }
@@ -8295,10 +8333,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #if HAS_TRAFFIC_MANAGEMENT
         if (*p == '\0') {
             if (!trafficManagementModule) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TM: Module compiled but DISABLED in config.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TM: Module compiled but DISABLED in config.");
             } else {
                 auto stats = trafficManagementModule->getStats();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TM Stats:\nDP:%u RL:%u CH:%u\nRP:%u",
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TM Stats:\nDP:%u RL:%u CH:%u\nRP:%u",
                          (unsigned int)stats.position_dedup_drops,
                          (unsigned int)stats.rate_limit_drops,
                          (unsigned int)stats.nodeinfo_cache_hits,
@@ -8311,13 +8349,14 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // "enable" / "precision" / "exhaust hop" / "preserve hops" fields were removed.
             // "Enable" is now implicit (non-zero field => enabled). Dump only what's left.
             auto &c = moduleConfig.traffic_management;
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TM Config:\nIN:%u CR:%d RLW:%u RLM:%u\nUK:%d",
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TM Config:\nIN:%u CR:%d RLW:%u RLM:%u\nUK:%d",
                      (unsigned int)c.position_min_interval_secs, (int)c.nodeinfo_direct_response_max_hops,
                      (unsigned int)c.rate_limit_window_secs, (unsigned int)c.rate_limit_max_packets,
                      (unsigned int)c.unknown_packet_threshold);
         } else {
             // Configuration Setters
-            static meshtastic_ModuleConfig mc; mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default; // static: keeps the recursive frame small
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, meshtastic_ModuleConfig, mc, return commandScratchFailure()); mc = meshtastic_ModuleConfig meshtastic_ModuleConfig_init_default;
             mc.which_payload_variant = meshtastic_ModuleConfig_traffic_management_tag;
             mc.payload_variant.traffic_management = moduleConfig.traffic_management;
             bool valid = true;
@@ -8340,13 +8379,13 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
 
             if (valid && adminModule) {
                 adminModule->handleSetModuleConfig(mc);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: TM Config Updated.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": TM Config Updated.");
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TM: Unknown sub-command or Admin disabled.");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TM: Unknown sub-command or Admin disabled.");
             }
         }
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE TM: Module NOT compiled in.");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " TM: Module NOT compiled in.");
 #endif
     }
     else if (strncasecmp(cmd, "SKEY ", 5) == 0) {
@@ -8357,11 +8396,11 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         while (*p == ' ') p++;
 
         if (idx < 1 || idx > 4) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid SKEY index (1-4)");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid SKEY index (1-4)");
         } else if (strcasecmp(p, "OFF") == 0 || strcasecmp(p, "WIPE") == 0) {
             memset(nexus_secondary_keys[idx - 1], 0, 32);
             // saveVault();
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: SKEY %d wiped.", idx);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": SKEY %d wiped.", idx);
         } else {
             // Check if input is Base64 (starts with !) or Hex
             const char *input = p;
@@ -8389,9 +8428,9 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
 
             if (success) {
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: SKEY %d updated.", idx);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": SKEY %d updated.", idx);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: SKEY Error - Invalid Hex (64) or Base64 format");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": SKEY Error - Invalid Hex (64) or Base64 format");
             }
         }
     }
@@ -8404,15 +8443,15 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         else p = (strlen(cmd) > 11) ? cmd + 11 : "";
         while (*p == ' ') p++;
         if (*p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE DM Forwarding: %s", dm_forward ? "ENABLED" : "DISABLED");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " DM Forwarding: %s", dm_forward ? "ENABLED" : "DISABLED");
         } else {
             bool enable = false;
             if (!parseOnOff(p, enable)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage - DMF [ON|OFF]");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - DMF [ON|OFF]");
             } else {
                 dm_forward = enable;
                 // saveVault();
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DM Forwarding set to %s", dm_forward ? "ON" : "OFF");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": DM Forwarding set to %s", dm_forward ? "ON" : "OFF");
             }
         }
     }
@@ -8432,7 +8471,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         p = msgStart;
 
         if (targetId == 0 || !p || *p == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Usage DM !id|name message");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage DM !id|name message");
         } else {
             meshtastic_MeshPacket *tp = (router) ? router->allocForSending() : nullptr;
             if (tp) {
@@ -8444,7 +8483,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                 memcpy(tp->decoded.payload.bytes, p, mLen);
                 tp->decoded.payload.size = mLen;
                 if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DM sent to !%08x", (unsigned int)targetId);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": DM sent to !%08x", (unsigned int)targetId);
             }
         }
     }
@@ -8494,7 +8533,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             clock = "TCXO";
         }
 
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE HW:\nBoard: %s\nMCU: %s\nRadio: %s (%s)", board, mcu, radio, clock);
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " HW:\nBoard: %s\nMCU: %s\nRadio: %s (%s)", board, mcu, radio, clock);
     }
     else if (strncasecmp(cmd, "HOPSCALE ", 9) == 0 || strncasecmp(cmd, "HSC ", 4) == 0) {
         // Nexus-28002 (2026-08-22): HSC WANTS prints the per-portnum hop-limit
@@ -8509,7 +8548,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         while (*sub == ' ') sub++;
         if (strcasecmp(sub, "WANTS") == 0) {
             if (!hopScalingModule) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE HSC WANTS: module not active (HAS_VARIABLE_HOPS excluded?)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " HSC WANTS: module not active (HAS_VARIABLE_HOPS excluded?)");
             } else {
                 const uint8_t userHop = config.lora.hop_limit ? config.lora.hop_limit : 3;
                 const uint8_t want = hopScalingModule->getLastRequiredHop();
@@ -8518,8 +8557,9 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                 // line reads the same; the structure future-proofs per-port HOPSCALE.
                 // Compact format — every appendPaging() is a LoRa packet, keep it tight.
                 startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "HSC WANTS");
-                static char line[160];
-                snprintf(line, sizeof(line), "MESHTACORE HSC WANTS: user=%u want=%u cap=%u", (unsigned)userHop, (unsigned)want, (unsigned)cap);
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
+                snprintf(line, sizeof(line), MTC_NAME " HSC WANTS: user=%u want=%u cap=%u", (unsigned)userHop, (unsigned)want, (unsigned)cap);
                 appendPaging(line);
                 snprintf(line, sizeof(line), "POSITION:%u", (unsigned)cap); appendPaging(line);
                 snprintf(line, sizeof(line), "TELEMETRY:%u", (unsigned)cap); appendPaging(line);
@@ -8527,7 +8567,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                 snprintf(line, sizeof(line), "NEIGHBORINFO:%u", (unsigned)cap); appendPaging(line);
             }
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Unknown HSC subcommand '%s' (try WANTS)", sub);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Unknown HSC subcommand '%s' (try WANTS)", sub);
         }
     }
     else if (strcasecmp(cmd, "HOPSCALE") == 0 || strcasecmp(cmd, "HSC") == 0) {
@@ -8540,7 +8580,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         // Paginated output (5 pages max). Each line is a separate appendPaging() call
         // so the pager chunks naturally. Read-only, no setters (yet).
         if (!hopScalingModule) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE HOPSCALE: module not active (HAS_VARIABLE_HOPS excluded?)");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " HOPSCALE: module not active (HAS_VARIABLE_HOPS excluded?)");
         } else {
             const auto &perHop = hopScalingModule->getLastPerHopCounts();
             const auto &trend = hopScalingModule->getLastTrendStats();
@@ -8551,10 +8591,11 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
 
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "HOPSCALE");
 
-            static char line[160];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[160], line, return commandScratchFailure());
             // 1. Header + status
             snprintf(line, sizeof(line),
-                     "MESHTACORE HOPSCALE: status=%s  entries=%u/128 (%u%%)  samp=1/%u  filt=1/%u",
+                     MTC_NAME " HOPSCALE: status=%s  entries=%u/128 (%u%%)  samp=1/%u  filt=1/%u",
                      hopScalingModule->getEntryCount() > 0 ? "ACTIVE" : "EMPTY",
                      (unsigned)hopScalingModule->getEntryCount(),
                      (unsigned)hopScalingModule->getFillPercentage(),
@@ -8642,12 +8683,13 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         // confirmation that the operator's config is healthy).
         size_t totalNodes = nodeDB->getNumMeshNodes();
         if (totalNodes == 0) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE NODES28: empty nodeDB");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " NODES28: empty nodeDB");
         } else {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF,
                         mp.channel, replyId, "NODES28");
 
-            static char line[128];
+            Scratch::Frame buffers(scratch);
+            NEXUS_TAKE_SCRATCH(buffers, char[128], line, return commandScratchFailure());
             size_t matched = 0;
 
             for (size_t i = 0; i < totalNodes; i++) {
@@ -8691,7 +8733,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             // Send the count summary via the primary replyMsg (paging handles
             // the body). Mirrors the /mtc FAVS, IGNORED, ADMINS pattern.
             snprintf(replyMsg, sizeof(replyMsg),
-                     "MESHTACORE NODES28: %u/%u matched (P=structural2.8, V=XEdDSA-signed)",
+                     MTC_NAME " NODES28: %u/%u matched (P=structural2.8, V=XEdDSA-signed)",
                      (unsigned)matched, (unsigned)totalNodes);
         }
     }
@@ -8705,12 +8747,12 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         uint32_t ageMs = 0;
         float x = 0, y = 0, z = 0;
         if (MotionSensor::getLatestCompassAccelSample(x, y, z, ageMs) && ageMs < 10000) {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Motion (cached %ums):\nX: %.2fg\nY: %.2fg\nZ: %.2fg", (unsigned)ageMs, x/9.80665f, y/9.80665f, z/9.80665f);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Motion (cached %ums):\nX: %.2fg\nY: %.2fg\nZ: %.2fg", (unsigned)ageMs, x/9.80665f, y/9.80665f, z/9.80665f);
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Motion: No recent sample (ageMs=%u, sensor present=%d)", (unsigned)ageMs, accelerometerThread ? 1 : 0);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Motion: No recent sample (ageMs=%u, sensor present=%d)", (unsigned)ageMs, accelerometerThread ? 1 : 0);
         }
 #else
-        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Motion: Feature excluded.");
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " Motion: Feature excluded.");
 #endif
     }
     // Nexus-28002 (2026-08-20): /mtc CHECKSIG — inspect the
@@ -8803,7 +8845,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             snprintf(trustedLine, sizeof(trustedLine), "%s", trustedEmoji);
 
         snprintf(replyMsg, sizeof(replyMsg),
-                 "%s MESHTACORE CHECKSIG:\n"
+                 "%s " MTC_NAME " CHECKSIG:\n"
                  "  %u B\n"
                  "  Upstream: %s\n"
                  "  Trusted:  %s",
@@ -8825,9 +8867,9 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
 #endif
     else {
         if (!cmd || cmd[0] == '\0') {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Ready. Send HELP for command list.");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ready. Send HELP for command list.");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Unknown command '%s'", cmd);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Unknown command '%s'", cmd);
         }
     }
 
@@ -8891,7 +8933,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         // Shift replyMsg right by strlen(sigEmoji) bytes. memmove handles overlap.
         size_t curLen = strlen(replyMsg);
         size_t preLen = strlen(sigEmoji);
-        if (curLen + preLen < NEXUS_MAX_REPLY) {
+        if (expandedFirmwareNameLength(replyMsg, curLen) + preLen < NEXUS_MAX_REPLY) {
             memmove(replyMsg + preLen, replyMsg, curLen + 1); // +1 for the null terminator
             memcpy(replyMsg, sigEmoji, preLen);
         }
@@ -9119,17 +9161,17 @@ void NexusModule::handlePpingCommand(const char *args, char *reply, size_t reply
                 chLen += snprintf(chBuf + chLen, sizeof(chBuf) - chLen, "%d ", i);
         }
         snprintf(reply, replyLen,
-                 "MESHTACORE PPING:\nGlobal:%d RSSI:%d SNR:%d FE:%d Flags:%d DI:%d RI:%d DM:%d EM:%d\nChans:%s Cmd:%s",
+                 MTC_NAME " PPING:\nGlobal:%d RSSI:%d SNR:%d FE:%d Flags:%d DI:%d RI:%d DM:%d EM:%d\nChans:%s Cmd:%s",
                  public_ping, ping_rssi, ping_snr, ping_freqerr, ping_bitmask, ping_ignore_direct, ping_ignore_remote,
                  ping_allow_dm, ping_emoji_mode, chBuf, ping_trigger);
     } else if (strcasecmp(args, "ON") == 0) {
         public_ping = true;
-        snprintf(reply, replyLen, "MESHTACORE: Public Ping ENABLED");
+        snprintf(reply, replyLen, MTC_NAME ": Public Ping ENABLED");
     } else if (strcasecmp(args, "OFF") == 0) {
         public_ping = false;
-        snprintf(reply, replyLen, "MESHTACORE: Public Ping DISABLED");
-    } else if (!applyPpingSetting(args, false, "MESHTACORE", reply, replyLen)) {
+        snprintf(reply, replyLen, MTC_NAME ": Public Ping DISABLED");
+    } else if (!applyPpingSetting(args, false, MTC_NAME, reply, replyLen)) {
         snprintf(reply, replyLen,
-                 "MESHTACORE PPING: ON|OFF|RSSI|SNR|FREQERR|FLAGS|OM|CMD|EMOJI|CHAN|DIRECT IGNORE|IGNORE REMOTE|ALLOWDM|SETHEX|GETHEX");
+                 MTC_NAME " PPING: ON|OFF|RSSI|SNR|FREQERR|FLAGS|OM|CMD|EMOJI|CHAN|DIRECT IGNORE|IGNORE REMOTE|ALLOWDM|SETHEX|GETHEX");
     }
 }

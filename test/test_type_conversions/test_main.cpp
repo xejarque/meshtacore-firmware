@@ -9,6 +9,7 @@
 // All exercised via the explicit-args overload of ConvertToNodeInfo so we don't
 // touch the global nodeDB pointer (which isn't initialized in this test env).
 
+#include "DecimalParse.h"
 #include "NodeDB.h"
 #include "TestUtil.h"
 #include "TypeConversions.h"
@@ -471,6 +472,41 @@ static void test_parseDecimalFloat_matches_strtof_for_plain_decimals()
     }
 }
 
+// parseDecimal() (src/DecimalParse.h) replaced strtod for the coordinates of the Nexus position commands and strtof in
+// NexusCommandParse.h's parseFloat(), to keep newlib's strtod out of nRF52 images. Coordinates need full double precision
+// and the callers walk the argument list through `end`, so both must match strtod for plain decimals. If this breaks, a
+// position command stores a coordinate a few metres off or reads the next argument from the wrong place.
+static void test_parseDecimal_matchesStrtod_valueAndEnd()
+{
+    const char *inputs[] = {"41.3851234", "-2.1734035", "180",   "-90.000001", "0.000001", " 12.5 C", "5.",
+                            ".5x",        "-.25",       "+7.75", "1.2.3",      "007.10",   "\t-0.75"};
+    for (const char *in : inputs) {
+        char *expectedEnd = nullptr;
+        const double expected = strtod(in, &expectedEnd);
+        const char *end = nullptr;
+        TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(expected, parseDecimal(in, &end), in);
+        TEST_ASSERT_EQUAL_PTR_MESSAGE(expectedEnd, end, in);
+    }
+
+    // No number: like strtod, nothing is consumed.
+    const char *empty[] = {"", "abc", "-", "+", ".", " V"};
+    for (const char *in : empty) {
+        const char *end = nullptr;
+        TEST_ASSERT_EQUAL_DOUBLE_MESSAGE(0.0, parseDecimal(in, &end), in);
+        TEST_ASSERT_EQUAL_PTR_MESSAGE(in, end, in);
+    }
+}
+
+// The deliberate difference from strtod: an exponent is not part of the number, so "1e3" reads as 1 with "e3" left over and
+// the strict callers (parseFloat) refuse the argument instead of storing 1000.
+static void test_parseDecimal_stopsBeforeExponent()
+{
+    const char *in = "1e3";
+    const char *end = nullptr;
+    TEST_ASSERT_EQUAL_DOUBLE(1.0, parseDecimal(in, &end));
+    TEST_ASSERT_EQUAL_PTR(in + 1, end);
+}
+
 // ---------- entry point -------------------------------------------------------
 
 void setup()
@@ -508,6 +544,8 @@ void setup()
     RUN_TEST(test_convert_to_node_info_user_only_when_has_user_bit_set);
     RUN_TEST(test_displaySafeFloat_bounds_and_finiteness);
     RUN_TEST(test_parseDecimalFloat_matches_strtof_for_plain_decimals);
+    RUN_TEST(test_parseDecimal_matchesStrtod_valueAndEnd);
+    RUN_TEST(test_parseDecimal_stopsBeforeExponent);
     exit(UNITY_END());
 }
 
