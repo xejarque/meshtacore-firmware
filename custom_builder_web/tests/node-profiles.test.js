@@ -131,6 +131,12 @@ test("a board chosen by hand is respected with any profile: the headless board c
       );
 });
 
+test("only the headless ProMicro board is known to have no screen", () => {
+  assert.equal(NodeProfiles.isScreenlessBoard(HEADLESS), true);
+  for (const board of [PLAIN, TCXO, "heltec-v3", "custom"])
+    assert.equal(NodeProfiles.isScreenlessBoard(board), false, board);
+});
+
 test("the TCXO board and any other board are never replaced", () => {
   for (const board of [TCXO, "heltec-v3", "custom"])
     for (const hasScreen of [true, false])

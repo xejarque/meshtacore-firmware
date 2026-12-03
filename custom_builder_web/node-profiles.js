@@ -116,7 +116,13 @@
       : PROMICRO_SX1262;
   }
 
+  // Placas del desplegable que no tienen pantalla, sea cual sea el perfil.
+  function isScreenlessBoard(board) {
+    return board === PROMICRO_SX1262_HEADLESS;
+  }
+
   const api = {
+    isScreenlessBoard,
     DEFAULT_PROFILE_ID,
     PROFILES,
     PROMICRO_SX1262,

@@ -520,6 +520,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (gpsMode) gpsMode.value = profile.gpsMode;
 
     syncBoard(profile.hasScreen);
+    // A screenless board has no screen whatever the profile says (a Companion can run on it).
+    if (hasScreen && NodeProfiles.isScreenlessBoard(boardTarget.value))
+      hasScreen.checked = false;
 
     applyBoardCapabilities();
     if (typeof updateLivePreview === "function") updateLivePreview();
