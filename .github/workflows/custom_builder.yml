@@ -116,7 +116,7 @@ on:
         description: "Pantalla activa (desmarca para nodos headless)"
       device_role:
         type: choice
-        description: "Rol del dispositivo (ROUTER solo se aplica si la petición lleva USERPREFS_ALLOW_ROUTER_ROLE: lo añade el builder web en el perfil solar)"
+        description: "Rol del dispositivo (ROUTER solo se aplica si la petición lleva USERPREFS_ALLOW_ROUTER_ROLE: lo añade el builder web solo en el perfil Router)"
         options:
           - CLIENT
           - CLIENT_BASE

@@ -128,10 +128,30 @@
                     <div class="preset-content">
                       <div class="preset-icon">📱</div>
                       <div class="preset-details">
-                        <strong>Companion / Personal</strong>
+                        <strong>Companion</strong>
                         <small
-                          >Uso diario con smartphone, pantalla activa, BLE y
-                          sensores completos.</small
+                          >Para llevar encima o en interiores. Pantalla, GPS y
+                          Bluetooth activos. No repite paquetes de terceros
+                          (CLIENT_MUTE).</small
+                        >
+                      </div>
+                    </div>
+                  </label>
+                  <label class="preset-card" id="presetClientBaseLabel">
+                    <input
+                      type="radio"
+                      name="nodePreset"
+                      id="presetClientBase"
+                      value="client_base"
+                    />
+                    <div class="preset-content">
+                      <div class="preset-icon">🏙️</div>
+                      <div class="preset-details">
+                        <strong>Client Base</strong>
+                        <small
+                          >Nodo fijo en exterior: ciudad, azotea o balcón. Sin
+                          pantalla y con posición fija. Da prioridad a tus
+                          favoritos (CLIENT_BASE).</small
                         >
                       </div>
                     </div>
@@ -146,26 +166,27 @@
                     <div class="preset-content">
                       <div class="preset-icon">🏔️</div>
                       <div class="preset-details">
-                        <strong>Repetidor Solar / Azoteas & Montañas</strong>
+                        <strong>Router</strong>
                         <small
-                          >Nodo fijo ultra-ligero en RAM y Flash: sin pantalla,
-                          rol ROUTER y administración remota por LoRa. GPS y
-                          telemetría de batería, opcionales.</small
+                          >Montañas, zonas de gran cobertura o nodos troncales.
+                          Ultra-ligero en RAM y Flash, sin pantalla, rol ROUTER
+                          y administración remota por LoRa.</small
                         >
                       </div>
                     </div>
                   </label>
                 </div>
+                <small class="helper-text" id="profileRoleNotice"></small>
               </div>
 
-              <!-- Opciones contextuales de Repetidor Solar / Azoteas & Montañas -->
+              <!-- Ajustes de ahorro de RAM/Flash: se muestran en los tres perfiles -->
               <div
                 id="solarRepeaterOptions"
-                class="solar-options-box hidden mb-3"
+                class="solar-options-box mb-3"
               >
                 <div class="solar-options-header">
                   <span class="badge badge-solar"
-                    >⚙️ Ajustes de Resiliencia para Azoteas & Montañas</span
+                    >⚙️ Ajustes de ahorro de RAM y Flash</span
                   >
                 </div>
 
@@ -422,7 +443,8 @@
 
               <div class="form-group mt-3">
                 <label for="deviceRole">Rol del Dispositivo</label>
-                <select id="deviceRole" class="form-control">
+                <small class="helper-text">Lo fija el perfil de nodo elegido arriba.</small>
+                <select id="deviceRole" class="form-control" disabled>
                   <option value="CLIENT" selected>
                     CLIENT (Cliente normal de usuario)
                   </option>
@@ -1613,6 +1635,7 @@
     ></script>
     <script src="crypto.js"></script>
     <script src="nexus-options.js"></script>
+    <script src="node-profiles.js"></script>
     <script src="build-prefs.js"></script>
     <script src="app.js"></script>
     <script type="module" src="flasher-builder.js"></script>

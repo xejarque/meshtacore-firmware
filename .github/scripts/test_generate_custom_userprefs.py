@@ -150,7 +150,7 @@ class RouterRole(unittest.TestCase):
             "USERPREFS_ALLOW_ROUTER_ROLE": "1",
         }
         self.assertIsNone(gen.router_role_warning(flagged))
-        for role in ("CLIENT", "CLIENT_BASE", "ROUTER_LATE"):
+        for role in ("CLIENT", "CLIENT_BASE", "CLIENT_MUTE", "ROUTER_LATE"):
             self.assertIsNone(
                 gen.router_role_warning(
                     {"USERPREFS_CONFIG_DEVICE_ROLE": self.ROLE + role}

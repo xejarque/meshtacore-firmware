@@ -714,11 +714,11 @@ details.collapsible[open] summary {
    ========================================================================== */
 .preset-selector-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 12px;
   margin-top: 8px;
 }
-@media (max-width: 680px) {
+@media (max-width: 900px) {
   .preset-selector-grid {
     grid-template-columns: 1fr;
   }
