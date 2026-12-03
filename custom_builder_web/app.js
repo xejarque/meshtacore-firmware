@@ -5,6 +5,13 @@ const REPO_NAME = "meshtacore-firmware";
 const DEFAULT_BRANCH = "main";
 const WORKFLOW_FILE = "custom_builder.yml";
 
+/** Perfil de nodo tal como se muestra en el cuerpo del issue de compilación. */
+const PRESET_ISSUE_LABELS = {
+  companion: "📱 Companion (llevar encima o interiores, no repite)",
+  client_base: "🏙️ Client Base (nodo fijo exterior: ciudad, azotea, balcón)",
+  solar_repeater: "🏔️ Router (montañas, gran cobertura o nodos troncales)",
+};
+
 /** Ids of the dispatch runs that already exist, so the flasher never mistakes one of them for the new build. */
 async function existingRunIds(token) {
   try {
@@ -179,14 +186,14 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnBuildViaIssue = document.getElementById("btnBuildViaIssue");
   const issueStatus = document.getElementById("issueStatus");
 
-  // Preset Selector UI Elements
-  const presetCompanion = document.getElementById("presetCompanion");
-  const presetSolarRepeater = document.getElementById("presetSolarRepeater");
-  const presetCompanionLabel = document.getElementById("presetCompanionLabel");
-  const presetSolarRepeaterLabel = document.getElementById(
-    "presetSolarRepeaterLabel",
-  );
-  const solarRepeaterOptions = document.getElementById("solarRepeaterOptions");
+  // Preset Selector UI Elements (perfiles definidos en node-profiles.js)
+  const presetRadios = document.querySelectorAll('input[name="nodePreset"]');
+  const presetCards = {
+    companion: document.getElementById("presetCompanionLabel"),
+    client_base: document.getElementById("presetClientBaseLabel"),
+    solar_repeater: document.getElementById("presetSolarRepeaterLabel"),
+  };
+  const profileRoleNotice = document.getElementById("profileRoleNotice");
   const solarIncludeGps = document.getElementById("solarIncludeGps");
   const solarRadioDriver = document.getElementById("solarRadioDriver");
   const hasScreen = document.getElementById("hasScreen");
@@ -463,67 +470,63 @@ document.addEventListener("DOMContentLoaded", () => {
       customTargetGroup.classList.add("hidden");
     }
     if (boardTarget.value === "nrf52_promicro_diy_sx1262-noscreen") {
-      if (presetSolarRepeater) presetSolarRepeater.checked = true;
+      // The headless ProMicro only fits a screenless profile; keep Client Base if the user already chose it.
+      if (selectedProfileId() === NodeProfiles.DEFAULT_PROFILE_ID)
+        selectProfile("solar_repeater");
       if (solarRadioDriver) solarRadioDriver.value = "sx1262";
       updatePresetUI();
     }
     applyBoardCapabilities();
   });
 
-  // Preset Selector Logic (Companion vs Repetidor Solar / Azoteas & Montañas)
+  // Preset Selector Logic (Companion, Client Base, Router)
+  function selectedProfileId() {
+    const checked = document.querySelector('input[name="nodePreset"]:checked');
+    return NodeProfiles.normalizeProfileId(checked ? checked.value : "");
+  }
+
+  function selectProfile(id) {
+    const radio = document.querySelector(
+      `input[name="nodePreset"][value="${id}"]`,
+    );
+    if (radio) radio.checked = true;
+  }
+
   function updatePresetUI() {
-    const isSolar = presetSolarRepeater && presetSolarRepeater.checked;
-    if (isSolar) {
-      if (presetCompanionLabel) presetCompanionLabel.classList.remove("active");
-      if (presetSolarRepeaterLabel)
-        presetSolarRepeaterLabel.classList.add("active");
-      if (solarRepeaterOptions) solarRepeaterOptions.classList.remove("hidden");
+    const profile = NodeProfiles.getProfile(selectedProfileId());
 
-      // Auto-set optimal repeater settings
-      if (deviceRole && deviceRole.value !== "ROUTER") {
-        deviceRole.value = "ROUTER";
-        syncRoleRestrictions();
-      }
-      if (hasScreen) hasScreen.checked = false;
+    Object.entries(presetCards).forEach(([id, card]) => {
+      if (card) card.classList.toggle("active", id === profile.id);
+    });
 
-      // Check GPS option
-      const incGps = solarIncludeGps ? solarIncludeGps.value : "no";
-      if (incGps === "no" && gpsMode) {
-        gpsMode.value = "NOT_PRESENT";
-      }
-
-      // Check Radio Driver for ProMicro
-      const rDriver = solarRadioDriver ? solarRadioDriver.value : "sx1262";
-      // Only the plain sx1262 env is upgraded to its headless twin. A board the user chose explicitly (e.g. the
-      // TCXO one) is never replaced behind their back.
-      if (rDriver === "sx1262") {
-        if (boardTarget.value === "nrf52_promicro_diy_sx1262") {
-          boardTarget.value = "nrf52_promicro_diy_sx1262-noscreen";
-        }
-      }
-    } else {
-      if (presetSolarRepeaterLabel)
-        presetSolarRepeaterLabel.classList.remove("active");
-      if (presetCompanionLabel) presetCompanionLabel.classList.add("active");
-      if (solarRepeaterOptions) solarRepeaterOptions.classList.add("hidden");
-
-      if (deviceRole && deviceRole.value === "ROUTER") {
-        deviceRole.value = "CLIENT";
-        syncRoleRestrictions();
-      }
-      if (hasScreen) hasScreen.checked = true;
-      if (gpsMode) gpsMode.value = "ENABLED";
-
-      if (boardTarget.value === "nrf52_promicro_diy_sx1262-noscreen") {
-        boardTarget.value = "nrf52_promicro_diy_tcxo";
-      }
+    // The role belongs to the profile: the selector only shows it.
+    if (deviceRole) {
+      deviceRole.value = profile.role;
+      deviceRole.disabled = true;
+      syncRoleRestrictions();
     }
+    if (profileRoleNotice)
+      profileRoleNotice.textContent = `Rol que aplica este perfil: ${profile.role}.`;
 
-    // ROUTER is offered only with the solar repeater preset: elsewhere the firmware would silently fall back to CLIENT.
-    const routerOption = deviceRole
-      ? deviceRole.querySelector('option[value="ROUTER"]')
-      : null;
-    if (routerOption) routerOption.disabled = !isSolar;
+    if (hasScreen) hasScreen.checked = profile.hasScreen;
+    if (solarIncludeGps) solarIncludeGps.value = profile.includeGps;
+    if (gpsMode) gpsMode.value = profile.gpsMode;
+
+    // Only the plain sx1262 env is upgraded to its headless twin. A board the user chose explicitly (e.g. the TCXO
+    // one) is never replaced behind their back.
+    const headlessTwin = "nrf52_promicro_diy_sx1262-noscreen";
+    const radioDriverValue = solarRadioDriver
+      ? solarRadioDriver.value
+      : "sx1262";
+    if (!profile.hasScreen) {
+      if (
+        radioDriverValue === "sx1262" &&
+        boardTarget.value === "nrf52_promicro_diy_sx1262"
+      )
+        boardTarget.value = headlessTwin;
+    } else if (boardTarget.value === headlessTwin) {
+      boardTarget.value = "nrf52_promicro_diy_tcxo";
+    }
 
     applyBoardCapabilities();
     if (typeof updateLivePreview === "function") updateLivePreview();
@@ -576,10 +579,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  if (presetCompanion)
-    presetCompanion.addEventListener("change", updatePresetUI);
-  if (presetSolarRepeater)
-    presetSolarRepeater.addEventListener("change", updatePresetUI);
+  presetRadios.forEach((radio) =>
+    radio.addEventListener("change", updatePresetUI),
+  );
+  updatePresetUI();
 
   if (solarIncludeGps) {
     solarIncludeGps.addEventListener("change", () => {
@@ -998,38 +1001,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const wifiSsid = document.getElementById("wifiSsid").value.trim();
     const wifiPassword = document.getElementById("wifiPassword").value.trim();
 
-    const isSolarPreset = presetSolarRepeater && presetSolarRepeater.checked;
+    const profileId = selectedProfileId();
     const includeGps = solarIncludeGps ? solarIncludeGps.value : "no";
     const radioDriver = solarRadioDriver ? solarRadioDriver.value : "sx1262";
 
-    let extraBuildFlags = [];
-    if (isSolarPreset) {
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_SCREEN=1");
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_DISPLAY=1");
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_CANNEDMESSAGES=1");
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_ATAK=1");
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_WAYPOINT=1");
-      extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_RANGETEST=1");
-      // A relay has no phone to serve: no MeshCore companion (Ed25519 checks on every frame, contact store in flash).
-      extraBuildFlags.push("-DMESHTASTIC_ENABLE_MESHCORE_COMPANION=0");
-      // No screen means flash to spare: the repeater always carries the firewall (nRF52 builds leave it out by default).
-      extraBuildFlags.push("-DNEXUS_INCLUDE_FIREWALL=1");
-
-      if (includeGps === "no") {
-        extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_GPS=1");
-      }
-    } else {
-      if (!hasScreen) {
-        extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_SCREEN=1");
-        extraBuildFlags.push("-DMESHTASTIC_EXCLUDE_DISPLAY=1");
-      }
-    }
+    const extraBuildFlags = NodeProfiles.buildFlags(profileId, {
+      hasScreen,
+      includeGps,
+    });
     const extraFlagsStr = extraBuildFlags.join(" ");
 
     return {
       target: target,
       custom_target: customTarget,
-      node_preset: isSolarPreset ? "solar_repeater" : "companion",
+      node_preset: profileId,
       solar_include_gps: includeGps,
       solar_radio_driver: radioDriver,
       extra_build_flags: extraFlagsStr,
@@ -1120,10 +1105,7 @@ document.addEventListener("DOMContentLoaded", () => {
         custom_userprefs: prefs,
       };
 
-      const presetLabel =
-        data.node_preset === "solar_repeater"
-          ? "🏔️ Repetidor Solar / Azoteas & Montañas (Ultra-ligero)"
-          : "📱 Companion / Personal (Estándar)";
+      const presetLabel = PRESET_ISSUE_LABELS[data.node_preset];
 
       let encryptedConfig;
       try {
