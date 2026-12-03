@@ -464,7 +464,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // The board the user picked from the list. The build target is derived from it (see syncBoard), so switching
   // profile or driver back and forth always returns to this board.
-  let chosenBoard = NodeProfiles.canonicalBoard(boardTarget.value);
+  let chosenBoard = boardTarget.value;
 
   // Toggle custom board target input
   boardTarget.addEventListener("change", () => {
@@ -473,15 +473,8 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       customTargetGroup.classList.add("hidden");
     }
-    const pickedHeadless =
-      boardTarget.value === NodeProfiles.PROMICRO_SX1262_HEADLESS;
-    chosenBoard = NodeProfiles.canonicalBoard(boardTarget.value);
-    if (pickedHeadless) {
-      // The headless ProMicro has no screen: a profile with one moves to Client Base, the lightest screenless one.
-      if (NodeProfiles.getProfile(selectedProfileId()).hasScreen)
-        selectProfile("client_base");
-      if (solarRadioDriver) solarRadioDriver.value = "sx1262";
-    }
+    // The board never changes the profile or the role: a screenless board can be a Companion too.
+    chosenBoard = boardTarget.value;
     updatePresetUI();
   });
 

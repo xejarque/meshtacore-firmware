@@ -108,9 +108,8 @@ test("the ProMicro SX1262 goes headless only without screen and with the SX1262-
 });
 
 test("going Companion -> Client Base -> Companion gives the chosen ProMicro board back", () => {
-  const chosen = NodeProfiles.canonicalBoard(PLAIN);
   const board = (id, radioDriver = "sx1262") =>
-    NodeProfiles.resolveBoard(chosen, {
+    NodeProfiles.resolveBoard(PLAIN, {
       hasScreen: NodeProfiles.getProfile(id).hasScreen,
       radioDriver,
     });
@@ -119,16 +118,17 @@ test("going Companion -> Client Base -> Companion gives the chosen ProMicro boar
   assert.equal(board("companion"), PLAIN);
 });
 
-test("picking the headless twin by hand is stored as the plain board and stays headless without a screen", () => {
-  const chosen = NodeProfiles.canonicalBoard(HEADLESS);
-  assert.equal(chosen, PLAIN);
-  assert.equal(
-    NodeProfiles.resolveBoard(chosen, {
-      hasScreen: false,
-      radioDriver: "sx1262",
-    }),
-    HEADLESS,
-  );
+test("a board chosen by hand is respected with any profile: the headless board can be a Companion", () => {
+  for (const id of Object.keys(NodeProfiles.PROFILES))
+    for (const radioDriver of ["sx1262", "all"])
+      assert.equal(
+        NodeProfiles.resolveBoard(HEADLESS, {
+          hasScreen: NodeProfiles.getProfile(id).hasScreen,
+          radioDriver,
+        }),
+        HEADLESS,
+        `${id} ${radioDriver}`,
+      );
 });
 
 test("the TCXO board and any other board are never replaced", () => {
@@ -136,10 +136,7 @@ test("the TCXO board and any other board are never replaced", () => {
     for (const hasScreen of [true, false])
       for (const radioDriver of ["sx1262", "all"])
         assert.equal(
-          NodeProfiles.resolveBoard(NodeProfiles.canonicalBoard(board), {
-            hasScreen,
-            radioDriver,
-          }),
+          NodeProfiles.resolveBoard(board, { hasScreen, radioDriver }),
           board,
         );
 });
