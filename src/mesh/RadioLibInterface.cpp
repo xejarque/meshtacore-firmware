@@ -546,8 +546,6 @@ void RadioLibInterface::onNotify(uint32_t notification)
         }
         setTransmitDelay();
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
-        // A MeshCore frame never follows a transmission straight away: hold it back a few random slots.
-        meshCoreRepeater.afterTransmit(slotTimeMsec);
         wakeMeshCoreRelay();
 #endif
         finishSentPacket(sent); // outside the lock: it only logs airtime and prints
@@ -868,7 +866,8 @@ static bool readDataLeftIrqFlags(int16_t state)
 
 void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
 {
-    const bool wasCadHandoff = cadHandoffRxStart != 0;
+    const uint32_t handoffStart = cadHandoffRxStart; // names the adaptive CAD's probe, if this RX answers one
+    const bool wasCadHandoff = handoffStart != 0;
     cadHandoffRxStart = 0; // this RX ends the wait either way; the outcome is logged below
     preambleHoldStart = 0; // likewise the reception a held preamble announced
     preambleHoldHeaderSeen = false;
@@ -893,6 +892,13 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
         // it as a bad one - the caller's rearmReceive() puts the radio back to listening.
         if (!haveFrame && iface->checkIrq(RADIOLIB_IRQ_TIMEOUT) == 1) {
             LOG_DEBUG("CAD>RX empty");
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+            // A preamble or header seen and lost is a real signal too weak to decode, not a false detection.
+            const bool sawSignal = iface->checkIrq(RADIOLIB_IRQ_PREAMBLE_DETECTED) == 1 ||
+                                   iface->checkIrq(RADIOLIB_IRQ_HEADER_VALID) == 1 || iface->checkIrq(RADIOLIB_IRQ_HEADER_ERR) == 1;
+            noteMeshCoreCadProbeOutcome(handoffStart, sawSignal ? MeshCoreCadController::PREAMBLE_ONLY
+                                                                : MeshCoreCadController::NOTHING);
+#endif
             // Inside a handoff a damaged header's flags can be set alongside the timeout, both routed to DIO1:
             // clear them together, or the line stays asserted and the next frame's RX_DONE raises no edge. Plain
             // RX keeps leaving HEADER_ERR for checkStaleRxFlags() to judge.
@@ -908,13 +914,27 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
         // window, clearing what ended the RX instead of reading a packet that never arrived.
         if (wasCadHandoff && !haveFrame) {
             LOG_DEBUG("CAD>RX damaged");
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+            // A CRC error means a whole packet arrived; a header error, only its start.
+            noteMeshCoreCadProbeOutcome(handoffStart, iface->checkIrq(RADIOLIB_IRQ_CRC_ERR) == 1
+                                                          ? MeshCoreCadController::PACKET
+                                                          : MeshCoreCadController::PREAMBLE_ONLY);
+#endif
             iface->clearIrq(cadHandoffRxErrorIrqs);
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+            noteMeshCoreRxEnd(millis()); // a damaged reception ends the channel's busy time as well
+#endif
             return;
         }
 
         // read the number of actually received bytes
         length = iface->getPacketLength();
     }
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    // Every reception that ends with a frame, good or damaged, dates the MeshCore relay's next slot draw.
+    noteMeshCoreRxEnd(captured ? captured->endMs : millis());
+    noteMeshCoreCadProbeOutcome(handoffStart, MeshCoreCadController::PACKET);
+#endif
 
     if (wasCadHandoff)
         LOG_DEBUG("CAD>RX pkt");
@@ -1525,6 +1545,7 @@ void RadioLibInterface::readOutFromTask()
     f.info.rssi = lround(iface->getRSSI());
     f.info.frequencyError = readFrequencyError();
     f.info.len = (uint16_t)len;
+    f.info.endMs = millis();
     // Here, not where the radio thread accounts for the frame: by then the chip has been put back in RX - after a
     // resume it never left it - and its packet status describes the frame it is receiving now, not this one.
     f.info.headerInfoValid = readRxHeaderInfo(f.info.rxCR, f.info.hasCRC);

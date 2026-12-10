@@ -132,6 +132,7 @@ class MeshBeaconTxHook : public RadioTxHook
   public:
     PreTxAction beforeTransmit(RadioInterface *iface, meshtastic_MeshPacket *p) override;
     bool holdsRadio(const meshtastic_MeshPacket *p) override;
+    bool radioOverridden() const override;
     void packetReleased(RadioInterface *iface, const meshtastic_MeshPacket *p) override;
 };
 

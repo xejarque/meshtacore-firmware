@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Adaptive relay delay and contention EMA adapted from ZephCore (MIT): LICENSES/MIT-ZephCore.txt.
+// Relay timing (slot draw, contention estimate, queue order) adapted from ZephCore 1.19.0 (MIT): LICENSES/MIT-ZephCore.txt.
 #include "MeshCoreRepeater.h"
 
 #include "Arduino.h"
 #include "Ed25519.h"
 #include "MeshCoreNodeStore.h"
+#include "MeshCoreSmallOrder.h"
 #include "NodeDB.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
@@ -35,6 +36,9 @@ static bool ed25519AdvertValid(const uint8_t *payload, size_t payloadLen)
     constexpr size_t signedHeadLen = MC_PUB_KEY_SIZE + 4;
     constexpr size_t appDataAt = signedHeadLen + MC_SIGNATURE_SIZE;
     if (payloadLen < appDataAt)
+        return false;
+    // A small-order key accepts forged signatures (ZephCore 6a5470ab): no advert under one is genuine.
+    if (meshCoreIsSmallOrderKey(payload))
         return false;
     size_t appLen = payloadLen - appDataAt;
     if (appLen > MAX_ADVERT_DATA_SIZE)
@@ -343,8 +347,17 @@ void MeshCoreRepeater::processFrame(const uint8_t *raw, size_t len, float snr, u
         }
     }
 
+    // Every flood reception, duplicates included, backs the twin guard's memory of what we forwarded.
+    const bool viaSelf = pathHasSelf(raw, info);
+    if (twinGuardOn)
+        twinGuard.noteReception(info.payload_type, &raw[info.header_len], info.payload_len, viaSelf, Time::getMillis());
+
     // A flood that never got its turn is worthless once its dupe window is over: free its slot.
     expireStale();
+
+    // A copy of a flood we forward is contention measured on air, however deep it has travelled since.
+    const uint32_t hash = hashFrame(raw, len, info);
+    contention.recordDupeIfTracked(hash, Time::getMillis());
 
     if (const char *tooDeep = floodDepthVerdict(info)) {
         LOG_DEBUG("MeshCore: %s flood past its limit (%u hops), drop", tooDeep, info.path_hash_count);
@@ -366,15 +379,25 @@ void MeshCoreRepeater::processFrame(const uint8_t *raw, size_t len, float snr, u
     if (info.payload_type == MC_PAYLOAD_TYPE_ADVERT && isOwnIdentity(&raw[info.header_len], MC_PUB_KEY_SIZE))
         return;
 
-    uint32_t hash = hashFrame(raw, len, info);
     if (wasRecentlySeen(hash)) {
         rxDup++;
-        onDupeHeard(hash);
         return;
     }
 
     if (!canRelay())
         return;
+
+    // A copy a few bits off a payload we just forwarded and heard twice is damaged, not new: LoRa's CRC let the error
+    // through. Not forwarded and not remembered, so a clean copy is still handled (ZephCore twin guard).
+    if (twinGuardOn) {
+        const int bits = twinGuard.twinBits(info.payload_type, &raw[info.header_len], info.payload_len, Time::getMillis());
+        if (bits > 0) {
+            LOG_DEBUG("MeshCore: damaged twin of a forwarded flood (%d bits off), drop", bits);
+            if (twinsRefused != UINT32_MAX)
+                twinsRefused++;
+            return;
+        }
+    }
 
     // With an identity, forward like a MeshCore repeater: our hash goes on the path, so receivers can tell the
     // packet came through us (heard-by, return paths). Without one, the frame is relayed unchanged.
@@ -394,11 +417,17 @@ void MeshCoreRepeater::processFrame(const uint8_t *raw, size_t len, float snr, u
     // deafen the radio, so it waits until the frame is about to go on air (takePendingFrame), with the radio listening.
     // Remembered only once queued: a flood dropped here was never forwarded, so a later copy of it must still be
     // eligible. A forged advert is remembered too, as MeshCore marks it seen first: a forged copy is not checked twice.
+    // A flooded ACK or path return goes before other floods already due, as routed traffic does (ZephCore 1.19.0): it is
+    // less likely to arrive after the sender has given up. Other floods rank by hop count, fewest first.
     const uint8_t hops = info.path_hash_count < 200 ? info.path_hash_count : 200;
-    if (!queueRelay(out, outLen, hash, airtimeMs, adaptiveDelayMs(airtimeMs), PRIORITY_FLOOD_BASE + hops,
+    const bool ackOrPath = info.payload_type == MC_PAYLOAD_TYPE_ACK || info.payload_type == MC_PAYLOAD_TYPE_PATH;
+    if (!queueRelay(out, outLen, hash, airtimeMs, forwardDelayMs(), ackOrPath ? PRIORITY_DIRECT : PRIORITY_FLOOD_BASE + hops,
                     info.payload_type == MC_PAYLOAD_TYPE_ADVERT))
         return;
     rememberFrame(hash);
+    if (twinGuardOn)
+        twinGuard.noteForward(info.payload_type, &raw[info.header_len], info.payload_len, viaSelf, Time::getMillis());
+    contention.trackRetransmit(hash, Time::getMillis()); // its copies heard from now on are the contention sample
 #endif
 }
 
@@ -466,15 +495,9 @@ void MeshCoreRepeater::handleDirect(const uint8_t *raw, size_t len, const FrameI
     const size_t outLen = rewritePath(raw, len, info, false, forwarded, sizeof(forwarded));
     if (outLen == 0)
         return;
-    if (!queueRelay(forwarded, outLen, hash, airtimeMs, directDelayMs(airtimeMs), PRIORITY_DIRECT))
+    if (!queueRelay(forwarded, outLen, hash, airtimeMs, forwardDelayMs(), PRIORITY_DIRECT))
         return;
     rememberFrame(hash);
-}
-
-uint32_t MeshCoreRepeater::directDelayMs(uint32_t airtimeMs)
-{
-    // MeshCore getDirectRetransmitDelay: routed traffic goes out sooner than floods.
-    return DELAY_FLOOR_MS + (uint32_t)random(0, (long)airtimeMs + 1);
 }
 
 /// MeshCore carries SNR as a signed byte in quarter dB; out-of-range readings saturate instead of wrapping.
@@ -500,6 +523,14 @@ void MeshCoreRepeater::handleTrace(const uint8_t *raw, size_t len, const FrameIn
         return;
     if (!isPathHopForUs(&payload[traceHeadLen + offset], hashSize))
         return;
+    // A TRACE whose hash list names us more than TRACE_MAX_VISITS times is not forwarded (ZephCore 1.19.0): a crafted
+    // list would otherwise bounce between two repeaters for its whole length.
+    const size_t listLen = info.payload_len - traceHeadLen;
+    size_t visits = 0;
+    for (size_t k = 0; k + hashSize <= listLen; k += hashSize) {
+        if (isPathHopForUs(&payload[traceHeadLen + k], hashSize) && ++visits > TRACE_MAX_VISITS)
+            return;
+    }
     if (len + 1 > MAX_FRAME_LEN)
         return;
 
@@ -521,7 +552,7 @@ void MeshCoreRepeater::handleTrace(const uint8_t *raw, size_t len, const FrameIn
     forwarded[snrAt] = snrQuarterDbByte(snr);
     memcpy(&forwarded[snrAt + 1], &raw[snrAt], len - snrAt);
 
-    if (!queueRelay(forwarded, len + 1, hash, airtimeMs, directDelayMs(airtimeMs), PRIORITY_DIRECT))
+    if (!queueRelay(forwarded, len + 1, hash, airtimeMs, forwardDelayMs(), PRIORITY_DIRECT))
         return;
     rememberFrame(hash);
 }
@@ -558,7 +589,7 @@ void MeshCoreRepeater::handleMultipartAck(const uint8_t *raw, size_t len, const 
     memcpy(&forwarded[i], &payload[1], bodyLen);
     i += bodyLen;
 
-    if (!queueRelay(forwarded, i, hash, airtimeMs, directDelayMs(airtimeMs) + ((uint32_t)remaining + 1) * 300, PRIORITY_DIRECT))
+    if (!queueRelay(forwarded, i, hash, airtimeMs, forwardDelayMs() + ((uint32_t)remaining + 1) * 300, PRIORITY_DIRECT))
         return;
     rememberFrame(hash);
 }
@@ -615,11 +646,10 @@ bool MeshCoreRepeater::queueDiscoverReply(const uint8_t pub[32], uint8_t type, b
     memcpy(&frame[4], tag, 4);
     memcpy(&frame[8], pub, keyLen);
 
-    // Several repeaters answer the same request: MeshCore widens its random delay x4 to spread them out.
-    uint32_t spread = 4 * (uint32_t)(JITTER_AIRTIME_MULT * 0.5f * (float)airtimeMs);
-    if (spread > 4 * JITTER_CAP_MS)
-        spread = 4 * JITTER_CAP_MS;
-    if (!queueOwnFrame(frame, 8 + keyLen, DELAY_FLOOR_MS + (uint32_t)random(0, (long)spread + 1)))
+    // Several repeaters answer the same request: MeshCore widens its random delay x4 to spread them out (ZephCore keeps
+    // this spread, not the slot draw). The request's airtime stands in for the answer's: both are short zero-hop frames.
+    const uint32_t delayMs = 4 * (uint32_t)random(0, (long)(5 * airtimeMs / 2) + 1);
+    if (!queueOwnFrame(frame, 8 + keyLen, delayMs))
         return false;
     LOG_INFO("MeshCore discover reply queued");
     discoverRepliesInWindow++;
@@ -691,38 +721,6 @@ bool MeshCoreRepeater::isFloodForwardable(const FrameInfo &info)
     }
 }
 
-void MeshCoreRepeater::onDupeHeard(uint32_t hash)
-{
-    // Someone else is retransmitting a frame we have queued: contention, measured on the air.
-    // Postpone our copy (ZephCore's extendPendingRetransmit) and keep the dupe as the contention
-    // sample this relay will fold into the estimate.
-    for (QueuedFrame &f : queue) {
-        if (f.len == 0 || f.own || f.hash32 != hash)
-            continue;
-        if (!Throttle::isWithinTimespanMs(f.firstSeenMs, DUPE_WINDOW_MS))
-            return;
-
-        if (f.dupeCount < 255)
-            f.dupeCount++;
-
-        uint32_t perDupe = (uint32_t)(REACTIVE_BACKOFF_AIRTIME * (float)f.airtimeMs);
-        uint32_t cap = (uint32_t)(REACTIVE_AIRTIME_CAP * (float)f.airtimeMs);
-        if (cap > REACTIVE_HARD_CAP_MS)
-            cap = REACTIVE_HARD_CAP_MS;
-        if (f.reactiveAddedMs >= cap)
-            return;
-        uint32_t remaining = cap - f.reactiveAddedMs;
-        if (perDupe > remaining)
-            perDupe = remaining;
-        if (perDupe == 0)
-            return;
-
-        f.reactiveAddedMs += perDupe;
-        f.deadlineMs += perDupe;
-        return;
-    }
-}
-
 bool MeshCoreRepeater::canRelay() const
 {
     if (relayMode == MeshCoreConfig::RELAY_OFF)
@@ -778,9 +776,8 @@ bool MeshCoreRepeater::queueRelay(const uint8_t *raw, size_t len, uint32_t hash3
     f.own = false;
     f.needsVerify = needsVerify;
     f.priority = priority;
-    f.dupeCount = 0;
-    f.reactiveAddedMs = 0;
     f.hash32 = hash32;
+    f.lbtSinceMs = 0;
     f.airtimeMs = airtimeMs;
     f.firstSeenMs = Time::getMillis();
     f.deadlineMs = f.firstSeenMs + delayMs;
@@ -793,8 +790,6 @@ void MeshCoreRepeater::release(int index)
     queue[index].len = 0;
     if (selected == index)
         selected = -1;
-    if (!hasPendingFrame())
-        busyAttempts = 0;
 }
 
 void MeshCoreRepeater::discardUnsent(int index)
@@ -805,6 +800,15 @@ void MeshCoreRepeater::discardUnsent(int index)
     txDropped++;
 }
 
+uint32_t MeshCoreRepeater::relayLifetimeMs(const QueuedFrame &f) const
+{
+    const uint32_t ceilingMs = (uint32_t)channel.getCeilingSecs() * 1000U;
+    if (f.lbtSinceMs == 0 || ceilingMs == 0)
+        return DUPE_WINDOW_MS;
+    const uint32_t forcedSendByMs = (f.lbtSinceMs - f.firstSeenMs) + ceilingMs + CEILING_SEND_GRACE_MS;
+    return forcedSendByMs > DUPE_WINDOW_MS ? forcedSendByMs : DUPE_WINDOW_MS;
+}
+
 void MeshCoreRepeater::expireStale()
 {
     for (size_t i = 0; i < QUEUE_SIZE; i++) {
@@ -812,7 +816,7 @@ void MeshCoreRepeater::expireStale()
         if (f.len == 0)
             continue;
         if (!f.own) {
-            if (!Throttle::isWithinTimespanMs(f.firstSeenMs, DUPE_WINDOW_MS))
+            if (!Throttle::isWithinTimespanMs(f.firstSeenMs, relayLifetimeMs(f)))
                 discardUnsent((int)i);
             continue;
         }
@@ -845,30 +849,46 @@ bool MeshCoreRepeater::hasPendingOwnFrame() const
 
 void MeshCoreRepeater::markRelayed()
 {
-    lastRelayMs = Time::getMillis();
     txRelayed++;
 }
 
-void MeshCoreRepeater::afterTransmit(uint32_t slotMs)
+void MeshCoreRepeater::notePendingRefused(uint32_t nowMs)
 {
-    const uint32_t slot = slotMs < MIN_SLOT_MS ? MIN_SLOT_MS : slotMs;
-    holdoffStartMs = Time::getMillis();
-    holdoffLenMs = (uint32_t)random(1, HOLDOFF_MAX_SLOTS + 1) * slot;
-    busyAttempts = 0;
+    const int pick = selectedIndex();
+    if (pick >= 0 && queue[pick].lbtSinceMs == 0)
+        queue[pick].lbtSinceMs = nowMs ? nowMs : 1; // 0 means never refused
 }
 
-bool MeshCoreRepeater::holdoffActive() const
+uint32_t MeshCoreRepeater::pendingLbtSinceMs() const
 {
-    return holdoffLenMs != 0 && Throttle::isWithinTimespanMs(holdoffStartMs, holdoffLenMs);
+    const int pick = selectedIndex();
+    return pick >= 0 ? queue[pick].lbtSinceMs : 0;
 }
 
-uint32_t MeshCoreRepeater::busyBackoffMs(uint32_t slotMs)
+float MeshCoreRepeater::contentionEstimate()
 {
-    const uint32_t slot = slotMs < MIN_SLOT_MS ? MIN_SLOT_MS : slotMs;
-    if (busyAttempts < BUSY_BACKOFF_MAX_EXP)
-        busyAttempts++;
-    const long window = 1L << busyAttempts; // 2, 4, 8, 16 slots
-    return (uint32_t)random(1, window + 1) * slot;
+    contention.tick(Time::getMillis());
+    return contention.isWarmedUp() ? contention.getContentionEstimate() : -1.0f;
+}
+
+uint32_t MeshCoreRepeater::lbtWindowSlots()
+{
+    return MeshCoreLbtBackoff::windowSlots(contentionEstimate());
+}
+
+uint32_t MeshCoreRepeater::retryDelayMs()
+{
+    const uint32_t slot = getLbtSlotMs();
+    return MeshCoreLbtBackoff::delayMs(slot * lbtWindowSlots(), slot, (uint32_t)random(0, 0x7FFFFFFF));
+}
+
+uint32_t MeshCoreRepeater::forwardDelayMs()
+{
+    // A forward is released by the reception that carried it, together with every node that heard it end: the same draw
+    // as a retry after a busy channel, counted from that end. At least 1 ms, so the relay always schedules a wake.
+    const uint32_t d = retryDelayMs();
+    const uint32_t lag = channel.msSinceRxEnd(Time::getMillis());
+    return d > lag ? d - lag : 1;
 }
 
 int MeshCoreRepeater::pickNext() const
@@ -899,8 +919,6 @@ int MeshCoreRepeater::pickNext() const
 
 bool MeshCoreRepeater::isRelayDue() const
 {
-    if (holdoffActive())
-        return false;
     for (const QueuedFrame &f : queue) {
         if (f.len != 0 && Throttle::deadlinePassed(f.deadlineMs))
             return true;
@@ -921,14 +939,7 @@ uint32_t MeshCoreRepeater::relayDueInMs() const
             soonest = wait;
         any = true;
     }
-    if (!any)
-        return 0;
-    if (holdoffActive()) {
-        const uint32_t holdoff = Throttle::remainingMs(holdoffStartMs, holdoffLenMs);
-        if (holdoff > soonest)
-            soonest = holdoff;
-    }
-    return soonest;
+    return any ? soonest : 0;
 }
 
 size_t MeshCoreRepeater::takePendingFrame(uint8_t *buf, size_t bufLen)
@@ -937,7 +948,7 @@ size_t MeshCoreRepeater::takePendingFrame(uint8_t *buf, size_t bufLen)
     for (int pick = pickNext(); pick >= 0; pick = pickNext()) {
         QueuedFrame &f = queue[pick];
         // pickNext() also returns the soonest frame that is not due yet. Once a bad advert has been dropped the
-        // caller was woken for that frame, not for this one: taking it now would skip its jitter and the holdoff.
+        // caller was woken for that frame, not for this one: taking it now would skip its relay delay.
         if (droppedOne && !Throttle::deadlinePassed(f.deadlineMs))
             return 0;
         if (f.needsVerify) {
@@ -994,83 +1005,8 @@ void MeshCoreRepeater::clearPendingFrame()
     const int pick = selectedIndex();
     selected = -1;
     selectedHash = 0;
-    if (pick < 0)
-        return;
-    if (!queue[pick].own)
-        foldContentionSample(queue[pick]);
-    release(pick);
-}
-
-void MeshCoreRepeater::foldContentionSample(const QueuedFrame &f)
-{
-    // Same fold as ZephCore ContentionTracker::finalizeEntry: the dupe count of this relay is
-    // one contention sample, folded into an EMA (alpha 1/8; fast convergence during warmup).
-    uint32_t sampleX256 = (uint32_t)f.dupeCount << 8;
-    int32_t diff = (int32_t)sampleX256 - (int32_t)emaX256;
-    if (finalizedSamples < WARMUP_SAMPLES) {
-        if (finalizedSamples == 0)
-            emaX256 = sampleX256;
-        else
-            emaX256 = (uint32_t)((int32_t)emaX256 + (diff >> 1));
-    } else {
-        emaX256 = (uint32_t)((int32_t)emaX256 + (diff >> EMA_SHIFT));
-    }
-    if (finalizedSamples < WARMUP_SAMPLES) // past warmup the count only gates it; letting it wrap would restart warmup
-        finalizedSamples++;
-}
-
-void MeshCoreRepeater::applyLazyDecay()
-{
-    // ZephCore decays its estimate when the mesh goes quiet (STALE_MS), paced by a maintenance
-    // tick. Here the same steps are computed lazily from the timestamps: no timers at all.
-    const uint32_t now = Time::getMillis();
-    if (lastRelayMs == 0 || emaX256 == 0)
-        return;
-    if (!Throttle::hasElapsed(lastRelayMs, STALE_MS)) {
-        lastDecayMs = 0;
-        return;
-    }
-    if (lastDecayMs == 0)
-        lastDecayMs = now - DECAY_PERIOD_MS; // arm so the first step lands on this call
-
-    for (uint32_t n = 0; n < MAX_DECAY_CATCHUP && emaX256 != 0; n++) {
-        if (!Throttle::hasElapsed(lastDecayMs, DECAY_PERIOD_MS))
-            break;
-        emaX256 -= emaX256 >> EMA_SHIFT;
-        lastDecayMs += DECAY_PERIOD_MS;
-    }
-}
-
-float MeshCoreRepeater::getFloodDelayFactor()
-{
-    applyLazyDecay();
-
-    if (finalizedSamples < WARMUP_SAMPLES)
-        return 0.5f; // conservative default before the estimate is trusted
-
-    float est = (float)emaX256 / 256.0f;
-    if (est <= 0.0f)
-        return MIN_FLOOD_FACTOR;
-
-    // Factor rises smoothly from MIN toward MAX as observed contention grows (0.60 at est = 4).
-    float factor = MIN_FLOOD_FACTOR + (MAX_FLOOD_FACTOR - MIN_FLOOD_FACTOR) * (est / (est + FLOOD_EST_HALFPOINT));
-    if (factor > MAX_FLOOD_FACTOR)
-        factor = MAX_FLOOD_FACTOR;
-    return factor;
-}
-
-uint32_t MeshCoreRepeater::adaptiveDelayMs(uint32_t airtimeMs)
-{
-    // ZephCore Mesh::computeAdaptiveFloodDelay: 20ms floor (neighbours are back in RX) plus a
-    // random jitter of up to 5 x airtime x factor, capped at 6 x airtime and 2000ms.
-    float factor = getFloodDelayFactor();
-    uint32_t jitter = (uint32_t)(JITTER_AIRTIME_MULT * (float)airtimeMs * factor);
-    uint32_t airtimeCap = (uint32_t)(JITTER_AIRTIME_CAP * (float)airtimeMs);
-    if (jitter > airtimeCap)
-        jitter = airtimeCap;
-    if (jitter > JITTER_CAP_MS)
-        jitter = JITTER_CAP_MS;
-    return DELAY_FLOOR_MS + (uint32_t)random(0, (long)jitter + 1);
+    if (pick >= 0)
+        release(pick);
 }
 
 bool MeshCoreRepeater::setIdentitySeed(const uint8_t seed[32])
@@ -1115,6 +1051,17 @@ bool MeshCoreRepeater::isOwnIdentity(const uint8_t *pub, size_t len) const
     if (!hasIdentityKey || len == 0 || len > MC_PUB_KEY_SIZE)
         return false;
     return memcmp(pub, identityPub, len) == 0 || (hasAliasKey && memcmp(pub, aliasPub, len) == 0);
+}
+
+bool MeshCoreRepeater::pathHasSelf(const uint8_t *raw, const FrameInfo &info) const
+{
+    const size_t hashSize = info.path_hash_size;
+    const size_t pathStart = info.header_len - (size_t)info.path_hash_count * hashSize;
+    for (size_t n = 0; n < info.path_hash_count; n++) {
+        if (isPathHopForUs(&raw[pathStart + n * hashSize], hashSize))
+            return true;
+    }
+    return false;
 }
 
 bool MeshCoreRepeater::isPathHopForUs(const uint8_t *hash, size_t len) const
@@ -1228,9 +1175,8 @@ bool MeshCoreRepeater::queueOwnFrame(const uint8_t *raw, size_t len, uint32_t de
     f.own = true;
     f.needsVerify = false;
     f.priority = PRIORITY_OWN;
-    f.dupeCount = 0;
-    f.reactiveAddedMs = 0;
     f.hash32 = hash;
+    f.lbtSinceMs = 0;
     f.airtimeMs = 0;
     f.firstSeenMs = Time::getMillis();
     f.deadlineMs = f.firstSeenMs + delayMs;

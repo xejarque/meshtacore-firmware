@@ -36,6 +36,14 @@ bool RadioTxHooks::holdsRadio(const meshtastic_MeshPacket *p)
     return false;
 }
 
+bool RadioTxHooks::radioOverridden()
+{
+    for (RadioTxHook *h = RadioTxHook::hookList; h; h = h->nextHook)
+        if (h->radioOverridden())
+            return true;
+    return false;
+}
+
 void RadioTxHooks::packetReleased(RadioInterface *iface, const meshtastic_MeshPacket *p)
 {
     for (RadioTxHook *h = RadioTxHook::hookList; h; h = h->nextHook)

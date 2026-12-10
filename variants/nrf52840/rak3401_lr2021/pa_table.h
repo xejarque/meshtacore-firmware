@@ -3,7 +3,7 @@
 
 // RAK13700 LF PA - mid fine-tune: 8 high (+0.7), 10 low (-0.5); rest within ~0.6 dB.
 // Index = power_dBm + 9. paVal in 0.5 dB.
-// HF (2.4 GHz) uses RadioLib default PA table (LORA_24 region caps at 10 dBm).
+// HF (2.4 GHz) and LF outside 500-1000 MHz use Semtech's tables (src/mesh/LR2021SemtechPaTables.h).
 
 static LR2021PaTableEntry_t lr2021_pa_table_lf[RADIOLIB_LR2021_PA_TABLE_LEN] = {
     // clang-format off

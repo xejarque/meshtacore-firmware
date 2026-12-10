@@ -2,10 +2,14 @@
 // See LICENSE for the full license text.
 #pragma once
 
+#include "MeshCoreChannelAccess.h"
 #include "MeshCoreConfig.h"
+#include "MeshCoreContentionTracker.h"
 #include "MeshCoreDedup.h"
+#include "MeshCoreLbtBackoff.h"
 #include "MeshCoreRegionMap.h"
 #include "MeshCoreRepeaterNames.h"
+#include "MeshCoreTwinGuard.h"
 #include "configuration.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -105,7 +109,7 @@ class MeshCoreRepeater
     /** True when one of our own frames (ADVERT, discovery reply, companion text) is still queued. */
     bool hasPendingOwnFrame() const;
 
-    /** True when a queued frame's adaptive delay has elapsed (and the post-TX hold-off is over): it may go out now. */
+    /** True when a queued frame's relay delay has elapsed: it may go out now (the channel hold permitting). */
     bool isRelayDue() const;
 
     /** Milliseconds until a queued frame can go out (0 when one is due or nothing is queued). */
@@ -122,27 +126,55 @@ class MeshCoreRepeater
     /** True when the frame picked by takePendingFrame() is one of ours rather than a relayed flood. */
     bool pendingIsOwn() const;
 
-    /** Remove the picked frame (sent or refused): folds a relayed flood's dupe sample into the contention estimate. */
+    /** Remove the picked frame: it went on air. */
     void clearPendingFrame();
 
     /** Drop the picked frame without sending it (TX refused for good): not a contention sample, its hash is forgotten. */
     void dropPendingFrame();
 
-    /** The picked frame went on air: counts it and keeps the contention estimate from going stale. */
+    /** The picked frame went on air: counts it. */
     void markRelayed();
 
-    /**
-     * Something was transmitted: hold the next MeshCore frame back a few random slots, like Meshtastic's own post-TX
-     * delay, and forget the busy-channel backoff.
-     */
-    void afterTransmit(uint32_t slotMs);
+    /** The picked frame found the channel busy: its cad.ceiling clock starts now unless it already runs. */
+    void notePendingRefused(uint32_t nowMs);
+
+    /** When the picked frame was first refused by a busy channel, 0 if never. */
+    uint32_t pendingLbtSinceMs() const;
 
     /**
-     * The channel (or the radio) was busy for a due frame: milliseconds to wait before the next attempt. A random number
-     * of slots whose range doubles with every consecutive deferral, so repeaters that heard the same packet do not
-     * come back together the moment the channel frees up.
+     * The listen-before-talk slot of the current modem (MeshCoreLbtBackoff::slotMs), set by the radio on every modem
+     * change. 0 = unknown, the fallback slot is used.
      */
-    uint32_t busyBackoffMs(uint32_t slotMs);
+    void setLbtSlotMs(uint32_t ms) { lbtSlotMs = ms; }
+    uint32_t getLbtSlotMs() const { return lbtSlotMs ? lbtSlotMs : MeshCoreLbtBackoff::SLOT_FALLBACK_MS; }
+
+    /** ZephCore Mesh::getCADFailRetryDelay: a random number of slots in a window sized by the contention estimate. */
+    uint32_t retryDelayMs();
+
+    /** ZephCore Mesh::computeForwardDelay: one slot draw counted from the end of the reception that carried the frame. */
+    uint32_t forwardDelayMs();
+
+    /** Window of the slot draw, in slots (10 until the contention estimate has warmed up, at most 64). */
+    uint32_t lbtWindowSlots();
+
+    /** Copies heard per forward, or a negative value while the estimate is still warming up. */
+    float contentionEstimate();
+
+    /** The relay's listen-before-talk state: hold, reception ends, streak and counters. */
+    MeshCoreChannelAccess &channelAccess() { return channel; }
+
+    // How long past its cad.ceiling a refused flood is kept: attempts can be a long reception plus a 64-slot draw apart.
+    static constexpr uint32_t CEILING_SEND_GRACE_MS = 30000;
+
+    // An own frame (advert, reply) that has waited this long past its due time, held back by the duty cycle or a busy channel,
+    // is dropped: it is stale by then, and a queue full of them would leave no slot for relaying.
+    static constexpr uint32_t OWN_EXPIRY_MS = 10UL * 60 * 1000;
+
+    /** twin.guard: damaged copies of a flood already forwarded are not flooded again (default on). */
+    void setTwinGuard(bool on) { twinGuardOn = on; }
+    bool getTwinGuard() const { return twinGuardOn; }
+    /** Damaged copies the twin guard held back. */
+    uint32_t twinsRefused = 0;
 
     /**
      * Install this node's MeshCore identity from its 32-byte Ed25519 seed (public key is derived). Returns false, and
@@ -310,9 +342,6 @@ class MeshCoreRepeater
      */
     void serviceNeighbors();
 
-    /** Adaptive jitter factor in [0.40, 1.00] (0.5 before warmup), from the observed dupes. */
-    float getFloodDelayFactor();
-
     // Counters for observability
     uint32_t rxSeen = 0, rxFlood = 0, rxDup = 0, rxDropped = 0, txRelayed = 0, txDropped = 0, rxDirectForUs = 0,
              discoverReplies = 0, rxIgnored = 0, rxRateLimited = 0;
@@ -421,55 +450,23 @@ class MeshCoreRepeater
 
     static inline uint8_t ownPathHashSize = MeshCoreConfig::DEFAULT_PATH_HASH_SIZE;
 
-    // Adaptive relay delay (design follows ZephCore's ContentionTracker / computeAdaptiveFloodDelay,
-    // MIT): jitter is 20ms + rand(0, 5 x airtime x factor), capped at 6 x airtime and 2000ms;
-    // hearing a duplicate of the pending frame postpones it by 0.2 x airtime per dupe, capped at
-    // 12 x airtime / 2000ms cumulative.
-    static constexpr uint32_t DELAY_FLOOR_MS = 20;
-    static constexpr float JITTER_AIRTIME_MULT = 5.0f;
-    static constexpr float JITTER_AIRTIME_CAP = 6.0f;
-    static constexpr uint32_t JITTER_CAP_MS = 2000;
-    static constexpr float REACTIVE_BACKOFF_AIRTIME = 0.2f;
-    static constexpr float REACTIVE_AIRTIME_CAP = 12.0f;
-    static constexpr uint32_t REACTIVE_HARD_CAP_MS = 2000;
+    // A flood that has waited this long for its turn is dropped: its copies have long reached everyone who forwards it.
     static constexpr uint32_t DUPE_WINDOW_MS = 10000;
-    // An own frame (advert, reply) that has waited this long past its due time, held back by the duty cycle or a busy channel,
-    // is dropped: it is stale by then, and a queue full of them would leave no slot for relaying.
-    static constexpr uint32_t OWN_EXPIRY_MS = 10UL * 60 * 1000;
-
-    // Contention estimate: EMA (x256 fixed point) of the per-relay dupe counts.
-    static constexpr int EMA_SHIFT = 3;      // alpha = 1/8
-    static constexpr int WARMUP_SAMPLES = 4; // samples before the EMA is trusted
-    static constexpr float MIN_FLOOD_FACTOR = 0.40f;
-    static constexpr float MAX_FLOOD_FACTOR = 1.00f;
-    static constexpr float FLOOD_EST_HALFPOINT = 4.0f; // factor = 0.60 at est = 4
-    // The estimate decays when the relay goes idle: one 1/8 step per period once the relay has
-    // been quiet for STALE_MS, applied lazily whenever the factor is read (no timer).
-    static constexpr uint32_t STALE_MS = 300000;
-    static constexpr uint32_t DECAY_PERIOD_MS = 5000;
-    static constexpr uint32_t MAX_DECAY_CATCHUP = 8;
 
     // Queue order: routed traffic first, then our own frames, then floods by hop count (fewest first, as ZephCore).
     static constexpr uint8_t PRIORITY_DIRECT = 0;
     static constexpr uint8_t PRIORITY_OWN = 1;
     static constexpr uint8_t PRIORITY_FLOOD_BASE = 2;
 
-    // Busy-channel backoff and post-TX hold-off are counted in slots; never less than MIN_SLOT_MS, because the fast
-    // presets have sub-10 ms slots that would turn the retry into a spin.
-    static constexpr uint32_t MIN_SLOT_MS = 20;
-    static constexpr uint8_t BUSY_BACKOFF_MAX_EXP = 4; // widest window: 2^4 = 16 slots
-    static constexpr uint8_t HOLDOFF_MAX_SLOTS = 3;
-
-    /** One queued frame together with what the contention estimate needs from it: its dupes are the sample. */
+    /** One queued frame. */
     struct QueuedFrame {
         uint8_t data[MAX_FRAME_LEN];
         uint8_t len = 0; // 0 marks a free slot
         bool own = false;
         bool needsVerify = false; // ADVERT whose signature is still to be checked
         uint8_t priority = 0;
-        uint8_t dupeCount = 0;
-        uint16_t reactiveAddedMs = 0;
         uint32_t hash32 = 0;
+        uint32_t lbtSinceMs = 0; // first refusal by a busy channel, for cad.ceiling; 0 = never refused
         uint32_t firstSeenMs = 0;
         uint32_t deadlineMs = 0;
         uint32_t airtimeMs = 0;
@@ -480,12 +477,15 @@ class MeshCoreRepeater
     QueuedFrame queue[QUEUE_SIZE];
     int selected = -1;         // index picked by takePendingFrame(), -1 when none
     uint32_t selectedHash = 0; // identity of that pick: a radio event in between may evict it and reuse its slot
-    // Start + length rather than an absolute deadline: a deadline is only meaningful for 2^31 ms, so after ~24 days
-    // without a transmission it would look like it lies ahead again and block the relay for another ~24 days.
-    uint32_t holdoffStartMs = 0;
-    uint32_t holdoffLenMs = 0; // 0 = no holdoff armed
-    bool holdoffActive() const;
-    uint8_t busyAttempts = 0;
+    uint32_t lbtSlotMs = 0;
+    MeshCoreContentionTracker contention;
+    MeshCoreChannelAccess channel;
+#if MESHTASTIC_ENABLE_MESHCORE_RELAY
+    MeshCoreTwinGuard twinGuard;
+#endif
+    bool twinGuardOn = true;
+    // A TRACE naming us more often than this in its hash list is not forwarded.
+    static constexpr size_t TRACE_MAX_VISITS = 4;
 
     // This node's MeshCore identity (Ed25519). The seed is the secret; the public key is derived from it.
     uint8_t identitySeed[32] = {0};
@@ -501,11 +501,6 @@ class MeshCoreRepeater
     uint8_t aliasPub[32] = {0};
     bool hasAliasKey = false;
     bool aliasEnabled = false;
-
-    uint32_t emaX256 = 0;
-    uint16_t finalizedSamples = 0;
-    uint32_t lastRelayMs = 0;
-    uint32_t lastDecayMs = 0;
 
     bool wasRecentlySeen(uint32_t hash) const;
     void rememberFrame(uint32_t hash);
@@ -546,14 +541,15 @@ class MeshCoreRepeater
     void handleTrace(const uint8_t *raw, size_t len, const FrameInfo &info, float snr, uint32_t airtimeMs);
     /** MULTIPART ACK for us as next hop: forward it as a plain direct ACK. */
     void handleMultipartAck(const uint8_t *raw, size_t len, const FrameInfo &info, uint32_t airtimeMs);
-    static uint32_t directDelayMs(uint32_t airtimeMs);
-    void onDupeHeard(uint32_t hash);
 
     /** Derive the relay alias from the installed seed (deterministic: nothing extra to persist). */
     void deriveAliasIdentity();
 
     /** True when pub starts with any identity we ever held: an ADVERT of ours that came back, even across a role change. */
     bool isOwnIdentity(const uint8_t *pub, size_t len) const;
+
+    /** True when any hop on the frame's path names us: it came back through this node. */
+    bool pathHasSelf(const uint8_t *raw, const FrameInfo &info) const;
 
     /** True when hash is a path hop that names us: the main key, plus the alias once we announce it. */
     bool isPathHopForUs(const uint8_t *hash, size_t len) const;
@@ -574,11 +570,10 @@ class MeshCoreRepeater
     void discardUnsent(int index);
     /** Index of the frame takePendingFrame() picked (or would pick), -1 if it is gone from the queue. */
     int selectedIndex() const;
+    /** How long a queued relay may wait: the dupe window, stretched for one cad.ceiling is about to force out. */
+    uint32_t relayLifetimeMs(const QueuedFrame &f) const;
     /** Drop floods that waited longer than a copy of them could still matter (they were never forwarded). */
     void expireStale();
-    void foldContentionSample(const QueuedFrame &f);
-    void applyLazyDecay();
-    uint32_t adaptiveDelayMs(uint32_t airtimeMs);
 };
 
 #endif // MESHTASTIC_ENABLE_MESHCORE_SNIFFER
