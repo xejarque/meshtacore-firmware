@@ -836,13 +836,9 @@ MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8
     RadioSequence seq(&radio);
     if (!idleForNoiseSample())
         return PROBE_FAILED;
-    radio.cadPeakOverride = peak;
-    radio.cadProbeScan = true;
     (void)radio.takeCadScanFailure();
-    const bool busy = radio.isChannelActive();
+    const bool busy = radio.isChannelActiveForMeshCore(peak);
     const bool failed = radio.takeCadScanFailure();
-    radio.cadProbeScan = false;
-    radio.cadPeakOverride = 0;
     if (busy) {
         // The chip went on receiving what it found; that RX answers the probe.
         probeHandoff = radio.cadHandoffRxStart;
@@ -1127,7 +1123,9 @@ void RadioLibInterface::dropUnsendableMeshCoreFrame()
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
     uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
     const size_t len = meshCoreRepeater.takePendingFrame(frame, sizeof(frame));
-    if (len != 0 && meshCoreRepeater.pendingIsOwn())
+    if (len == 0)
+        return; // it already discarded the due frame: dropping again would take the next one, not yet due
+    if (meshCoreRepeater.pendingIsOwn())
         meshCoreCompanion.noteDropped(frame, len);
 #endif
     meshCoreRepeater.dropPendingFrame();
@@ -1207,6 +1205,16 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     meshCoreRepeater.clearPendingFrame();
 }
 
+bool RadioLibInterface::isChannelActiveForMeshCore(uint8_t detPeak)
+{
+    cadPeakOverride = detPeak;
+    meshCoreScan = true;
+    const bool busy = isChannelActive();
+    meshCoreScan = false;
+    cadPeakOverride = 0;
+    return busy;
+}
+
 bool RadioLibInterface::scanAndSendMeshCoreFrame(const uint8_t *frame, size_t len, uint32_t now, bool forced)
 {
     MeshCoreChannelAccess &channel = meshCoreRepeater.channelAccess();
@@ -1216,10 +1224,8 @@ bool RadioLibInterface::scanAndSendMeshCoreFrame(const uint8_t *frame, size_t le
     if (holdMeshCoreWhileRadioBusy(now))
         return false;
 
-    (void)takeCadScanFailure();              // a Meshtastic scan's failure is not ours to act on
-    cadPeakOverride = meshCoreCad.lbtPeak(); // the adaptive CAD's detPeak, for this scan only
-    const bool channelBusy = !forced && isChannelActive();
-    cadPeakOverride = 0;
+    (void)takeCadScanFailure(); // a Meshtastic scan's failure is not ours to act on
+    const bool channelBusy = !forced && isChannelActiveForMeshCore(meshCoreCad.lbtPeak());
     if (channelBusy) {
         // A busy verdict: the frame keeps its place in the queue (takePendingFrame copies, not clears) and everything waits
         // for the reception this most likely was.

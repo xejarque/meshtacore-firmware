@@ -484,12 +484,12 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** The detPeak a MeshCore scan asks for (0 = none): the driver's own table otherwise. */
     uint8_t cadDetPeakOr(uint8_t own) const { return cadPeakOverride ? cadPeakOverride : own; }
 
-    /** The scan running is an adaptive CAD probe: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
-    bool cadScanIsProbe() const { return cadProbeScan; }
+    /** The scan running is one of MeshCore's: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
+    bool cadScanIsMeshCore() const { return meshCoreScan; }
 #else
     void noteCadScanFailed() {}
     uint8_t cadDetPeakOr(uint8_t own) const { return own; }
-    bool cadScanIsProbe() const { return false; }
+    bool cadScanIsMeshCore() const { return false; }
 #endif
 
   public:
@@ -542,9 +542,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
   private:
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     bool cadScanFailed = false;
-    // Set only around MeshCore's own scans (its LBT and the adaptive CAD's probes); Meshtastic's scans run at 0.
+    // Set only by isChannelActiveForMeshCore(); Meshtastic's scans run with both clear.
     uint8_t cadPeakOverride = 0;
-    bool cadProbeScan = false;
+    bool meshCoreScan = false;
 #endif
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
@@ -635,6 +635,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool holdMeshCoreWhileRadioBusy(uint32_t now);
     /** Drop the due frame: MeshCore cannot transmit at all. */
     void dropUnsendableMeshCoreFrame();
+    /** isChannelActive() for MeshCore's LBT and its CAD probes, at detPeak (0 = the driver's own). */
+    bool isChannelActiveForMeshCore(uint8_t detPeak);
     bool meshCoreDeferralWantsLog();
     uint32_t lastMeshCoreDeferLogMs = 0;
 

@@ -81,8 +81,8 @@ template <class T> class LR11x0Interface : public RadioLibInterface
     /** can we detect a LoRa preamble on the current channel? */
     virtual bool isChannelActive() override;
 
-    /** After a CAD probe that exited to standby: listen for what it found, for timeoutUsec at most. */
-    bool startProbeReceive(RadioLibTime_t timeoutUsec);
+    /** After a MeshCore CAD that exited to standby: listen for what it found, for timeoutUsec at most. */
+    bool startReceiveAfterCad(RadioLibTime_t timeoutUsec);
 
     /** are we actively receiving a packet (only called during receiving state) */
     virtual bool isActivelyReceiving() override;

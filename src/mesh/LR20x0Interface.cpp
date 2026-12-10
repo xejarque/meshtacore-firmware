@@ -208,8 +208,10 @@ template <typename T> bool LR20x0Interface<T>::init()
 
     // Semtech DCDC sensitivity workaround for sub-GHz operation - applied here after lora.begin() has set the
     // packet type and modulation params. reconfigure() reapplies it after its own modulation changes.
-    if (res == RADIOLIB_ERR_NONE)
+    if (res == RADIOLIB_ERR_NONE) {
         applyDcdcWorkaround();
+        chipResetBySleep = false; // begin() has programmed the chip again
+    }
 
     applyPostResetTuning(getFreq());
 
