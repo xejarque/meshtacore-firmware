@@ -799,6 +799,20 @@ template <typename T> bool LR11x0Interface<T>::adoptReceiveArmedFromIsr()
 }
 #endif
 
+template <typename T> bool LR11x0Interface<T>::startProbeReceive(RadioLibTime_t timeoutUsec)
+{
+    // SetRx counts its timeout in 32.768 kHz RTC steps, in 24 bits; all ones would mean continuous.
+    const uint64_t steps = (uint64_t)timeoutUsec * 32768 / 1000000;
+    const int16_t err =
+        lora.startReceive((uint32_t)std::min<uint64_t>(steps, RADIOLIB_LR11X0_RX_TIMEOUT_INF - 1),
+                          MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, RADIOLIB_IRQ_RX_DEFAULT_MASK | cadHandoffRxErrorIrqs, 0);
+    if (err == RADIOLIB_ERR_NONE)
+        return true;
+    LOG_WARN("LR11x0 RX after a CAD probe failed %s%d", radioLibErr, err);
+    noteCadScanFailed();
+    return false;
+}
+
 /** Is the channel currently active? */
 template <typename T> bool LR11x0Interface<T>::isChannelActive()
 {
@@ -853,14 +867,17 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
     // RadioLib scales it by 30.52 us against a real 31.25, landing ~2% long - not worth pre-compensating.
     const RadioLibTime_t cadRxTimeoutUsec =
         (RadioLibTime_t)getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false) * 1000;
-    ChannelScanConfig_t cfg = {.cad = {.symNum = symNum,
-                                       .detPeak = cadDetPeakOr(detPeak),
-                                       // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
-                                       .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
-                                       .exitMode = RADIOLIB_LR11X0_CAD_EXIT_MODE_RX,
-                                       .timeout = cadRxTimeoutUsec,
-                                       .irqFlags = cadIrqFlags,
-                                       .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
+    // An adaptive CAD probe arms its RX by hand: the one the chip's CAD exit starts was measured deaf (ZephCore LLD 04 §13).
+    const bool probe = cadScanIsProbe();
+    ChannelScanConfig_t cfg = {
+        .cad = {.symNum = symNum,
+                .detPeak = cadDetPeakOr(detPeak),
+                // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
+                .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
+                .exitMode = (uint8_t)(probe ? RADIOLIB_LR11X0_CAD_EXIT_MODE_STBY_RC : RADIOLIB_LR11X0_CAD_EXIT_MODE_RX),
+                .timeout = cadRxTimeoutUsec,
+                .irqFlags = cadIrqFlags,
+                .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
     // Nexus FSK: GFSK has no LoRa CAD — RSSI energy sniff instead (Jenny ruling
     // 2026-10-14): an active FSK carrier sits well above -100 dBm.
     // MUST sample instantaneous RSSI while still in continuous RX mode: entering standby
@@ -885,6 +902,8 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
             // The chip auto-entered RX. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.
             lora.clearIrqFlags(RADIOLIB_LR11X0_IRQ_CAD_DONE | RADIOLIB_LR11X0_IRQ_CAD_DETECTED);
+            if (probe && !startProbeReceive(cadRxTimeoutUsec))
+                return false;
             noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
         }

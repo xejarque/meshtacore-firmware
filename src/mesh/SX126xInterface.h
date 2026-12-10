@@ -48,9 +48,11 @@ template <class T> class SX126xInterface : public RadioLibInterface
 
     float getInstantaneousRSSI() override { return lora.getRSSI(false); }
 
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::sx126x(sf, (uint32_t)(bw * 1000.0f), getCadSymbolCount()); }
     uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::SX126X_MIN; }
     uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::SX126X_MAX; }
+#endif
 
   protected:
     float currentLimit = 140; // Higher OCP limit for SX126x PA

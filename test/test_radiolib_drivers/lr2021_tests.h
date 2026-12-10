@@ -7,6 +7,7 @@
 #include "TestUtil.h"
 #include "mesh/LR2021Radio.h"
 #include "mesh/LR2021SemtechPaTables.h"
+#include "mesh/LR20x0Band.h"
 #include <modules/LR2021/LR2021_registers.h>
 
 #include <type_traits>
@@ -149,6 +150,16 @@ static void assertPaSetting(const RecordingHal &hal, uint8_t lfDutySlices, uint8
     TEST_ASSERT_EQUAL_INT8(halfDbm, static_cast<int8_t>((*tx)[2]));
 }
 
+// Semtech's table and the boards' own are measured around 868/915 MHz: at 433 MHz the first falls short at low powers,
+// so RadioLib's, swept there, has to stay.
+static void test_lr2021_lf_pa_table_follows_the_band()
+{
+    TEST_ASSERT_TRUE(lr20x0LfPaTable(433.0f, false) == Lr20x0LfPaTable::RadioLib);
+    TEST_ASSERT_TRUE(lr20x0LfPaTable(433.0f, true) == Lr20x0LfPaTable::RadioLib);
+    TEST_ASSERT_TRUE(lr20x0LfPaTable(869.5f, false) == Lr20x0LfPaTable::Semtech);
+    TEST_ASSERT_TRUE(lr20x0LfPaTable(915.0f, true) == Lr20x0LfPaTable::Board);
+}
+
 // ZephCore 1.19.0 drives the sub-GHz PA from Semtech's measured table; through RadioLib it lands as setPaTable entries.
 static void test_lr2021_semtech_lf_table_reaches_the_chip()
 {
@@ -227,6 +238,7 @@ static void runLr2021Tests()
     RUN_TEST(test_lr2021_coding_rate_long_interleaves_except_4_7);
     RUN_TEST(test_lr2021_packet_setters_send_packet_params);
     RUN_TEST(test_lr2021_other_setters_and_modes_succeed);
+    RUN_TEST(test_lr2021_lf_pa_table_follows_the_band);
     RUN_TEST(test_lr2021_semtech_lf_table_reaches_the_chip);
     RUN_TEST(test_lr2021_semtech_hf_table_reaches_the_chip);
     RUN_TEST(test_lr2021_semtech_levels_clamp_to_their_band);

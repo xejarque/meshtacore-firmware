@@ -433,8 +433,8 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
     const float freq = getFreq();
     const bool bandHop = lr20x0ReconfigurePath(lr20x0LastFreqMHz, freq) == Lr20x0ReconfigurePath::FullBegin;
 
-    if (bandHop) {
-        LOG_INFO("LR20x0 LF/HF band hop %.1f -> %.1f MHz, full begin()", lr20x0LastFreqMHz, freq);
+    if (bandHop || chipResetBySleep) {
+        LOG_INFO("LR20x0 %s at %.1f MHz, full begin()", bandHop ? "LF/HF band hop" : "reset by sleep", freq);
         // fullBegin() hardware-resets the chip, so a standby failure is survivable here
         (void)trySetStandby();
 
@@ -563,6 +563,9 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
 template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
 {
     {
+#ifdef LR2021_POWER_EN
+        digitalWrite(LR2021_POWER_EN, HIGH); // sleep() cuts it
+#endif
         // Match init(): external LF/HF front-end GPIOs (if board defines them).
 #ifdef LR2021_RF_SWITCH_SUBGHZ
         pinMode(LR2021_RF_SWITCH_SUBGHZ, OUTPUT);
@@ -611,6 +614,7 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
             return false;
         }
 
+        chipResetBySleep = false;
         applyPostResetTuning(freq);
 
         lr20x0LastFreqMHz = freq;
@@ -677,7 +681,7 @@ template <typename T> void LR20x0Interface<T>::applyPostResetTuning(float freq)
     if (paRes != RADIOLIB_ERR_NONE)
         LOG_WARN("LR2021 PA table setOutputPower failed (%s%d)", radioLibErr, paRes);
     else
-        LOG_DEBUG_RADIO("LR2021 %s PA table at %.3f MHz", usesBoardLfPaTable(freq) ? "board" : "Semtech", freq);
+        LOG_DEBUG_RADIO("LR2021 PA tables set at %.3f MHz", freq);
 
     if (lora.tcxoVoltage > 0.0f)
         return;
@@ -686,26 +690,21 @@ template <typename T> void LR20x0Interface<T>::applyPostResetTuning(float freq)
         LOG_WARN("LR2021 crystal temperature compensation failed (%s%d)", radioLibErr, compRes);
 }
 
-template <typename T> bool LR20x0Interface<T>::usesBoardLfPaTable(float freq) const
-{
-#ifdef LR2021_CUSTOM_PA_TABLE
-    return isLr20x0CustomLfPaBand(freq);
-#else
-    (void)freq;
-    return false;
-#endif
-}
-
-// RadioLib retains the pointers, so a same-band retune out of the board's calibrated range must switch back to Semtech's.
+// RadioLib retains the pointers, so every retune has to choose again.
 template <typename T> void LR20x0Interface<T>::selectPaTables(float freq)
 {
     fillLr2021SemtechPaTables();
 #ifdef LR2021_CUSTOM_PA_TABLE
-    lora.setPaTable(usesBoardLfPaTable(freq) ? lr2021_pa_table_lf : lr2021SemtechPaLf, false);
+    const Lr20x0LfPaTable choice = lr20x0LfPaTable(freq, true);
 #else
-    (void)freq;
-    lora.setPaTable(lr2021SemtechPaLf, false);
+    const Lr20x0LfPaTable choice = lr20x0LfPaTable(freq, false);
 #endif
+    LR2021PaTableEntry_t *lf = choice == Lr20x0LfPaTable::Semtech ? lr2021SemtechPaLf : nullptr; // nullptr: RadioLib's
+#ifdef LR2021_CUSTOM_PA_TABLE
+    if (choice == Lr20x0LfPaTable::Board)
+        lf = lr2021_pa_table_lf;
+#endif
+    lora.setPaTable(lf, false);
     lora.setPaTable(lr2021SemtechPaHf, true);
 }
 
@@ -1241,8 +1240,9 @@ template <typename T> bool LR20x0Interface<T>::sleep()
     RadioSequence seq(this);
     (void)trySetStandby(); // Stop any pending operations - the chip is being put to sleep, a failure must not crash
 
-    // turn off TCXO if it was powered
+    // turn off TCXO if it was powered. RadioLib hardware-resets the chip here, so the next reconfigure() starts over.
     lora.setTCXO(0);
+    chipResetBySleep = true;
 
     // put chipset into sleep mode. Interrupts are not necessarily detached here - disable() and NodeDB's
     // config-reload park both reach this with the ISR still attached - so the lock above is what keeps
