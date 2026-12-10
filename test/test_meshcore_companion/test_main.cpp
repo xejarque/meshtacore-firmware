@@ -1242,6 +1242,52 @@ void test_ack_of_an_earlier_attempt_delivers(void)
     TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
 }
 
+// Giving up on a retry is not giving up on the ACK: a distant contact's can take longer than every attempt, and MeshCore
+// still takes it. Regression guard: the message was forgotten at the last timeout and stayed "failed" although it arrived.
+void test_an_ack_after_the_last_attempt_still_delivers(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const BobReads first = bobReads(s);
+    letEveryAttemptExpire(s);
+
+    bobAcks(s, first);
+    TEST_ASSERT_EQUAL_UINT(2, s.capture.received.size());
+    TEST_ASSERT_EQUAL_UINT32(42, s.capture.received[1].decoded.request_id);
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[1]));
+
+    bobAcks(s, first); // a second copy of it
+    TEST_ASSERT_EQUAL_UINT(2, s.capture.received.size());
+}
+
+// The late ACK is awaited for a while, not for ever.
+void test_an_ack_after_the_late_window_is_ignored(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const BobReads first = bobReads(s);
+    letEveryAttemptExpire(s);
+    Time::setTestMillis(Time::getMillis() + MeshCoreCompanion::LATE_ACK_WINDOW_MS + 1);
+    s.c.service();
+
+    bobAcks(s, first);
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+}
+
+// A message already given up on makes room for a new one without being reported failed a second time.
+void test_a_given_up_message_yields_its_slot_silently(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 1, "hola", 1700000000, &s.radio));
+    letEveryAttemptExpire(s);
+    for (uint32_t id = 2; id <= 9; id++)
+        TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, id, "hola", 1700000000, &s.radio));
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+}
+
 // A path return teaches the route: the next direct message walks it, and only the last attempt floods, with the route
 // forgotten (the MeshCore app resets the path before it). Regression guard: every direct message flooded.
 void test_direct_message_walks_the_learnt_route_and_floods_last(void)
@@ -3522,6 +3568,9 @@ void setup()
     RUN_TEST(test_unrelayed_direct_message_times_out_as_failed);
     RUN_TEST(test_unanswered_direct_message_floods_three_attempts);
     RUN_TEST(test_ack_of_an_earlier_attempt_delivers);
+    RUN_TEST(test_an_ack_after_the_last_attempt_still_delivers);
+    RUN_TEST(test_an_ack_after_the_late_window_is_ignored);
+    RUN_TEST(test_a_given_up_message_yields_its_slot_silently);
     RUN_TEST(test_direct_message_walks_the_learnt_route_and_floods_last);
     RUN_TEST(test_direct_message_passed_on_reports_the_first_hop);
     RUN_TEST(test_route_that_delivered_is_kept);
