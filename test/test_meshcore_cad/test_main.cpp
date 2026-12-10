@@ -58,6 +58,8 @@ struct FakeCadRadio : MeshCoreCadRadio {
     int probes = 0;
     uint8_t lastPeak = 0;
     int pauses = 0;
+    uint32_t clock = 0; // the time a probe starts at
+    uint32_t cadMs = 0; // how long its CAD takes
 
     uint8_t cadBasePeak() override { return base; }
     uint8_t cadPeakMin() override { return MeshCoreCadPeak::SX126X_MIN; }
@@ -73,10 +75,12 @@ struct FakeCadRadio : MeshCoreCadRadio {
     ProbeResult cadProbe(uint8_t peak) override
     {
         probes++;
+        clock += cadMs;
         lastPeak = peak;
         return probeResult;
     }
     uint32_t cadProbeRxMs() override { return 400; }
+    uint32_t clockMs() override { return clock; }
     void pauseMs(uint32_t) override { pauses++; }
 };
 
@@ -468,6 +472,53 @@ void test_a_busy_probe_with_no_outcome_is_withdrawn()
     TEST_ASSERT_EQUAL_UINT16(0, cad.stats().stats(-1).probes);
 }
 
+// The RX a busy probe hands over to starts when the CAD ends, and its timeout is what reports a false positive. A deadline
+// counted from before the CAD withdraws every one of them on a slow preset (an SF12 CAD is longer than the slack), which
+// reads as "no false positives" and walks the staircase to the sensitive rail.
+void test_a_probe_deadline_counts_from_the_end_of_its_cad()
+{
+    FakeCadRadio radio;
+    radio.probeResult = MeshCoreCadRadio::PROBE_BUSY;
+    radio.cadMs = 131;
+    MeshCoreAdaptiveCad cad(radio);
+    cad.configure(true, 0, 15, 15, 0);
+    cad.tick(0);
+    cad.tick(630); // 131 ms CAD + 400 ms RX + 100 ms slack is not up yet
+    TEST_ASSERT_TRUE(cad.awaitingProbeOutcome());
+    cad.noteProbeOutcome(MeshCoreCadController::NOTHING);
+    cad.tick(631);
+    TEST_ASSERT_EQUAL_UINT16(1, cad.stats().stats(-1).fp);
+}
+
+// A relax on starvation is saved by the next tick; a settings change in between must not lose it. A change that sets
+// another offset replaces it instead.
+void test_an_unsaved_move_survives_a_settings_change()
+{
+    FakeCadRadio radio;
+    MeshCoreAdaptiveCad cad(radio);
+    cad.configure(true, 0, 15, 15, 0);
+    cad.onTxStarved();
+    cad.configure(true, cad.offset(), 30, 15, 0);
+    TEST_ASSERT_TRUE(cad.takeOffsetChanged());
+
+    cad.onTxStarved();
+    cad.configure(true, 5, 30, 15, 0);
+    TEST_ASSERT_FALSE(cad.takeOffsetChanged());
+}
+
+// What is learnt belongs to one SF and bandwidth. Two settings can share a base detPeak (SF8 and SF9 at 125 kHz), so the
+// base alone does not tell them apart.
+void test_a_new_spreading_factor_is_a_change_even_at_the_same_base()
+{
+    MeshCoreCadModemWatch watch;
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::SAME, watch.note(8, 125.0f, 0));
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::FIRST_SEEN, watch.note(8, 125.0f, 23));
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::SAME, watch.note(8, 125.0f, 23));
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::CHANGED, watch.note(9, 125.0f, 23));
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::SAME, watch.note(9, 125.0f, 0));
+    TEST_ASSERT_EQUAL_INT(MeshCoreCadModemWatch::CHANGED, watch.note(9, 250.0f, 23));
+}
+
 // The safety rung moves the offset: the caller is told once, to persist it.
 void test_a_moved_offset_is_reported_once()
 {
@@ -478,6 +529,7 @@ void test_a_moved_offset_is_reported_once()
     TEST_ASSERT_FALSE(cad.takeOffsetChanged());
     uint32_t now = 0;
     for (int i = 0; i < CAD_SAFETY_MIN_PROBES; i++) {
+        radio.clock = now;
         cad.tick(now);
         cad.noteProbeOutcome(MeshCoreCadController::NOTHING);
         now += 15000;
@@ -561,6 +613,9 @@ void setup()
     RUN_TEST(test_a_busy_probe_is_booked_by_what_its_reception_heard);
     RUN_TEST(test_a_busy_probe_with_no_outcome_is_withdrawn);
     RUN_TEST(test_a_moved_offset_is_reported_once);
+    RUN_TEST(test_a_probe_deadline_counts_from_the_end_of_its_cad);
+    RUN_TEST(test_an_unsaved_move_survives_a_settings_change);
+    RUN_TEST(test_a_new_spreading_factor_is_a_change_even_at_the_same_base);
     RUN_TEST(test_a_re_anchored_offset_is_reported_for_saving);
     RUN_TEST(test_an_unknown_base_leaves_the_stored_offset_alone);
     RUN_TEST(test_status_shows_the_offset_base_and_probed_levels);

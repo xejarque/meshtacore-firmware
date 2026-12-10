@@ -459,6 +459,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      *  with rearmReceive() before anything else touches the radio. */
     virtual bool isChannelActive() = 0;
 
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     /** Whether the last channel scan failed (no verdict, reported clear), clearing the flag. MeshCore does not transmit on
      *  a failed scan (ZephCore 1.19.0); Meshtastic still treats it as clear. */
     bool takeCadScanFailure()
@@ -473,13 +474,23 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     virtual uint8_t meshCoreCadBasePeak() { return 0; }
     virtual uint8_t meshCoreCadPeakMin() const { return 0; }
     virtual uint8_t meshCoreCadPeakMax() const { return 0; }
+#endif
 
   protected:
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     /** isChannelActive(): the scan errored out, or the radio could not be put in standby for it. */
     void noteCadScanFailed() { cadScanFailed = true; }
 
     /** The detPeak a MeshCore scan asks for (0 = none): the driver's own table otherwise. */
     uint8_t cadDetPeakOr(uint8_t own) const { return cadPeakOverride ? cadPeakOverride : own; }
+
+    /** The scan running is an adaptive CAD probe: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
+    bool cadScanIsProbe() const { return cadProbeScan; }
+#else
+    void noteCadScanFailed() {}
+    uint8_t cadDetPeakOr(uint8_t own) const { return own; }
+    bool cadScanIsProbe() const { return false; }
+#endif
 
   public:
     /** are we actively receiving a packet (only called during receiving state)
@@ -529,9 +540,12 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool randomBytes(uint8_t *buffer, size_t length);
 
   private:
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     bool cadScanFailed = false;
     // Set only around MeshCore's own scans (its LBT and the adaptive CAD's probes); Meshtastic's scans run at 0.
     uint8_t cadPeakOverride = 0;
+    bool cadProbeScan = false;
+#endif
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
 
@@ -615,6 +629,15 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     void maybeSendMeshCoreFrame();
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    /** The channel scan and the transmit it decides, as one radio sequence. True when the frame went on air. */
+    bool scanAndSendMeshCoreFrame(const uint8_t *frame, size_t len, uint32_t now, bool forced);
+    /** True, with the frame held for one slot draw, while the radio cannot take a transmit. */
+    bool holdMeshCoreWhileRadioBusy(uint32_t now);
+    /** Drop the due frame: MeshCore cannot transmit at all. */
+    void dropUnsendableMeshCoreFrame();
+    bool meshCoreDeferralWantsLog();
+    uint32_t lastMeshCoreDeferLogMs = 0;
+
     /** The radio side of the MeshCore adaptive CAD. */
     class MeshCoreCadPort : public MeshCoreCadRadio
     {
@@ -628,6 +651,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         int noiseFloorMinDbm() override;
         ProbeResult cadProbe(uint8_t peak) override;
         uint32_t cadProbeRxMs() override;
+        uint32_t clockMs() override;
         void pauseMs(uint32_t ms) override;
 
         /** cadHandoffRxStart of the RX the last busy probe handed over to; 0 = none. */
@@ -638,12 +662,11 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     };
     MeshCoreCadPort meshCoreCadPort{*this};
     MeshCoreAdaptiveCad meshCoreCad{meshCoreCadPort};
-    // The base the adaptive CAD last ran against: a new one means new modem settings.
-    uint8_t meshCoreCadBaseSeen = 0;
+    MeshCoreCadModemWatch meshCoreCadModem;
 
     /** One step of the adaptive CAD, from the service thread; persists a moved offset. Returns ms until the next. */
     uint32_t meshCoreCadTick();
-    void forgetMeshCoreCadLearning(uint8_t previousBase, uint8_t base);
+    void forgetMeshCoreCadLearning(uint8_t base);
     void persistMeshCoreCadOffset(int8_t offset, uint8_t base);
 
     /** The RX that began at handoffStart (a CAD handoff) ended so: the probe that handed over to it is answered. */
@@ -1102,6 +1125,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool wakeRxReadout();
     /** Deliver every frame the readout task captured; returns how many */
     unsigned deliverCapturedFrames();
+    /** Frames the readout task took out of the radio that are still to be delivered */
+    bool hasCapturedFrames() const { return rxRingHead != rxRingTail; }
     /** From the TX_DONE interrupt, have the readout task call rearmReceiveFromTask() before anything else; false if there
      *  is no task. For drivers that re-arm RX through RadioLib, which an interrupt cannot call. */
     bool requestRearmFromIsr();
@@ -1145,5 +1170,6 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool rxReadoutActive() const { return false; }
     bool wakeRxReadout() { return false; }
     unsigned deliverCapturedFrames() { return 0; }
+    bool hasCapturedFrames() const { return false; }
 #endif
 };

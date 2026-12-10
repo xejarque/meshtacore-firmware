@@ -23,10 +23,10 @@ static void test_round_trip_keeps_relay_and_period()
     in.relay = MeshCoreConfig::RELAY_OFF;
     in.advertHours = 24;
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    TEST_ASSERT_EQUAL_UINT32(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    const size_t len = MeshCoreConfig::encode(in, image, sizeof(image));
 
     MeshCoreConfig out;
-    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::RELAY_OFF, out.relay);
     TEST_ASSERT_EQUAL_UINT8(24, out.advertHours);
 }
@@ -39,10 +39,10 @@ static void test_default_config_is_the_built_in_behaviour()
     TEST_ASSERT_EQUAL_UINT8(12, defaults.effectiveAdvertHours());
 
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    MeshCoreConfig::encode(defaults, image, sizeof(image));
+    const size_t len = MeshCoreConfig::encode(defaults, image, sizeof(image));
     MeshCoreConfig out;
     out.relay = MeshCoreConfig::RELAY_ON;
-    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::RELAY_AUTO, out.relay);
     TEST_ASSERT_EQUAL_UINT8(12, out.effectiveAdvertHours());
 }
@@ -68,20 +68,20 @@ static void test_wrong_magic_or_version_loads_nothing()
     MeshCoreConfig in;
     in.relay = MeshCoreConfig::RELAY_OFF;
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    MeshCoreConfig::encode(in, image, sizeof(image));
+    const size_t len = MeshCoreConfig::encode(in, image, sizeof(image));
 
     MeshCoreConfig out;
     out.relay = MeshCoreConfig::RELAY_ON;
     uint8_t badMagic[MeshCoreConfig::IMAGE_LEN];
     memcpy(badMagic, image, sizeof(image));
     badMagic[0] = 'X';
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(badMagic, sizeof(badMagic), &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(badMagic, len, &out));
     TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::RELAY_ON, out.relay);
 
     uint8_t futureVersion[MeshCoreConfig::IMAGE_LEN];
     memcpy(futureVersion, image, sizeof(image));
     futureVersion[3] = MeshCoreConfig::VERSION + 1;
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(futureVersion, sizeof(futureVersion), &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(futureVersion, len, &out));
     TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::RELAY_ON, out.relay);
 }
 
@@ -91,12 +91,12 @@ static void test_flipped_byte_fails_the_checksum()
     in.relay = MeshCoreConfig::RELAY_OFF;
     in.advertHours = 24;
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    MeshCoreConfig::encode(in, image, sizeof(image));
+    const size_t len = MeshCoreConfig::encode(in, image, sizeof(image));
     image[4] = MeshCoreConfig::RELAY_ON; // the relay byte changes, the stored checksum does not
 
     MeshCoreConfig out;
     out.advertHours = 5;
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(5, out.advertHours);
 }
 
@@ -105,12 +105,12 @@ static void test_truncated_or_padded_image_loads_nothing()
     MeshCoreConfig in;
     in.advertHours = 3;
     uint8_t image[MeshCoreConfig::IMAGE_LEN + 1] = {};
-    MeshCoreConfig::encode(in, image, MeshCoreConfig::IMAGE_LEN);
+    const size_t len = MeshCoreConfig::encode(in, image, MeshCoreConfig::IMAGE_LEN);
 
     MeshCoreConfig out;
     out.advertHours = 7;
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, MeshCoreConfig::IMAGE_LEN - 1, &out));
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, MeshCoreConfig::IMAGE_LEN + 1, &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len - 1, &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len + 1, &out));
     TEST_ASSERT_EQUAL_UINT8(7, out.advertHours);
 }
 
@@ -120,15 +120,15 @@ static void test_out_of_range_values_load_nothing_even_with_a_valid_checksum()
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
     MeshCoreConfig badRelay;
     badRelay.relay = (MeshCoreConfig::RelayMode)3;
-    MeshCoreConfig::encode(badRelay, image, sizeof(image));
+    size_t len = MeshCoreConfig::encode(badRelay, image, sizeof(image));
     MeshCoreConfig out;
     out.advertHours = 7;
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len, &out));
 
     MeshCoreConfig badPeriod;
     badPeriod.advertHours = 200;
-    MeshCoreConfig::encode(badPeriod, image, sizeof(image));
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    len = MeshCoreConfig::encode(badPeriod, image, sizeof(image));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(7, out.advertHours);
 }
 
@@ -151,10 +151,10 @@ static void test_path_size_and_flood_limits_round_trip()
     in.floodMaxUnscoped = 6;
     in.floodMaxAdvert = 2;
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    TEST_ASSERT_EQUAL_UINT32(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    const size_t len = MeshCoreConfig::encode(in, image, sizeof(image));
 
     MeshCoreConfig out;
-    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(3, out.effectivePathHashSize());
     TEST_ASSERT_EQUAL_UINT8(12, out.effectiveFloodMax());
     TEST_ASSERT_EQUAL_UINT8(6, out.effectiveFloodMaxUnscoped());
@@ -200,10 +200,10 @@ static void test_firewall_settings_round_trip()
     in.advertGapMin = 30;
     in.hopRatePerMin = 12;
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    TEST_ASSERT_EQUAL_UINT32(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    const size_t len = MeshCoreConfig::encode(in, image, sizeof(image));
 
     MeshCoreConfig out;
-    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(in.dropMask, out.dropMask);
     TEST_ASSERT_EQUAL_UINT8(30, out.advertGapMin);
     TEST_ASSERT_EQUAL_UINT8(12, out.hopRatePerMin);
@@ -258,13 +258,13 @@ static void test_out_of_range_path_size_or_flood_limit_loads_nothing()
 
     MeshCoreConfig badPath;
     badPath.pathHashSize = 4;
-    MeshCoreConfig::encode(badPath, image, sizeof(image));
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    size_t len = MeshCoreConfig::encode(badPath, image, sizeof(image));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len, &out));
 
     MeshCoreConfig badFlood;
     badFlood.floodMaxAdvert = 65;
-    MeshCoreConfig::encode(badFlood, image, sizeof(image));
-    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    len = MeshCoreConfig::encode(badFlood, image, sizeof(image));
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, len, &out));
     TEST_ASSERT_EQUAL_UINT8(9, out.floodMax);
 
     TEST_ASSERT_FALSE(MeshCoreConfig::validPathHashSize(0));
@@ -291,6 +291,21 @@ static void test_cad_ceiling_and_flags_round_trip()
     MeshCoreConfig defaults;
     TEST_ASSERT_EQUAL_UINT8(15, defaults.effectiveCadCeilingSecs());
     TEST_ASSERT_TRUE(defaults.twinGuardEnabled());
+}
+
+// Downgrade safety: firmware from before version 4 rejects an image it does not know and falls back to the defaults, which
+// switches a relay set to OFF back on. So version 4 is written only when one of its own settings is in use.
+static void test_a_config_without_version_four_settings_is_written_as_version_three()
+{
+    MeshCoreConfig in;
+    in.relay = MeshCoreConfig::RELAY_OFF;
+    uint8_t image[MeshCoreConfig::IMAGE_LEN];
+    TEST_ASSERT_EQUAL_size_t(MeshCoreConfig::BODY_LEN_V3 + 4, MeshCoreConfig::encode(in, image, sizeof(image)));
+    TEST_ASSERT_EQUAL_UINT8(3, image[3]);
+
+    in.cadBase = 20;
+    TEST_ASSERT_EQUAL_size_t(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::VERSION, image[3]);
 }
 
 static void test_adaptive_cad_settings_round_trip()
@@ -399,6 +414,7 @@ void setup()
     RUN_TEST(test_cad_ceiling_and_flags_round_trip);
     RUN_TEST(test_version_three_image_still_loads_with_the_new_defaults);
     RUN_TEST(test_out_of_range_cad_ceiling_loads_nothing);
+    RUN_TEST(test_a_config_without_version_four_settings_is_written_as_version_three);
     RUN_TEST(test_adaptive_cad_settings_round_trip);
     RUN_TEST(test_adaptive_cad_defaults_and_off_flags);
     RUN_TEST(test_out_of_range_adaptive_cad_settings_load_nothing);

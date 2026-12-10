@@ -7,18 +7,8 @@
 #include <stdint.h>
 
 /**
- * When the MeshCore relay may transmit, as ZephCore's dispatcher decides it:
- *
- *  - A busy channel or a radio that is receiving holds every MeshCore transmit (a global hold), not only the frame that
- *    found it busy: otherwise every node that waited out the same packet would send the instant it ends.
- *  - That hold is then moved to one slot draw after the end of the reception it deferred to, counted from the end itself
- *    and not from when the relay noticed it.
- *  - cad.ceiling: a frame held back by a busy channel for that long goes out without listening (a reception in progress
- *    still holds it).
- *  - The LBT streak and counters behind `/mtcl LBT`.
- *
- * Holds are kept as start + length, never as an absolute deadline, so no stamp can age into the wrong half of the 32-bit
- * clock (ZephCore's "silent after 25 days" bug). Meshtastic frames keep their own contention window and never touch it.
+ * When the MeshCore relay may transmit (ZephCore's dispatcher): a global hold re-dated from the end of the reception it
+ * deferred to, cad.ceiling and the LBT counters. Holds are start + length, so they survive the 32-bit clock wrap.
  */
 class MeshCoreChannelAccess
 {
@@ -27,7 +17,7 @@ class MeshCoreChannelAccess
     static constexpr uint32_t RX_END_MAX_LAG_MS = 2000;
     /// A streak of nothing but refusals this long is starvation (the adaptive CAD relaxes one step).
     static constexpr uint32_t TX_STARVATION_MS = 60000;
-    /// cad.ceiling range and default, in seconds. 0 turns it off.
+    /// cad.ceiling range and default, in seconds.
     static constexpr uint8_t CEILING_MIN_SECS = 5;
     static constexpr uint8_t CEILING_MAX_SECS = 59;
     static constexpr uint8_t CEILING_DEFAULT_SECS = 15;
@@ -49,13 +39,14 @@ class MeshCoreChannelAccess
     /** What is left of the hold, 0 when none. */
     uint32_t holdRemainingMs(uint32_t nowMs) const;
 
-    /** A deferral: re-date the hold once the reception now on the channel ends. */
-    void waitForRxEnd()
+    /** A deferral at nowMs: re-date the hold once the reception now on the channel ends. */
+    void waitForRxEnd(uint32_t nowMs)
     {
         waitRxEnd = true;
+        waitSinceMs = nowMs;
         rxSeqSeen = rxSeq;
     }
-    /** True (once) when the reception a deferral waited for has ended since. */
+    /** True (once) when a reception has ended since the deferral; one that ended before it, delivered late, does not count. */
     bool takeRxEnd();
     bool waitingForRxEnd() const { return waitRxEnd; }
 
@@ -94,6 +85,7 @@ class MeshCoreChannelAccess
     bool haveRxEnd = false;
     bool waitRxEnd = false;
     uint32_t rxSeqSeen = 0;
+    uint32_t waitSinceMs = 0;
 
     bool hold = false;
     uint32_t holdStartMs = 0;

@@ -238,11 +238,12 @@ static bool saveMeshCoreConfigImage(const MeshCoreConfig &settings)
 {
 #ifdef FSCom
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
-    if (MeshCoreConfig::encode(settings, image, sizeof(image)) != sizeof(image))
+    const size_t len = MeshCoreConfig::encode(settings, image, sizeof(image));
+    if (len == 0)
         return false;
     // SafeFile: atomic replace under spiLock. A bare FILE_O_WRITE appends on nRF52 LittleFS.
     SafeFile out(meshCoreConfigPath, true);
-    out.write(image, sizeof(image));
+    out.write(image, len);
     return out.close();
 #else
     (void)settings;
@@ -742,22 +743,24 @@ size_t RadioLibInterface::formatMeshCoreCadStatus(char *buf, size_t len)
     return meshCoreCad.formatStatus(buf, len);
 }
 
-/// How often the adaptive CAD looks whether LoRa is back while the alternate modem is on.
-static constexpr uint32_t MESHCORE_CAD_ALT_MODEM_RECHECK_MS = 60000;
+/// How often the adaptive CAD looks whether the radio is back on the node's own LoRa settings.
+static constexpr uint32_t MESHCORE_CAD_RADIO_AWAY_RECHECK_MS = 60000;
 
 uint32_t RadioLibInterface::meshCoreCadTick()
 {
-    // On FSK/FLRC a LoRa CAD verdict means nothing: nothing is sampled or learnt until LoRa is back.
-    if (altModemActive())
-        return MESHCORE_CAD_ALT_MODEM_RECHECK_MS;
+    // FSK/FLRC, or a beacon's temporary preset: nothing measured there says anything about our own channel.
+    if (altModemActive() || RadioTxHooks::radioOverridden())
+        return MESHCORE_CAD_RADIO_AWAY_RECHECK_MS;
     const uint8_t base = meshCoreCadBasePeak();
-    if (base != meshCoreCadBaseSeen) {
-        const uint8_t previous = meshCoreCadBaseSeen;
-        meshCoreCadBaseSeen = base;
-        if (previous == 0)
-            applyMeshCoreConfig(); // the stored offset is re-anchored against the base now that the modem is set
-        else if (base != 0)
-            forgetMeshCoreCadLearning(previous, base);
+    switch (meshCoreCadModem.note(sf, bw, base)) {
+    case MeshCoreCadModemWatch::FIRST_SEEN:
+        applyMeshCoreConfig(); // the stored offset is re-anchored against the base now that the modem is set
+        break;
+    case MeshCoreCadModemWatch::CHANGED:
+        forgetMeshCoreCadLearning(base);
+        break;
+    case MeshCoreCadModemWatch::SAME:
+        break;
     }
     const uint32_t next = meshCoreCad.tick(millis());
     if (meshCoreCad.takeOffsetChanged())
@@ -765,10 +768,10 @@ uint32_t RadioLibInterface::meshCoreCadTick()
     return next;
 }
 
-void RadioLibInterface::forgetMeshCoreCadLearning(uint8_t previousBase, uint8_t base)
+void RadioLibInterface::forgetMeshCoreCadLearning(uint8_t base)
 {
     // New modem settings: what was learnt belongs to the old ones (ZephCore resets cad on `set radio`).
-    LOG_INFO("MeshCore CAD: modem changed (base %u -> %u), offset back to 0", (unsigned)previousBase, (unsigned)base);
+    LOG_INFO("MeshCore CAD: modem changed (SF%u BW%.1f), offset back to 0", (unsigned)sf, bw);
     meshCoreCad.resetStats();
     persistMeshCoreCadOffset(0, base);
     applyMeshCoreConfig();
@@ -799,8 +802,9 @@ void RadioLibInterface::noteMeshCoreCadProbeOutcome(uint32_t handoffStart, MeshC
 
 bool RadioLibInterface::MeshCoreCadPort::idleForNoiseSample()
 {
+    RadioSequence seq(&radio); // isActivelyReceiving() reads the chip over SPI
     return radio.isReceiving && !radio.isSending() && radio.cadHandoffRxStart == 0 && radio.txQueue.empty() &&
-           !radio.isActivelyReceiving();
+           !radio.hasCapturedFrames() && !radio.isActivelyReceiving();
 }
 
 int RadioLibInterface::MeshCoreCadPort::readRssiBurst(int16_t *out, int n)
@@ -833,9 +837,11 @@ MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8
     if (!idleForNoiseSample())
         return PROBE_FAILED;
     radio.cadPeakOverride = peak;
+    radio.cadProbeScan = true;
     (void)radio.takeCadScanFailure();
     const bool busy = radio.isChannelActive();
     const bool failed = radio.takeCadScanFailure();
+    radio.cadProbeScan = false;
     radio.cadPeakOverride = 0;
     if (busy) {
         // The chip went on receiving what it found; that RX answers the probe.
@@ -849,8 +855,14 @@ MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8
 
 uint32_t RadioLibInterface::MeshCoreCadPort::cadProbeRxMs()
 {
-    // The bound the drivers give the RX after a detection.
-    return radio.getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false);
+    // The bound the drivers give the RX after a detection, plus the 2.4% RadioLib's timeout step adds on the LR chips.
+    const uint32_t airtime = radio.getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false);
+    return airtime + airtime / 32;
+}
+
+uint32_t RadioLibInterface::MeshCoreCadPort::clockMs()
+{
+    return millis();
 }
 
 void RadioLibInterface::MeshCoreCadPort::pauseMs(uint32_t ms)
@@ -1087,6 +1099,40 @@ uint32_t RadioLibInterface::meshCoreRelayTick()
     return (held > due ? held : due) + 1;
 }
 
+/// A deferred frame is retried on a slot draw; its reason is logged at most once a second.
+bool RadioLibInterface::meshCoreDeferralWantsLog()
+{
+    if (Throttle::isWithinTimespanMs(lastMeshCoreDeferLogMs, 1000))
+        return false;
+    lastMeshCoreDeferLogMs = millis();
+    return true;
+}
+
+bool RadioLibInterface::holdMeshCoreWhileRadioBusy(uint32_t now)
+{
+    if (isReceiving && canSendImmediately())
+        return false;
+    MeshCoreChannelAccess &channel = meshCoreRepeater.channelAccess();
+    meshCoreRepeater.deferRadio++;
+    channel.onGateHeld();
+    if (meshCoreDeferralWantsLog())
+        LOG_DEBUG("MeshCore TX deferred: radio busy");
+    channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs()); // the fallback, should no reception end
+    channel.waitForRxEnd(now);
+    return true;
+}
+
+void RadioLibInterface::dropUnsendableMeshCoreFrame()
+{
+#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len = meshCoreRepeater.takePendingFrame(frame, sizeof(frame));
+    if (len != 0 && meshCoreRepeater.pendingIsOwn())
+        meshCoreCompanion.noteDropped(frame, len);
+#endif
+    meshCoreRepeater.dropPendingFrame();
+}
+
 /// One step of the relay's channel access, as ZephCore's Dispatcher::checkSend takes it.
 void RadioLibInterface::maybeSendMeshCoreFrame()
 {
@@ -1106,108 +1152,43 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     if (isSending() || channel.txHeld(now) || !meshCoreRepeater.isRelayDue())
         return;
 
-    // A deferred frame is retried on a slot draw; log the reason at most once a second.
-    static uint32_t lastDeferLogMs = 0;
-    const bool logDefer = !Throttle::isWithinTimespanMs(lastDeferLogMs, 1000);
     // MeshBeacon moves the radio to another preset for its packet: a MeshCore frame sent now would go out on it.
     if (txQueue.getFront() && RadioTxHooks::holdsRadio(txQueue.getFront())) {
-        if (logDefer) {
+        if (meshCoreDeferralWantsLog())
             LOG_DEBUG("MeshCore TX deferred: radio held for a beacon");
-            lastDeferLogMs = millis();
-        }
         channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
         return;
     }
     // A permanent refusal would otherwise retry the same frame forever.
     if (!meshCoreTxPossible()) {
-        meshCoreRepeater.dropPendingFrame();
+        dropUnsendableMeshCoreFrame();
         return;
     }
     // Over the duty cycle the frame waits for the window to free up; one that waits too long expires on its own (a relay
     // after its dupe window, an own frame after MeshCoreRepeater::OWN_EXPIRY_MS).
     if (!meshCoreWithinDutyCycle()) {
-        if (logDefer) {
+        if (meshCoreDeferralWantsLog())
             LOG_DEBUG("MeshCore TX deferred: duty cycle");
-            lastDeferLogMs = millis();
-        }
         channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
         return;
     }
-
-    // The scan and the transmit it decides are one sequence: a readout landing between them would clear the flags the
-    // transmit sets up. The lock is recursive, so canSendImmediately() and the scan re-enter it.
-    RadioSequence seq(this);
     // A radio that is receiving (or not ready) holds every frame until that reception ends, plus one slot draw.
-    if (!isReceiving || !canSendImmediately()) {
-        meshCoreRepeater.deferRadio++;
-        channel.onGateHeld();
-        if (logDefer) {
-            LOG_DEBUG("MeshCore TX deferred: radio busy");
-            lastDeferLogMs = millis();
-        }
-        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs()); // the fallback, should no reception end
-        channel.waitForRxEnd();
+    if (holdMeshCoreWhileRadioBusy(now))
         return;
-    }
 
+    // An ADVERT's signature is checked here, outside the radio sequence: it takes long enough to starve the RX readout.
     uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
-    size_t len = meshCoreRepeater.takePendingFrame(frame, sizeof(frame)); // checks an ADVERT's signature, radio listening
+    const size_t len = meshCoreRepeater.takePendingFrame(frame, sizeof(frame));
     if (len == 0)
         return;
     const bool own = meshCoreRepeater.pendingIsOwn();
-
-    // cad.ceiling: a frame a busy channel has held back that long goes out without listening. The gate above still held it
-    // while a reception was in progress.
+    // cad.ceiling: a frame a busy channel has held back that long goes out without listening.
     const bool forced = channel.ceilingReached(now, meshCoreRepeater.pendingLbtSinceMs());
-    (void)takeCadScanFailure();              // a Meshtastic scan's failure is not ours to act on
-    cadPeakOverride = meshCoreCad.lbtPeak(); // the adaptive CAD's detPeak, for this scan only
-    const bool channelBusy = !forced && isChannelActive();
-    cadPeakOverride = 0;
-    if (channelBusy) {
-        // A busy verdict: the frame keeps its place in the queue (takePendingFrame copies, not clears) and everything waits
-        // for the reception this most likely was.
-        meshCoreRepeater.deferChannel++;
-        meshCoreRepeater.notePendingRefused(now);
-        channel.onRefused(now, getPacketTime(MeshCoreRepeater::MAX_FRAME_LEN, false) + 100);
-        // A minute of nothing but refusals: the detector, not the channel, is the likelier cause (ZephCore 1.19.0).
-        if (channel.takeStarvation(now))
-            meshCoreCad.onTxStarved();
-        if (logDefer) {
-            LOG_DEBUG("MeshCore TX deferred: channel busy");
-            lastDeferLogMs = millis();
-        }
-        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
-        channel.waitForRxEnd();
-        // Not startReceive(): after a CAD detect the chip is already listening to the frame the scan found, and a
-        // standby here would abort it. rearmReceive() adopts that RX.
-        rearmReceive();
+    if (!scanAndSendMeshCoreFrame(frame, len, now, forced))
         return;
-    }
-    // A failed scan is no verdict, and MeshCore never transmits without one. It is a driver error, not a busy channel: the
-    // frame is retried in place one slot draw later, and the streak and cad.ceiling are left alone (ZephCore 1.19.0).
-    if (!forced && takeCadScanFailure()) {
-        channel.onCadError();
-        if (logDefer) {
-            LOG_WARN("MeshCore TX deferred: channel scan failed");
-            lastDeferLogMs = millis();
-        }
-        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
-        if (!isSending())
-            startReceive(); // the failed scan left the radio in standby
-        return;
-    }
-    // A clear scan leaves the radio in standby, ready to transmit. A forced send skips the scan, so it leaves RX here.
-    if (forced)
-        setStandby();
-    // The scan or the standby can dispatch a pending radio event that starts a Meshtastic TX: leave that one alone.
-    if (isSending())
-        return;
-    if (!sendRawFrame(frame, len)) {
-        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
-        startReceive(); // the radio is in standby
-        return;
-    }
+
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    // Outside the radio sequence: the companion's lock is taken before the radio's, never inside it.
     if (own) {
         meshCoreCompanion.noteOnAir(frame, len);
         wakeMeshCoreRelay(); // its ACK wait may be shorter than the thread's current sleep
@@ -1224,6 +1205,64 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     if (!own)
         meshCoreRepeater.markRelayed();
     meshCoreRepeater.clearPendingFrame();
+}
+
+bool RadioLibInterface::scanAndSendMeshCoreFrame(const uint8_t *frame, size_t len, uint32_t now, bool forced)
+{
+    MeshCoreChannelAccess &channel = meshCoreRepeater.channelAccess();
+    // The scan and the transmit it decides are one sequence: a readout landing between them would clear the flags the
+    // transmit sets up. The radio is asked again, as a reception may have started since the gate.
+    RadioSequence seq(this);
+    if (holdMeshCoreWhileRadioBusy(now))
+        return false;
+
+    (void)takeCadScanFailure();              // a Meshtastic scan's failure is not ours to act on
+    cadPeakOverride = meshCoreCad.lbtPeak(); // the adaptive CAD's detPeak, for this scan only
+    const bool channelBusy = !forced && isChannelActive();
+    cadPeakOverride = 0;
+    if (channelBusy) {
+        // A busy verdict: the frame keeps its place in the queue (takePendingFrame copies, not clears) and everything waits
+        // for the reception this most likely was.
+        meshCoreRepeater.deferChannel++;
+        meshCoreRepeater.notePendingRefused(now);
+        channel.onRefused(now, getPacketTime(MeshCoreRepeater::MAX_FRAME_LEN, false) + 100);
+        // A minute of nothing but refusals: the detector, not the channel, is the likelier cause (ZephCore 1.19.0).
+        if (channel.takeStarvation(now)) {
+            meshCoreCad.onTxStarved();
+            meshCoreConfig.cadOffset = meshCoreCad.offset(); // a settings change must not undo it before it is saved
+        }
+        if (meshCoreDeferralWantsLog())
+            LOG_DEBUG("MeshCore TX deferred: channel busy");
+        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        channel.waitForRxEnd(now);
+        // Not startReceive(): after a CAD detect the chip is already listening to the frame the scan found, and a
+        // standby here would abort it. rearmReceive() adopts that RX.
+        rearmReceive();
+        return false;
+    }
+    // A failed scan is no verdict, and MeshCore never transmits without one. It is a driver error, not a busy channel: the
+    // frame is retried in place one slot draw later, and the streak and cad.ceiling are left alone (ZephCore 1.19.0).
+    if (!forced && takeCadScanFailure()) {
+        channel.onCadError();
+        if (meshCoreDeferralWantsLog())
+            LOG_WARN("MeshCore TX deferred: channel scan failed");
+        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        if (!isSending())
+            startReceive(); // the failed scan left the radio in standby
+        return false;
+    }
+    // A clear scan leaves the radio in standby, ready to transmit. A forced send skips the scan, so it leaves RX here.
+    if (forced)
+        setStandby();
+    // The scan or the standby can dispatch a pending radio event that starts a Meshtastic TX: leave that one alone.
+    if (isSending())
+        return false;
+    if (!sendRawFrame(frame, len)) {
+        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        startReceive(); // the radio is in standby
+        return false;
+    }
+    return true;
 }
 #else
 void RadioLibInterface::maybeSendMeshCoreFrame() {}

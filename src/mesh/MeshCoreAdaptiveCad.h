@@ -29,6 +29,8 @@ class MeshCoreCadRadio
     virtual ProbeResult cadProbe(uint8_t peak) = 0;
     /** The longest RX a busy probe hands over to; 0 = no CAD-to-RX here, so no probing. */
     virtual uint32_t cadProbeRxMs() = 0;
+    /** The time now: a busy probe's RX is dated from the end of its CAD, which takes a while. */
+    virtual uint32_t clockMs() = 0;
     /** Block for ms: the RSSI start-up dip is waited out before a reading is confirmed. */
     virtual void pauseMs(uint32_t ms) = 0;
 
@@ -36,12 +38,21 @@ class MeshCoreCadRadio
     ~MeshCoreCadRadio() = default;
 };
 
-/**
- * The MeshCore listen-before-talk CAD's detPeak, learnt (ZephCore 1.19.0 adaptive CAD): every probe interval one
- * noise-floor sample is taken and, on a quiet channel, one CAD probe runs on it; a busy probe is resolved by what the RX it
- * handed over to heard, and the controller moves the offset from the radio's base on those verdicts. Meshtastic's CAD is
- * not touched.
- */
+/** Tells a changed modem from the first sight of it: what was learnt belongs to one spreading factor and bandwidth. */
+class MeshCoreCadModemWatch
+{
+  public:
+    enum Change { SAME, FIRST_SEEN, CHANGED };
+    /** basePeak 0 = no adaptive CAD at these settings, which is neither a first sight nor a change. */
+    Change note(uint8_t spreadingFactor, float bandwidthKHz, uint8_t basePeak);
+
+  private:
+    uint8_t sf = 0;
+    float bw = 0;
+    uint8_t base = 0;
+};
+
+/** The MeshCore LBT's detPeak, learnt from noise-floor samples and CAD probes (ZephCore 1.19.0). */
 class MeshCoreAdaptiveCad : private MeshCoreCadHw
 {
   public:
@@ -96,7 +107,7 @@ class MeshCoreAdaptiveCad : private MeshCoreCadHw
     /** Take one floor sample; true with *rssi set when a full one landed. */
     bool sampleFloor(uint32_t nowMs, int *rssi);
     bool readMedian(int16_t *median);
-    void probe(uint32_t nowMs);
+    void probe();
     uint32_t msUntilNextStep(uint32_t nowMs) const;
     uint8_t peakAt(int8_t level);
 

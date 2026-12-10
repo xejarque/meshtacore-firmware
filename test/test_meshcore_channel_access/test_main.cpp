@@ -150,13 +150,31 @@ void test_deferral_takes_the_reception_end_once()
 {
     MeshCoreChannelAccess a;
     a.noteRxEnd(500);
-    a.waitForRxEnd();
+    a.waitForRxEnd(600);
     TEST_ASSERT_TRUE(a.waitingForRxEnd());
     TEST_ASSERT_FALSE(a.takeRxEnd());
     a.noteRxEnd(900);
     TEST_ASSERT_TRUE(a.takeRxEnd());
     TEST_ASSERT_FALSE(a.takeRxEnd());
     TEST_ASSERT_FALSE(a.waitingForRxEnd());
+}
+
+// The readout task stamps a frame when it ends but delivers it later. One that ended before the refusal is not the
+// reception being waited for: taking it would date the retry from before the busy verdict and retry too early.
+void test_a_reception_delivered_late_does_not_end_the_wait()
+{
+    MeshCoreChannelAccess a;
+    a.onRefused(1000, 500);
+    a.waitForRxEnd(1000);
+    a.noteRxEnd(990);
+    TEST_ASSERT_FALSE(a.takeRxEnd());
+    TEST_ASSERT_TRUE(a.waitingForRxEnd());
+    a.noteRxEnd(1200);
+    TEST_ASSERT_TRUE(a.takeRxEnd());
+
+    char status[160];
+    a.formatStatus(status, sizeof(status), 2000, 36, 4);
+    TEST_ASSERT_NOT_NULL(strstr(status, "rx:1 ")); // the late one did not use up the busy window
 }
 
 // The time since the last reception ended dates a retry; none at all, or one older than 2 s, counts as now.
@@ -174,7 +192,7 @@ void test_time_since_the_reception_end_ignores_stale_stamps()
 void test_a_clear_send_ends_the_wait_for_a_reception()
 {
     MeshCoreChannelAccess a;
-    a.waitForRxEnd();
+    a.waitForRxEnd(50);
     a.onSent(100, false);
     a.noteRxEnd(200);
     TEST_ASSERT_FALSE(a.takeRxEnd());
@@ -264,6 +282,7 @@ void setup()
     RUN_TEST(test_hold_ends_when_reached_across_the_clock_wrap);
     RUN_TEST(test_no_hold_after_25_days_without_a_refusal);
     RUN_TEST(test_deferral_takes_the_reception_end_once);
+    RUN_TEST(test_a_reception_delivered_late_does_not_end_the_wait);
     RUN_TEST(test_time_since_the_reception_end_ignores_stale_stamps);
     RUN_TEST(test_a_clear_send_ends_the_wait_for_a_reception);
     RUN_TEST(test_ceiling_counts_from_the_first_refusal);

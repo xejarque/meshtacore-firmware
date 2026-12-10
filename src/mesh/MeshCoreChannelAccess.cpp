@@ -11,6 +11,11 @@ inline uint32_t elapsed(uint32_t startMs, uint32_t nowMs)
 {
     return nowMs - startMs;
 }
+
+inline bool isBefore(uint32_t aMs, uint32_t bMs)
+{
+    return static_cast<int32_t>(aMs - bMs) < 0;
+}
 } // namespace
 
 void MeshCoreChannelAccess::noteRxEnd(uint32_t endMs)
@@ -18,7 +23,7 @@ void MeshCoreChannelAccess::noteRxEnd(uint32_t endMs)
     rxEndMs = endMs;
     haveRxEnd = true;
     rxSeq++;
-    if (busyWindowOpen) {
+    if (busyWindowOpen && !isBefore(endMs, busyAtMs)) {
         busyWindowOpen = false;
         if (elapsed(busyAtMs, endMs) <= busyWindowMs)
             bump(rxAfterBusy); // the busy verdict was a packet we then received
@@ -58,6 +63,9 @@ uint32_t MeshCoreChannelAccess::holdRemainingMs(uint32_t nowMs) const
 bool MeshCoreChannelAccess::takeRxEnd()
 {
     if (!waitRxEnd || rxSeq == rxSeqSeen)
+        return false;
+    rxSeqSeen = rxSeq;
+    if (isBefore(rxEndMs, waitSinceMs))
         return false;
     waitRxEnd = false;
     return true;

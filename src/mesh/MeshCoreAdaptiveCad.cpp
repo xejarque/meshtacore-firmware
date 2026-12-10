@@ -17,16 +17,31 @@ bool reached(uint32_t nowMs, uint32_t atMs)
 }
 } // namespace
 
+MeshCoreCadModemWatch::Change MeshCoreCadModemWatch::note(uint8_t spreadingFactor, float bandwidthKHz, uint8_t basePeak)
+{
+    if (basePeak == 0)
+        return SAME;
+    const Change change = base == 0                                                         ? FIRST_SEEN
+                          : spreadingFactor != sf || bandwidthKHz != bw || basePeak != base ? CHANGED
+                                                                                            : SAME;
+    sf = spreadingFactor;
+    bw = bandwidthKHz;
+    base = basePeak;
+    return change;
+}
+
 MeshCoreAdaptiveCad::MeshCoreAdaptiveCad(MeshCoreCadRadio &radio) : radio(radio), controller(*this) {}
 
 void MeshCoreAdaptiveCad::configure(bool autoEnabled, int8_t offset, uint8_t probeSecs, uint8_t busycapPct, uint8_t storedBase)
 {
+    // A move not saved yet survives a settings change that leaves the offset alone.
+    const bool unsaved = offsetChanged && offset == programmedOffset;
     configured = false; // the configure call programs the offset, which is no change to persist
     controller.configure(autoEnabled, offset, busycapPct, storedBase);
     configured = true;
     // A re-anchored or clamped offset differs from the stored one, and that is worth persisting.
     const uint8_t base = radio.cadBasePeak(); // 0 until the modem is set: nothing is re-anchored against it then
-    offsetChanged = controller.offset() != offset || (storedBase != 0 && base != 0 && storedBase != base);
+    offsetChanged = unsaved || controller.offset() != offset || (storedBase != 0 && base != 0 && storedBase != base);
     probeIntervalSecs = probeSecs;
 }
 
@@ -78,7 +93,7 @@ uint32_t MeshCoreAdaptiveCad::tick(uint32_t nowMs)
     // One probe in flight at a time: a second CAD would abort the first one's RX. No CAD-to-RX, no ground truth: an
     // unresolvable busy would read as no false positive at every level and walk the staircase to the sensitive rail.
     if (quiet && !controller.hasPending() && radio.cadProbeRxMs() != 0)
-        probe(nowMs);
+        probe();
     return msUntilNextStep(nowMs);
 }
 
@@ -146,7 +161,7 @@ bool MeshCoreAdaptiveCad::readMedian(int16_t *median)
     return true;
 }
 
-void MeshCoreAdaptiveCad::probe(uint32_t nowMs)
+void MeshCoreAdaptiveCad::probe()
 {
     const int8_t level = controller.pickProbeLevel();
     const MeshCoreCadRadio::ProbeResult result = radio.cadProbe(peakAt(level));
@@ -156,7 +171,7 @@ void MeshCoreAdaptiveCad::probe(uint32_t nowMs)
     controller.recordProbe(level, busy);
     if (busy) {
         probeOutcome = MeshCoreCadController::UNRESOLVED;
-        controller.setPending(level, nowMs + radio.cadProbeRxMs() + PROBE_SLACK_MS);
+        controller.setPending(level, radio.clockMs() + radio.cadProbeRxMs() + PROBE_SLACK_MS);
         return;
     }
     controller.adapt();

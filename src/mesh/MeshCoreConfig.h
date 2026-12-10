@@ -83,7 +83,7 @@ struct MeshCoreConfig {
 
     static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0;  // twin.guard off: damaged flood copies are forwarded again
     static constexpr uint8_t FLAG_CAD_AUTO_OFF = 1 << 1;    // cad.auto off: probes are counted but the offset does not move
-    static constexpr uint8_t FLAG_CAD_PROBE_OFF = 1 << 2;   // no CAD probes (the noise floor is still sampled)
+    static constexpr uint8_t FLAG_CAD_PROBE_OFF = 1 << 2;   // no CAD probes, nor the noise-floor samples they ride on
     static constexpr uint8_t FLAG_CAD_BUSYCAP_OFF = 1 << 3; // no airtime cap on the probe busy rate
     bool twinGuardEnabled() const { return (flags & FLAG_TWIN_GUARD_OFF) == 0; }
     bool cadAutoEnabled() const { return (flags & FLAG_CAD_AUTO_OFF) == 0; }
@@ -131,8 +131,8 @@ struct MeshCoreConfig {
 
     // Image layout: magic, version, relay, advert hours, path hash size, flood max, unscoped, advert, then a CRC-32
     // (little-endian) over the first BODY_LEN bytes. Version 3 adds the drop mask, the advert gap and the hop rate;
-    // version 4 the cad.ceiling, the flags and the adaptive CAD's offset, probe interval, busy cap and base. Version 1 stopped
-    // after the advert hours, 2 after the flood limits and 3 after the hop rate; all are still read.
+    // version 4 the cad.ceiling, the flags and the adaptive CAD settings. All older versions are still read, and a config
+    // using nothing version 4 added is written as version 3 so that older firmware can read it.
     static constexpr uint8_t MAGIC[3] = {'M', 'C', 'F'};
     static constexpr uint8_t VERSION = 4;
     static constexpr size_t BODY_LEN_V1 = 6;
@@ -142,13 +142,18 @@ struct MeshCoreConfig {
     static constexpr size_t IMAGE_LEN = BODY_LEN + 4;
     static constexpr size_t IMAGE_LEN_V1 = BODY_LEN_V1 + 4;
 
-    /// Write the image of c into out. Returns IMAGE_LEN, or 0 if cap is too small.
+    /// True when a field version 4 added is away from its default.
+    bool needsVersion4() const { return cadCeilingSecs || flags || cadOffset || cadProbeSecs || cadBusycapPct || cadBase; }
+
+    /// Write the image of c into out. Returns its length, or 0 if cap is below IMAGE_LEN.
     static size_t encode(const MeshCoreConfig &c, uint8_t *out, size_t cap)
     {
         if (cap < IMAGE_LEN)
             return 0;
+        const bool v4 = c.needsVersion4();
+        const size_t bodyLen = v4 ? BODY_LEN : BODY_LEN_V3;
         memcpy(out, MAGIC, sizeof(MAGIC));
-        out[3] = VERSION;
+        out[3] = v4 ? VERSION : 3;
         out[4] = (uint8_t)c.relay;
         out[5] = c.advertHours;
         out[6] = c.pathHashSize;
@@ -158,16 +163,18 @@ struct MeshCoreConfig {
         out[10] = c.dropMask;
         out[11] = c.advertGapMin;
         out[12] = c.hopRatePerMin;
-        out[13] = c.cadCeilingSecs;
-        out[14] = c.flags;
-        out[15] = (uint8_t)c.cadOffset;
-        out[16] = c.cadProbeSecs;
-        out[17] = c.cadBusycapPct;
-        out[18] = c.cadBase;
-        const uint32_t crc = crc32Buffer(out, BODY_LEN);
+        if (v4) {
+            out[13] = c.cadCeilingSecs;
+            out[14] = c.flags;
+            out[15] = (uint8_t)c.cadOffset;
+            out[16] = c.cadProbeSecs;
+            out[17] = c.cadBusycapPct;
+            out[18] = c.cadBase;
+        }
+        const uint32_t crc = crc32Buffer(out, bodyLen);
         for (size_t i = 0; i < 4; i++)
-            out[BODY_LEN + i] = (uint8_t)(crc >> (8 * i));
-        return IMAGE_LEN;
+            out[bodyLen + i] = (uint8_t)(crc >> (8 * i));
+        return bodyLen + 4;
     }
 
     /// Read an image written by encode(). Returns false, and leaves *c untouched, for a wrong length, magic, version,

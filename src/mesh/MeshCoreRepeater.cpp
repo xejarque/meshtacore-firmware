@@ -355,6 +355,10 @@ void MeshCoreRepeater::processFrame(const uint8_t *raw, size_t len, float snr, u
     // A flood that never got its turn is worthless once its dupe window is over: free its slot.
     expireStale();
 
+    // A copy of a flood we forward is contention measured on air, however deep it has travelled since.
+    const uint32_t hash = hashFrame(raw, len, info);
+    contention.recordDupeIfTracked(hash, Time::getMillis());
+
     if (const char *tooDeep = floodDepthVerdict(info)) {
         LOG_DEBUG("MeshCore: %s flood past its limit (%u hops), drop", tooDeep, info.path_hash_count);
         rxDropped++;
@@ -375,10 +379,8 @@ void MeshCoreRepeater::processFrame(const uint8_t *raw, size_t len, float snr, u
     if (info.payload_type == MC_PAYLOAD_TYPE_ADVERT && isOwnIdentity(&raw[info.header_len], MC_PUB_KEY_SIZE))
         return;
 
-    uint32_t hash = hashFrame(raw, len, info);
     if (wasRecentlySeen(hash)) {
         rxDup++;
-        contention.recordDupeIfTracked(hash, Time::getMillis()); // a copy of a flood we forward: contention, measured on air
         return;
     }
 

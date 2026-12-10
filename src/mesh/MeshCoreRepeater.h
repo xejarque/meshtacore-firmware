@@ -163,8 +163,8 @@ class MeshCoreRepeater
     /** The relay's listen-before-talk state: hold, reception ends, streak and counters. */
     MeshCoreChannelAccess &channelAccess() { return channel; }
 
-    // How long past its cad.ceiling a refused flood is still kept, so the forced send gets its turn.
-    static constexpr uint32_t CEILING_SEND_GRACE_MS = 2000;
+    // How long past its cad.ceiling a refused flood is kept: attempts can be a long reception plus a 64-slot draw apart.
+    static constexpr uint32_t CEILING_SEND_GRACE_MS = 30000;
 
     // An own frame (advert, reply) that has waited this long past its due time, held back by the duty cycle or a busy channel,
     // is dropped: it is stale by then, and a queue full of them would leave no slot for relaying.

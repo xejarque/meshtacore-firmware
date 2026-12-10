@@ -897,16 +897,73 @@ void test_refused_relay_outlives_the_dupe_window_until_its_ceiling()
     TEST_ASSERT_TRUE(repeater.takePendingFrame(out, sizeof(out)) > 0);
     repeater.notePendingRefused(Time::getMillis());
 
+    // Hearing it again queues nothing new; it only gives the relay the chance to expire what is stale.
     Time::advanceTestMillis(15000); // the ceiling is reached
-    uint8_t other[64];
-    const size_t otherLen = makeFloodFrame(other, kTxtMsg, 2, 1, 0x10, 0x20);
-    repeater.handleReceivedFrame(other, otherLen, 5, kAirtimeMs);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
     TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
 
-    Time::advanceTestMillis(MeshCoreRepeater::CEILING_SEND_GRACE_MS + 1000);
-    const size_t thirdLen = makeFloodFrame(other, kTxtMsg, 2, 1, 0x10, 0x30);
-    repeater.handleReceivedFrame(other, thirdLen, 5, kAirtimeMs);
-    TEST_ASSERT_EQUAL_UINT32(1, repeater.txDropped); // only the refused one: the second is inside its own window
+    Time::advanceTestMillis(MeshCoreRepeater::CEILING_SEND_GRACE_MS - 1000);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
+
+    Time::advanceTestMillis(2000);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.txDropped);
+}
+
+// A copy too deep to forward is still a node on air that heard our flood: it counts for the contention window.
+void test_copies_past_the_hop_limit_count_as_contention()
+{
+    MeshCoreRepeater repeater;
+    repeater.setTwinGuard(false); // the originals differ in one payload byte
+    repeater.setFloodLimits(3, 3, 3);
+    uint8_t buf[64];
+
+    for (int n = 0; n < 4; n++) {
+        size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, (uint8_t)(0x40 + n));
+        repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+        for (int d = 0; d < 3; d++) {
+            len = makeFloodFrame(buf, kTxtMsg, 5, 1, (uint8_t)(0x30 + d), (uint8_t)(0x40 + n));
+            repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+        }
+        repeater.clearPendingFrame();
+        Time::advanceTestMillis(11000);
+    }
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 3.0f, repeater.contentionEstimate());
+}
+
+// twin.guard end to end: once a flood has been forwarded and heard again, a copy one bit off is not a new packet.
+void test_a_damaged_copy_of_a_forwarded_flood_is_not_relayed()
+{
+    MeshCoreRepeater repeater;
+    uint8_t buf[64];
+    const size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, 0x10, 32);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    repeater.clearPendingFrame();
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+
+    buf[len - 1] ^= 0x01;
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.twinsRefused);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+}
+
+// A signature check accepts forgeries under a small-order key, so such an advert is dropped without running one.
+void test_an_advert_under_a_small_order_key_is_not_relayed()
+{
+    MeshCoreRepeater repeater;
+    uint8_t buf[160];
+    const size_t len = makeAdvertFlood(buf, 0, 0x10);
+    uint8_t *pub = &buf[2];
+    memset(pub, 0, 32);
+    pub[0] = 0x01; // the identity point
+    const uint32_t checksBefore = MeshCoreRepeater::advertSignatureChecks;
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+
+    Time::advanceTestMillis(1000);
+    uint8_t out[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.takePendingFrame(out, sizeof(out)));
+    TEST_ASSERT_EQUAL_UINT32(checksBefore, MeshCoreRepeater::advertSignatureChecks);
 }
 
 // An own frame held back past its due time (duty cycle, busy channel) is not kept for ever: a queue full of them would leave
@@ -1828,6 +1885,24 @@ void test_trace_revisiting_us_is_forwarded_twice()
     TEST_ASSERT_FALSE(repeater.hasPendingFrame());
 }
 
+// A list naming us more than four times would bounce between two repeaters for its whole length (ZephCore 1.19.0).
+void test_trace_naming_us_more_than_four_times_is_not_forwarded()
+{
+    MeshCoreRepeater repeater;
+    giveIdentity(repeater);
+    const uint8_t us = repeater.getIdentityPub()[0];
+    const uint8_t hashes[5] = {us, us, us, us, us};
+    uint8_t buf[64];
+
+    size_t len = makeTrace(buf, 0, hashes, 5, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+
+    len = makeTrace(buf, 0, hashes, 4, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_TRUE(repeater.hasPendingFrame());
+}
+
 // The path count has 6 bits: a 64th SNR would spill into the hash-size bits, so a full path is not forwarded.
 void test_trace_with_a_full_path_is_not_forwarded()
 {
@@ -2315,6 +2390,9 @@ void setup()
     RUN_TEST(test_stale_pending_relay_is_dropped_for_new_frame);
     RUN_TEST(test_expired_relay_is_forgotten);
     RUN_TEST(test_refused_relay_outlives_the_dupe_window_until_its_ceiling);
+    RUN_TEST(test_copies_past_the_hop_limit_count_as_contention);
+    RUN_TEST(test_a_damaged_copy_of_a_forwarded_flood_is_not_relayed);
+    RUN_TEST(test_an_advert_under_a_small_order_key_is_not_relayed);
     RUN_TEST(test_stale_own_frame_is_dropped_after_the_own_expiry);
     RUN_TEST(test_dropped_pending_frame_is_forgotten_and_not_a_contention_sample);
     RUN_TEST(test_take_pending_frame_copies_without_clearing);
@@ -2354,6 +2432,7 @@ void setup()
     RUN_TEST(test_trace_is_ignored_unless_we_are_next);
     RUN_TEST(test_trace_needs_an_identity);
     RUN_TEST(test_trace_revisiting_us_is_forwarded_twice);
+    RUN_TEST(test_trace_naming_us_more_than_four_times_is_not_forwarded);
     RUN_TEST(test_trace_with_a_full_path_is_not_forwarded);
     RUN_TEST(test_trace_with_wider_hashes);
     RUN_TEST(test_multipart_ack_is_forwarded_as_plain_ack);
