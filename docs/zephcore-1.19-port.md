@@ -203,8 +203,8 @@ creaba un `NodeDB` que añadía otra copia del nodo propio hasta llenar la base.
 | RAK3401 LR2021 (`rak3401-lr2021`) | LR2021 | 40,3 % | 92,6 % |
 | ProMicro DIY TCXO (`nrf52_promicro_diy_tcxo`) | LR2021 | 39,5 % | 86,2 % |
 | Heltec V3 (`heltec-v3`) | SX1262 (ESP32-S3) | 55,6 % | 67,3 % |
-
-Faltan por confirmar `cutretech-esp32s3-lr2021` y `meshnology_w12`, que se están compilando.
+| CutreTech (`cutretech-esp32s3-lr2021`) | LR2021 (ESP32-S3) | 2,2 % | 65,0 % |
+| Meshnology W12 (`meshnology_w12`) | ESP32-S3 | 59,0 % | 36,5 % |
 
 ## Por qué funciona mejor que antes
 
