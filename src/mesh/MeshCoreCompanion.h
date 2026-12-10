@@ -662,6 +662,8 @@ class MeshCoreCompanion
     }
     /// Tell the client how a direct message ended, as if the contact itself had answered. relayNode >= 0 marks a relay.
     void reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode = -1);
+    /// Hand a delivery report to the client, whoever it speaks for.
+    static void deliverReport(meshtastic_MeshPacket *p);
     /// An empty slot to wait in; when all are taken the oldest one gives way and is reported failed.
     PendingAck &claimPendingSlot();
     /// A repeater re-flooded the channel text with this frame hash: report it delivered.

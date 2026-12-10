@@ -986,13 +986,37 @@ class CaptureRouter : public Router
         iface.reset(r);
     }
 
+    // As Router::perhapsHandleReceived: a received packet carrying our own number is taken for an echo and goes nowhere.
     void enqueueReceivedMessage(meshtastic_MeshPacket *p) override
     {
-        received.push_back(*p);
+        if (!isFromUs(p))
+            received.push_back(*p);
         packetPool.release(p);
     }
 
     std::vector<meshtastic_MeshPacket> received;
+};
+
+// Stands where RoutingModule stands for what is delivered locally: what reaches it is what reaches the client.
+class LocalRoutingCapture : public MeshModule
+{
+  public:
+    explicit LocalRoutingCapture(std::vector<meshtastic_MeshPacket> &into) : MeshModule("localRouting"), into(into)
+    {
+        isPromiscuous = true;
+    }
+
+  protected:
+    bool wantPacket(const meshtastic_MeshPacket *p) override { return p->decoded.portnum == meshtastic_PortNum_ROUTING_APP; }
+
+    ProcessMessage handleReceived(const meshtastic_MeshPacket &mp) override
+    {
+        into.push_back(mp);
+        return ProcessMessage::CONTINUE;
+    }
+
+  private:
+    std::vector<meshtastic_MeshPacket> &into;
 };
 
 class CaptureRadio : public RadioInterface
@@ -1038,6 +1062,7 @@ struct DirectSetup {
     NodeDB *previousNodeDB = nodeDB;
     Router *previousRouter = router;
     CaptureRouter capture;
+    LocalRoutingCapture localRouting{capture.received};
     MeshCoreCompanion c;
     CaptureRadio radio;
     uint8_t pubA[32] = {};

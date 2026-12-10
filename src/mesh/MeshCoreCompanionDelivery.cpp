@@ -79,7 +79,17 @@ void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, mesh
     if (relayNode >= 0)
         p->relay_node = (uint8_t)relayNode;
     p->transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
-    router->enqueueReceivedMessage(p);
+    deliverReport(p);
+}
+
+void MeshCoreCompanion::deliverReport(meshtastic_MeshPacket *p)
+{
+    // A report in our own name ("a repeater has it") would be dropped as an echo if it came in as received, so it is
+    // delivered locally, as the router delivers its implicit ACKs.
+    if (!isFromUs(p))
+        router->enqueueReceivedMessage(p);
+    else if (router->sendLocal(p) == ERRNO_SHOULD_RELEASE)
+        packetPool.release(p);
 }
 
 MeshCoreCompanion::PendingAck &MeshCoreCompanion::claimPendingSlot()
