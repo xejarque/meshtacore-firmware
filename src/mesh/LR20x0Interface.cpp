@@ -1109,7 +1109,7 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
     // RADIOLIB_LR2021_CAD_EXIT_MODE_RX is 0x02, which the chip refuses with a processing error (-706), so no scan runs.
     static constexpr uint8_t CAD_EXIT_MODE_RX = 0x01;
     ChannelScanConfig_t cfg = {.cad = {.symNum = symNum,
-                                       .detPeak = detPeak,
+                                       .detPeak = cadDetPeakOr(detPeak),
                                        // ignored: SetLoraCadParams has no det_min - that byte carries
                                        // pnr_delta, which scanChannel() takes from lora.fastCad below
                                        .detMin = RADIOLIB_LR2021_CAD_PARAM_DEFAULT,

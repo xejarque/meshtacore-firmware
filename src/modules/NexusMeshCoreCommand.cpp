@@ -906,6 +906,77 @@ static void setTwinGuard(RadioLibInterface &radio, const char *arg, bool signatu
         warnIfUnsigned(signatureRequired, reply, replyLen);
 }
 
+// A setting that takes a number, OFF or DEFAULT. False when word is none of them, or the number fails valid().
+struct NumberOrSwitch {
+    uint8_t value = 0;
+    bool useDefault = false; // DEFAULT; OFF is value 0
+};
+static bool parseNumberOrSwitch(const char *word, bool (*valid)(uint32_t), NumberOrSwitch *out)
+{
+    uint32_t n = 0;
+    if (strcasecmp(word, "DEFAULT") == 0)
+        out->useDefault = true;
+    else if (strcasecmp(word, "OFF") == 0)
+        out->value = 0;
+    else if (parseWholeNumber(word, &n) && valid(n))
+        out->value = (uint8_t)n;
+    else
+        return false;
+    return true;
+}
+
+// Reads a signed whole number from word (the CAD offset goes below zero).
+static bool parseSignedNumber(const char *word, int32_t *value)
+{
+    char *end = nullptr;
+    const long parsed = strtol(word, &end, 10);
+    if (end == word || *end != '\0')
+        return false;
+    *value = (int32_t)parsed;
+    return true;
+}
+
+// Applies one CAD subcommand. False when it is not one, or its value is out of range.
+static bool applyAdaptiveCad(RadioLibInterface &radio, const char *what, const char *value)
+{
+    NumberOrSwitch setting;
+    int32_t offset = 0;
+    if (strcasecmp(what, "AUTO") == 0 && (strcasecmp(value, "ON") == 0 || strcasecmp(value, "OFF") == 0))
+        radio.setMeshCoreCadAuto(strcasecmp(value, "ON") == 0);
+    else if (strcasecmp(what, "OFFSET") == 0 && parseSignedNumber(value, &offset) && MeshCoreConfig::validCadOffset(offset))
+        radio.setMeshCoreCadOffset((int8_t)offset);
+    else if (strcasecmp(what, "PROBE") == 0 && parseNumberOrSwitch(value, MeshCoreConfig::validCadProbeSecs, &setting))
+        radio.setMeshCoreCadProbeSecs(setting.value, setting.useDefault);
+    else if (strcasecmp(what, "BUSYCAP") == 0 && parseNumberOrSwitch(value, MeshCoreConfig::validCadBusycap, &setting))
+        radio.setMeshCoreCadBusycap(setting.value, setting.useDefault);
+    else if (strcasecmp(what, "RESET") == 0 && value[0] == '\0')
+        radio.resetMeshCoreCad();
+    else
+        return false;
+    return true;
+}
+
+/// CAD [AUTO ON|OFF | OFFSET -8..12 | PROBE 10-255|OFF|DEFAULT | BUSYCAP 1-90|OFF|DEFAULT | RESET]: the adaptive CAD of
+/// MeshCore's listen-before-talk (ZephCore `cad.*`), with its learnt offset and per-level probe tallies.
+static void setAdaptiveCad(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char what[10];
+    char value[10];
+    takeWord(takeWord(arg, what, sizeof(what)), value, sizeof(value));
+    if (what[0] != '\0' && !applyAdaptiveCad(radio, what, value)) {
+        snprintf(reply, replyLen,
+                 "MESHTACORE: CAD [AUTO ON|OFF | OFFSET %d..%d | PROBE %u-255|OFF|DEFAULT | BUSYCAP 1-%u|OFF|DEFAULT | RESET]",
+                 (int)MeshCoreConfig::CAD_OFFSET_MIN, (int)MeshCoreConfig::CAD_OFFSET_MAX,
+                 (unsigned)MeshCoreConfig::MIN_CAD_PROBE_SECS, (unsigned)MeshCoreConfig::MAX_CAD_BUSYCAP_PCT);
+        return;
+    }
+    const size_t used = snprintf(reply, replyLen, "MESHTACORE: cad ");
+    if (used < replyLen)
+        radio.formatMeshCoreCadStatus(reply + used, replyLen - used);
+    if (what[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
 static void formatIdentity(const RadioLibInterface &radio, char *reply, size_t replyLen)
 {
     const MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
@@ -1527,7 +1598,7 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
                  "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
-                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
+                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...], HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
     } else if (strcasecmp(word, "INFO") == 0) {
         formatInfo(*radio, reply, replyLen);
     } else if (strcasecmp(word, "STATS") == 0) {
@@ -1584,6 +1655,8 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         formatTxDelay(*radio, reply, replyLen);
     } else if (strcasecmp(word, "TWIN") == 0) {
         setTwinGuard(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "CAD") == 0) {
+        setAdaptiveCad(*radio, rest, signatureRequired, reply, replyLen);
     } else if (strcasecmp(word, "IDENTITY") == 0 || strcasecmp(word, "ID") == 0) {
         formatIdentity(*radio, reply, replyLen);
     } else if (strcasecmp(word, "HYBRID") == 0) {
@@ -1600,8 +1673,13 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         radio->setMeshCoreFirewall(0, 0, 0); // every MeshCore drop rule off, no advert gap, no hop rate limit
         radio->setMeshCoreCadCeiling(0);
         radio->setMeshCoreTwinGuard(true);
+        radio->setMeshCoreCadAuto(true);
+        radio->setMeshCoreCadProbeSecs(0, true);
+        radio->setMeshCoreCadBusycap(0, true);
+        radio->resetMeshCoreCad();
         snprintf(reply, replyLen,
-                 "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on",
+                 "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
+                 "adaptive CAD reset",
                  (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
                  (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
         warnIfUnsigned(signatureRequired, reply, replyLen);

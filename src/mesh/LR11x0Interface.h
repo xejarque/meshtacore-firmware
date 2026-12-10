@@ -1,5 +1,6 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR11X0 != 1
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 
 // After TX_DONE the LR11x0 waits in standby for the radio thread to restart RX, which a main-loop hold can stretch by
@@ -43,6 +44,10 @@ template <class T> class LR11x0Interface : public RadioLibInterface
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     bool meshCoreTxSupported() const override { return true; }
 #endif
+
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::lr11x0(sf, (uint32_t)(bw * 1000.0f), getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::LR11X0_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::LR11X0_MAX; }
 
   protected:
     /**

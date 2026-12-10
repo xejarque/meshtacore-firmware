@@ -69,6 +69,10 @@ struct MeshCoreConfig {
     uint8_t hopRatePerMin = 0;    // frames a minute accepted from one last-hop repeater; 0 = no limit
     uint8_t cadCeilingSecs = 0;   // cad.ceiling: a frame held back by a busy channel this long goes out anyway; 0 = default
     uint8_t flags = 0;            // FLAG_* bits; 0 = the built-in behaviour
+    int8_t cadOffset = 0;         // adaptive CAD: the MeshCore LBT detPeak offset from the radio's base (CAD_OFFSET_MIN..MAX)
+    uint8_t cadProbeSecs = 0;     // seconds between a noise-floor sample and its CAD probe; 0 = default
+    uint8_t cadBusycapPct = 0;    // % of quiet-moment probes that may trip before the detector backs off; 0 = default
+    uint8_t cadBase = 0;          // the base detPeak cadOffset was learnt against; 0 = not learnt yet
 
     // cad.ceiling (ZephCore 1.18.3): seconds from a frame's first busy verdict before it is sent without listening.
     static constexpr uint8_t DEFAULT_CAD_CEILING_SECS = 15;
@@ -77,9 +81,37 @@ struct MeshCoreConfig {
     static bool validCadCeiling(uint32_t secs) { return secs >= MIN_CAD_CEILING_SECS && secs <= MAX_CAD_CEILING_SECS; }
     uint8_t effectiveCadCeilingSecs() const { return cadCeilingSecs ? cadCeilingSecs : DEFAULT_CAD_CEILING_SECS; }
 
-    static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0; // twin.guard off: damaged flood copies are forwarded again
+    static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0;  // twin.guard off: damaged flood copies are forwarded again
+    static constexpr uint8_t FLAG_CAD_AUTO_OFF = 1 << 1;    // cad.auto off: probes are counted but the offset does not move
+    static constexpr uint8_t FLAG_CAD_PROBE_OFF = 1 << 2;   // no CAD probes (the noise floor is still sampled)
+    static constexpr uint8_t FLAG_CAD_BUSYCAP_OFF = 1 << 3; // no airtime cap on the probe busy rate
     bool twinGuardEnabled() const { return (flags & FLAG_TWIN_GUARD_OFF) == 0; }
+    bool cadAutoEnabled() const { return (flags & FLAG_CAD_AUTO_OFF) == 0; }
 
+    // Adaptive CAD (ZephCore 1.19.0 cad.*).
+    static constexpr int8_t CAD_OFFSET_MIN = -8;
+    static constexpr int8_t CAD_OFFSET_MAX = 12;
+    static constexpr uint8_t DEFAULT_CAD_PROBE_SECS = 15;
+    static constexpr uint8_t MIN_CAD_PROBE_SECS = 10;
+    static constexpr uint8_t DEFAULT_CAD_BUSYCAP_PCT = 15;
+    static constexpr uint8_t MAX_CAD_BUSYCAP_PCT = 90;
+    static bool validCadOffset(int32_t offset) { return offset >= CAD_OFFSET_MIN && offset <= CAD_OFFSET_MAX; }
+    static bool validCadProbeSecs(uint32_t secs) { return secs >= MIN_CAD_PROBE_SECS && secs <= 255; }
+    static bool validCadBusycap(uint32_t pct) { return pct >= 1 && pct <= MAX_CAD_BUSYCAP_PCT; }
+    /** Seconds between probes; 0 = probing off. */
+    uint8_t effectiveCadProbeSecs() const
+    {
+        if (flags & FLAG_CAD_PROBE_OFF)
+            return 0;
+        return cadProbeSecs ? cadProbeSecs : DEFAULT_CAD_PROBE_SECS;
+    }
+    /** The busy-rate cap in %; 0 = off. */
+    uint8_t effectiveCadBusycapPct() const
+    {
+        if (flags & FLAG_CAD_BUSYCAP_OFF)
+            return 0;
+        return cadBusycapPct ? cadBusycapPct : DEFAULT_CAD_BUSYCAP_PCT;
+    }
 
     /// The ADVERT period in hours, with the built-in default filled in.
     uint8_t effectiveAdvertHours() const { return advertHours ? advertHours : DEFAULT_ADVERT_HOURS; }
@@ -99,14 +131,14 @@ struct MeshCoreConfig {
 
     // Image layout: magic, version, relay, advert hours, path hash size, flood max, unscoped, advert, then a CRC-32
     // (little-endian) over the first BODY_LEN bytes. Version 3 adds the drop mask, the advert gap and the hop rate;
-    // version 4 the cad.ceiling and the flags. Version 1 stopped after the advert hours, 2 after the flood limits and 3
+    // version 4 the cad.ceiling, the flags and the adaptive CAD's offset, probe interval, busy cap and base. Version 1 stopped after the advert hours, 2 after the flood limits and 3
     // after the hop rate; all are still read.
     static constexpr uint8_t MAGIC[3] = {'M', 'C', 'F'};
     static constexpr uint8_t VERSION = 4;
     static constexpr size_t BODY_LEN_V1 = 6;
     static constexpr size_t BODY_LEN_V2 = 10;
     static constexpr size_t BODY_LEN_V3 = 13;
-    static constexpr size_t BODY_LEN = 15;
+    static constexpr size_t BODY_LEN = 19;
     static constexpr size_t IMAGE_LEN = BODY_LEN + 4;
     static constexpr size_t IMAGE_LEN_V1 = BODY_LEN_V1 + 4;
 
@@ -128,6 +160,10 @@ struct MeshCoreConfig {
         out[12] = c.hopRatePerMin;
         out[13] = c.cadCeilingSecs;
         out[14] = c.flags;
+        out[15] = (uint8_t)c.cadOffset;
+        out[16] = c.cadProbeSecs;
+        out[17] = c.cadBusycapPct;
+        out[18] = c.cadBase;
         const uint32_t crc = crc32Buffer(out, BODY_LEN);
         for (size_t i = 0; i < 4; i++)
             out[BODY_LEN + i] = (uint8_t)(crc >> (8 * i));
@@ -180,7 +216,13 @@ struct MeshCoreConfig {
         if (version >= 4) {
             parsed.cadCeilingSecs = buf[13];
             parsed.flags = buf[14];
-            if (parsed.cadCeilingSecs != 0 && !validCadCeiling(parsed.cadCeilingSecs))
+            parsed.cadOffset = (int8_t)buf[15];
+            parsed.cadProbeSecs = buf[16];
+            parsed.cadBusycapPct = buf[17];
+            parsed.cadBase = buf[18];
+            if ((parsed.cadCeilingSecs != 0 && !validCadCeiling(parsed.cadCeilingSecs)) || !validCadOffset(parsed.cadOffset) ||
+                (parsed.cadProbeSecs != 0 && !validCadProbeSecs(parsed.cadProbeSecs)) ||
+                (parsed.cadBusycapPct != 0 && !validCadBusycap(parsed.cadBusycapPct)))
                 return false;
         }
         *c = parsed;

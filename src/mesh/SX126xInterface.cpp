@@ -875,7 +875,7 @@ template <typename T> bool SX126xInterface<T>::isChannelActive()
     const RadioLibTime_t cadRxTimeoutUsec =
         (RadioLibTime_t)getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false) * 1000;
     ChannelScanConfig_t cfg = {.cad = {.symNum = RADIOLIB_SX126X_CAD_ON_4_SYMB,
-                                       .detPeak = RADIOLIB_SX126X_CAD_PARAM_DEFAULT,
+                                       .detPeak = cadDetPeakOr(RADIOLIB_SX126X_CAD_PARAM_DEFAULT),
                                        .detMin = RADIOLIB_SX126X_CAD_PARAM_DEFAULT,
                                        .exitMode = RADIOLIB_SX126X_CAD_GOTO_RX,
                                        .timeout = cadRxTimeoutUsec,

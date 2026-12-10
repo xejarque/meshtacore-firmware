@@ -1,6 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_SX126X != 1
 
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 #include "configuration.h"
 
@@ -46,6 +47,10 @@ template <class T> class SX126xInterface : public RadioLibInterface
     float getTCXOVoltage() const { return tcxoVoltage; }
 
     float getInstantaneousRSSI() override { return lora.getRSSI(false); }
+
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::sx126x(sf, (uint32_t)(bw * 1000.0f), getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::SX126X_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::SX126X_MAX; }
 
   protected:
     float currentLimit = 140; // Higher OCP limit for SX126x PA

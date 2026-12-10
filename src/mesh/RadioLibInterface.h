@@ -5,6 +5,7 @@
 #include "concurrency/NotifiedWorkerThread.h"
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+#include "MeshCoreAdaptiveCad.h"
 #include "MeshCoreRepeater.h"
 #endif
 
@@ -467,9 +468,18 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         return failed;
     }
 
+    /** MeshCore adaptive CAD: this family's base detPeak at the current modem settings (0 = none here), and the range the
+     *  driver programs. Meshtastic's own CAD does not use them. */
+    virtual uint8_t meshCoreCadBasePeak() { return 0; }
+    virtual uint8_t meshCoreCadPeakMin() const { return 0; }
+    virtual uint8_t meshCoreCadPeakMax() const { return 0; }
+
   protected:
     /** isChannelActive(): the scan errored out, or the radio could not be put in standby for it. */
     void noteCadScanFailed() { cadScanFailed = true; }
+
+    /** The detPeak a MeshCore scan asks for (0 = none): the driver's own table otherwise. */
+    uint8_t cadDetPeakOr(uint8_t own) const { return cadPeakOverride ? cadPeakOverride : own; }
 
   public:
     /** are we actively receiving a packet (only called during receiving state)
@@ -520,6 +530,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
   private:
     bool cadScanFailed = false;
+    // Set only around MeshCore's own scans (its LBT and the adaptive CAD's probes); Meshtastic's scans run at 0.
+    uint8_t cadPeakOverride = 0;
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
 
@@ -603,6 +615,40 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     void maybeSendMeshCoreFrame();
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    /** The radio side of the MeshCore adaptive CAD. */
+    class MeshCoreCadPort : public MeshCoreCadRadio
+    {
+      public:
+        explicit MeshCoreCadPort(RadioLibInterface &radio) : radio(radio) {}
+        uint8_t cadBasePeak() override { return radio.meshCoreCadBasePeak(); }
+        uint8_t cadPeakMin() override { return radio.meshCoreCadPeakMin(); }
+        uint8_t cadPeakMax() override { return radio.meshCoreCadPeakMax(); }
+        bool idleForNoiseSample() override;
+        int readRssiBurst(int16_t *out, int n) override;
+        int noiseFloorMinDbm() override;
+        ProbeResult cadProbe(uint8_t peak) override;
+        uint32_t cadProbeRxMs() override;
+        void pauseMs(uint32_t ms) override;
+
+        /** cadHandoffRxStart of the RX the last busy probe handed over to; 0 = none. */
+        uint32_t probeHandoff = 0;
+
+      private:
+        RadioLibInterface &radio;
+    };
+    MeshCoreCadPort meshCoreCadPort{*this};
+    MeshCoreAdaptiveCad meshCoreCad{meshCoreCadPort};
+    // The base the adaptive CAD last ran against: a new one means new modem settings.
+    uint8_t meshCoreCadBaseSeen = 0;
+
+    /** One step of the adaptive CAD, from the service thread; persists a moved offset. Returns ms until the next. */
+    uint32_t meshCoreCadTick();
+    void forgetMeshCoreCadLearning(uint8_t base);
+    void persistMeshCoreCadOffset(int8_t offset, uint8_t base);
+
+    /** The RX that began at handoffStart (a CAD handoff) ended so: the probe that handed over to it is answered. */
+    void noteMeshCoreCadProbeOutcome(uint32_t handoffStart, MeshCoreCadController::ProbeOutcome outcome);
+
     /** Owns the MeshCore relay's wake-ups, apart from the radio thread's single notification slot. */
     MeshCoreRelayThread *meshCoreRelayThread = nullptr;
 
@@ -696,6 +742,17 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /// Turn the relay's twin guard on or off (damaged copies of a forwarded flood are not flooded again).
     void setMeshCoreTwinGuard(bool on);
+
+    /// Adaptive CAD settings (ZephCore cad.*): auto, the offset (-8..12), seconds between probes (0 = off, else 10..255)
+    /// and the busy cap in % (0 = off, 1..90). Each applies at once; SAVE keeps them.
+    void setMeshCoreCadAuto(bool on);
+    void setMeshCoreCadOffset(int8_t offset);
+    void setMeshCoreCadProbeSecs(uint8_t secs, bool useDefault);
+    void setMeshCoreCadBusycap(uint8_t pct, bool useDefault);
+    /// Forget the probe statistics and put the offset back to 0.
+    void resetMeshCoreCad();
+    /// `/mtcl MESHCORE CAD`: the adaptive CAD's state. Returns its length.
+    size_t formatMeshCoreCadStatus(char *buf, size_t len);
 
     /// `/mtcl MESHCORE LBT`: the relay's listen-before-talk streak and counters (ZephCore `get lbt.stats`). Returns its length.
     size_t formatMeshCoreLbtStatus(char *buf, size_t len);

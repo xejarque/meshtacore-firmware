@@ -293,6 +293,53 @@ static void test_cad_ceiling_and_flags_round_trip()
     TEST_ASSERT_TRUE(defaults.twinGuardEnabled());
 }
 
+static void test_adaptive_cad_settings_round_trip()
+{
+    MeshCoreConfig in;
+    in.cadOffset = -5;
+    in.cadProbeSecs = 30;
+    in.cadBusycapPct = 40;
+    in.cadBase = 20;
+    in.flags = MeshCoreConfig::FLAG_CAD_AUTO_OFF;
+    uint8_t image[MeshCoreConfig::IMAGE_LEN];
+    TEST_ASSERT_EQUAL_size_t(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    MeshCoreConfig out;
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_EQUAL_INT8(-5, out.cadOffset);
+    TEST_ASSERT_EQUAL_UINT8(30, out.effectiveCadProbeSecs());
+    TEST_ASSERT_EQUAL_UINT8(40, out.effectiveCadBusycapPct());
+    TEST_ASSERT_EQUAL_UINT8(20, out.cadBase);
+    TEST_ASSERT_FALSE(out.cadAutoEnabled());
+}
+
+// ZephCore's defaults: auto on, a probe every 15 s, a 15 % busy cap; the off flags turn probing and the cap off.
+static void test_adaptive_cad_defaults_and_off_flags()
+{
+    MeshCoreConfig c;
+    TEST_ASSERT_TRUE(c.cadAutoEnabled());
+    TEST_ASSERT_EQUAL_UINT8(15, c.effectiveCadProbeSecs());
+    TEST_ASSERT_EQUAL_UINT8(15, c.effectiveCadBusycapPct());
+    c.flags = MeshCoreConfig::FLAG_CAD_PROBE_OFF | MeshCoreConfig::FLAG_CAD_BUSYCAP_OFF;
+    TEST_ASSERT_EQUAL_UINT8(0, c.effectiveCadProbeSecs());
+    TEST_ASSERT_EQUAL_UINT8(0, c.effectiveCadBusycapPct());
+}
+
+static void test_out_of_range_adaptive_cad_settings_load_nothing()
+{
+    const auto rejected = [](void (*spoil)(MeshCoreConfig &)) {
+        MeshCoreConfig in;
+        spoil(in);
+        uint8_t image[MeshCoreConfig::IMAGE_LEN];
+        MeshCoreConfig::encode(in, image, sizeof(image));
+        MeshCoreConfig out;
+        return !MeshCoreConfig::decode(image, sizeof(image), &out);
+    };
+    TEST_ASSERT_TRUE(rejected([](MeshCoreConfig &c) { c.cadOffset = 13; }));
+    TEST_ASSERT_TRUE(rejected([](MeshCoreConfig &c) { c.cadOffset = -9; }));
+    TEST_ASSERT_TRUE(rejected([](MeshCoreConfig &c) { c.cadProbeSecs = 9; }));
+    TEST_ASSERT_TRUE(rejected([](MeshCoreConfig &c) { c.cadBusycapPct = 91; }));
+}
+
 // Nodes already running have a version 3 file: it loads, with the 15 s ceiling and the twin guard on.
 static void test_version_three_image_still_loads_with_the_new_defaults()
 {
@@ -352,6 +399,9 @@ void setup()
     RUN_TEST(test_cad_ceiling_and_flags_round_trip);
     RUN_TEST(test_version_three_image_still_loads_with_the_new_defaults);
     RUN_TEST(test_out_of_range_cad_ceiling_loads_nothing);
+    RUN_TEST(test_adaptive_cad_settings_round_trip);
+    RUN_TEST(test_adaptive_cad_defaults_and_off_flags);
+    RUN_TEST(test_out_of_range_adaptive_cad_settings_load_nothing);
     exit(UNITY_END());
 }
 

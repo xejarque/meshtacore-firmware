@@ -4,6 +4,7 @@
 // companion bridge. Kept out of RadioLibInterface.cpp so that file stays close to the jentastic upstream and a merge of
 // origin/main does not collide with this code. The hooks that call into it remain in RadioLibInterface.cpp.
 #include "ContentionStats.h"
+#include <math.h>
 #include "MeshCoreProtocol.h"
 #include "MeshTypes.h"
 #include "NodeDB.h"
@@ -429,6 +430,9 @@ uint32_t RadioLibInterface::meshCoreServiceTick()
 {
     ensureMeshCoreConfigLoaded();
     uint32_t next = meshCoreAdvertTick();
+    const uint32_t cadNext = meshCoreCadTick();
+    if (cadNext < next)
+        next = cadNext;
     meshCoreRepeater.serviceNeighbors();
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
     if (meshCoreRepeater.hasIdentity() && !meshCoreCompanion.hasIdentity()) {
@@ -571,6 +575,8 @@ void RadioLibInterface::applyMeshCoreConfig()
     meshCoreRepeater.setFirewall(meshCoreConfig.dropMask, meshCoreConfig.advertGapMin, meshCoreConfig.hopRatePerMin);
     meshCoreRepeater.channelAccess().setCeilingSecs(meshCoreConfig.effectiveCadCeilingSecs());
     meshCoreRepeater.setTwinGuard(meshCoreConfig.twinGuardEnabled());
+    meshCoreCad.configure(meshCoreConfig.cadAutoEnabled(), meshCoreConfig.cadOffset, meshCoreConfig.effectiveCadProbeSecs(),
+                          meshCoreConfig.effectiveCadBusycapPct(), meshCoreConfig.cadBase);
 }
 
 bool RadioLibInterface::saveMeshCoreConfig()
@@ -665,6 +671,164 @@ void RadioLibInterface::setMeshCoreTwinGuard(bool on)
     else
         meshCoreConfig.flags |= MeshCoreConfig::FLAG_TWIN_GUARD_OFF;
     applyMeshCoreConfig(); // read per packet: applies at once
+}
+
+void RadioLibInterface::setMeshCoreCadAuto(bool on)
+{
+    ensureMeshCoreConfigLoaded();
+    if (on)
+        meshCoreConfig.flags &= (uint8_t)~MeshCoreConfig::FLAG_CAD_AUTO_OFF;
+    else
+        meshCoreConfig.flags |= MeshCoreConfig::FLAG_CAD_AUTO_OFF;
+    applyMeshCoreConfig();
+}
+
+void RadioLibInterface::setMeshCoreCadOffset(int8_t offset)
+{
+    ensureMeshCoreConfigLoaded();
+    meshCoreConfig.cadOffset = offset;
+    meshCoreConfig.cadBase = meshCoreCadBasePeak(); // set against the base in use now
+    applyMeshCoreConfig();
+}
+
+void RadioLibInterface::setMeshCoreCadProbeSecs(uint8_t secs, bool useDefault)
+{
+    ensureMeshCoreConfigLoaded();
+    meshCoreConfig.flags &= (uint8_t)~MeshCoreConfig::FLAG_CAD_PROBE_OFF;
+    meshCoreConfig.cadProbeSecs = 0;
+    if (!useDefault && secs == 0)
+        meshCoreConfig.flags |= MeshCoreConfig::FLAG_CAD_PROBE_OFF;
+    else if (!useDefault)
+        meshCoreConfig.cadProbeSecs = secs;
+    applyMeshCoreConfig();
+}
+
+void RadioLibInterface::setMeshCoreCadBusycap(uint8_t pct, bool useDefault)
+{
+    ensureMeshCoreConfigLoaded();
+    meshCoreConfig.flags &= (uint8_t)~MeshCoreConfig::FLAG_CAD_BUSYCAP_OFF;
+    meshCoreConfig.cadBusycapPct = 0;
+    if (!useDefault && pct == 0)
+        meshCoreConfig.flags |= MeshCoreConfig::FLAG_CAD_BUSYCAP_OFF;
+    else if (!useDefault)
+        meshCoreConfig.cadBusycapPct = pct;
+    applyMeshCoreConfig();
+}
+
+void RadioLibInterface::resetMeshCoreCad()
+{
+    ensureMeshCoreConfigLoaded();
+    meshCoreCad.resetStats();
+    setMeshCoreCadOffset(0);
+}
+
+size_t RadioLibInterface::formatMeshCoreCadStatus(char *buf, size_t len)
+{
+    ensureMeshCoreConfigLoaded();
+    return meshCoreCad.formatStatus(buf, len);
+}
+
+uint32_t RadioLibInterface::meshCoreCadTick()
+{
+    const uint8_t base = meshCoreCadBasePeak();
+    if (base != meshCoreCadBaseSeen) {
+        if (meshCoreCadBaseSeen != 0 && base != 0)
+            forgetMeshCoreCadLearning(base);
+        meshCoreCadBaseSeen = base;
+    }
+    const uint32_t next = meshCoreCad.tick(millis());
+    if (meshCoreCad.takeOffsetChanged())
+        persistMeshCoreCadOffset(meshCoreCad.offset(), base);
+    return next;
+}
+
+void RadioLibInterface::forgetMeshCoreCadLearning(uint8_t base)
+{
+    // New modem settings: what was learnt belongs to the old ones (ZephCore resets cad on `set radio`).
+    LOG_INFO("MeshCore CAD: modem changed (base %u -> %u), offset back to 0", (unsigned)meshCoreCadBaseSeen, (unsigned)base);
+    meshCoreCad.resetStats();
+    persistMeshCoreCadOffset(0, base);
+    applyMeshCoreConfig();
+}
+
+void RadioLibInterface::persistMeshCoreCadOffset(int8_t offset, uint8_t base)
+{
+    meshCoreConfig.cadOffset = offset;
+    meshCoreConfig.cadBase = base;
+    // Only the learnt values go to flash: settings changed without SAVE stay unsaved.
+    MeshCoreConfig stored;
+    (void)loadMeshCoreConfigImage(&stored);
+    stored.cadOffset = offset;
+    stored.cadBase = base;
+    if (!saveMeshCoreConfigImage(stored))
+        LOG_WARN("MeshCore CAD: could not save the offset");
+}
+
+void RadioLibInterface::noteMeshCoreCadProbeOutcome(uint32_t handoffStart, MeshCoreCadController::ProbeOutcome outcome)
+{
+    if (handoffStart == 0 || handoffStart != meshCoreCadPort.probeHandoff)
+        return;
+    meshCoreCadPort.probeHandoff = 0;
+    meshCoreCad.noteProbeOutcome(outcome);
+}
+
+bool RadioLibInterface::MeshCoreCadPort::idleForNoiseSample()
+{
+    return radio.isReceiving && !radio.isSending() && radio.cadHandoffRxStart == 0 && radio.txQueue.empty() &&
+           !radio.isActivelyReceiving();
+}
+
+int RadioLibInterface::MeshCoreCadPort::readRssiBurst(int16_t *out, int n)
+{
+    // Reads spaced by the RSSI averaging window (datasheet: 936 us at 1 kHz), so each one is independent.
+    const uint32_t bwKHz = radio.bw > 1.0f ? (uint32_t)radio.bw : 1;
+    const uint32_t windowUs = (936 + bwKHz - 1) / bwKHz;
+    RadioSequence seq(&radio);
+    for (int i = 0; i < n; i++) {
+        if (radio.isActivelyReceiving())
+            return -1; // a preamble landed: the burst measured a signal
+        out[i] = radio.getCurrentRSSI();
+        delayMicroseconds(windowUs);
+    }
+    return n;
+}
+
+// kTB at 290 K: -174 dBm/Hz + 10 log10(BW), no noise figure.
+int RadioLibInterface::MeshCoreCadPort::noiseFloorMinDbm()
+{
+    return (int)lroundf(-174.0f + 10.0f * log10f(radio.bw * 1000.0f));
+}
+
+MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8_t peak)
+{
+    // The sample this probe rides on is a burst old: a probe must never cost a reception, and skipping one is free.
+    RadioSequence seq(&radio);
+    if (!idleForNoiseSample())
+        return PROBE_FAILED;
+    radio.cadPeakOverride = peak;
+    (void)radio.takeCadScanFailure();
+    const bool busy = radio.isChannelActive();
+    const bool failed = radio.takeCadScanFailure();
+    radio.cadPeakOverride = 0;
+    if (busy) {
+        // The chip went on receiving what it found; that RX answers the probe.
+        probeHandoff = radio.cadHandoffRxStart;
+        radio.rearmReceive();
+        return probeHandoff ? PROBE_BUSY : PROBE_FAILED;
+    }
+    radio.startReceive(); // the scan left the radio in standby
+    return failed ? PROBE_FAILED : PROBE_CLEAR;
+}
+
+uint32_t RadioLibInterface::MeshCoreCadPort::cadProbeRxMs()
+{
+    // The bound the drivers give the RX after a detection.
+    return radio.getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false);
+}
+
+void RadioLibInterface::MeshCoreCadPort::pauseMs(uint32_t ms)
+{
+    delay(ms);
 }
 
 size_t RadioLibInterface::formatMeshCoreLbtStatus(char *buf, size_t len)
@@ -969,12 +1133,18 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     // while a reception was in progress.
     const bool forced = channel.ceilingReached(now, meshCoreRepeater.pendingLbtSinceMs());
     (void)takeCadScanFailure(); // a Meshtastic scan's failure is not ours to act on
-    if (!forced && isChannelActive()) {
+    cadPeakOverride = meshCoreCad.lbtPeak(); // the adaptive CAD's detPeak, for this scan only
+    const bool channelBusy = !forced && isChannelActive();
+    cadPeakOverride = 0;
+    if (channelBusy) {
         // A busy verdict: the frame keeps its place in the queue (takePendingFrame copies, not clears) and everything waits
         // for the reception this most likely was.
         meshCoreRepeater.deferChannel++;
         meshCoreRepeater.notePendingRefused(now);
         channel.onRefused(now, getPacketTime(MeshCoreRepeater::MAX_FRAME_LEN, false) + 100);
+        // A minute of nothing but refusals: the detector, not the channel, is the likelier cause (ZephCore 1.19.0).
+        if (channel.takeStarvation(now))
+            meshCoreCad.onTxStarved();
         if (logDefer) {
             LOG_DEBUG("MeshCore TX deferred: channel busy");
             lastDeferLogMs = millis();
