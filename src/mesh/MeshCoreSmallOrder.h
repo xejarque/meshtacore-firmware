@@ -5,12 +5,8 @@
 #include <stdint.h>
 
 /**
- * True for an Ed25519 public key of small order (ZephCore 1.18.3, 6a5470ab / 42aeae4c): a signature check accepts forged
- * signatures under such a key, and an ECDH with it gives a secret anyone can compute. MeshCore nodes never generate one;
- * a key like that on the air is an attack.
- *
- * The test is the encoding blocklist libsodium uses (ge25519_has_small_order): the y coordinates of the eight small-order
- * points, including their non-canonical encodings p, p-1 and p+1, compared with the sign bit cleared.
+ * True for a small-order Ed25519 key, under which signatures can be forged and ECDH secrets guessed (ZephCore 1.18.3).
+ * libsodium's blocklist (ge25519_has_small_order), non-canonical encodings included, sign bit ignored.
  */
 inline bool meshCoreIsSmallOrderKey(const uint8_t pub[32])
 {

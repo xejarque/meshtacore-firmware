@@ -22,9 +22,8 @@ class MeshCoreCadHw
 };
 
 /**
- * Learns the MeshCore LBT detPeak offset from probe verdicts: a probe is a CAD at some level on a channel the noise floor
- * calls quiet, and a busy verdict is resolved later by what the RX that follows it heard. A level whose busy verdicts are
- * mostly false positives is too sensitive; the staircase steps towards the knee of that curve.
+ * Learns the MeshCore LBT detPeak offset from CAD probes on a quiet channel: a level whose busy verdicts mostly hear
+ * nothing afterwards is too sensitive, and the staircase steps towards the knee of that curve.
  */
 class MeshCoreCadController
 {

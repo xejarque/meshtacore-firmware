@@ -10,13 +10,8 @@
 #endif
 
 /**
- * Recognises a damaged copy ("twin") of a flood the relay already forwarded, so the damaged copy is not flooded again as a
- * new packet. LoRa's CRC lets some errors in the last bytes of a frame through; such a copy hashes as a new packet, and the
- * whole mesh used to re-flood it.
- *
- * A twin has the payload type and length of a payload forwarded in the last WINDOW_MS and differs from it in 1..MAX_BITS
- * bits, and the forwarded version was received at least MIN_SUPPORT times on paths without this node. Encrypted payload
- * types only (2-byte MAC and AES blocks: two genuine packets are never that close). Pure logic, no I/O.
+ * Spots a damaged copy of a forwarded flood that LoRa's CRC let through: same type and length, 1..MAX_BITS bits apart,
+ * the original heard MIN_SUPPORT times on paths without us. Encrypted payload types only.
  */
 class MeshCoreTwinGuard
 {

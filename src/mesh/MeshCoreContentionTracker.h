@@ -5,11 +5,8 @@
 #include <stdint.h>
 
 /**
- * The contention estimate: an EMA of the duplicate copies heard per forwarded flood. Each forward is tracked for
- * WINDOW_MS from the moment it is queued; the copies of it heard in that window are one sample. The estimate sizes the
- * listen-before-talk slot window (MeshCoreLbtBackoff::windowSlots).
- *
- * There is no maintenance thread: tick() is run by whoever reads the estimate, and finalises what has expired.
+ * The contention estimate that sizes the LBT window: an EMA of the copies heard per forwarded flood within WINDOW_MS.
+ * No maintenance thread: whoever reads the estimate runs tick().
  */
 class MeshCoreContentionTracker
 {

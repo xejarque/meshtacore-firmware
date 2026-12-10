@@ -5,10 +5,8 @@
 #include <stdint.h>
 
 /**
- * The listen-before-talk slot draw of the MeshCore relay: a random whole number of slots, counted from the end of a
- * reception. Every forward and every retry after a busy channel waits one draw. The window grows with the contention
- * estimate (copies heard per forward), which neighbours share, never with this node's own refusals: only the loser would
- * widen, which halves its chance in the next gap.
+ * The relay's LBT slot draw: random whole slots from the end of a reception. The window grows with the contention that
+ * neighbours share, never with this node's own refusals, which would only penalise the loser.
  */
 namespace MeshCoreLbtBackoff
 {

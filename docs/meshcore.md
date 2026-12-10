@@ -148,7 +148,7 @@ The queue holds 8 frames. Priority order:
 2. our own frames (ADVERT, discovery reply, client text, ACK, path return);
 3. other floods, ordered by hop count, fewest hops first.
 
-When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten; one a busy channel has refused is kept until `cad.ceiling` has had its chance to force it out.
+When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten; one a busy channel has refused is kept until `cad.ceiling` has had its chance to force it out. A frame the radio can never send (transmit disabled) is dropped, and a direct message in it is reported failed.
 
 Channel access is ZephCore's dispatcher (`MeshCoreChannelAccess`):
 
@@ -158,7 +158,7 @@ Channel access is ZephCore's dispatcher (`MeshCoreChannelAccess`):
 - **`cad.ceiling`.** A frame that a busy channel has held back for `CEILING` seconds (5-59, default 15) goes out without listening; a reception in progress still holds it. `/mtc MESHCORE CEILING` sets it.
 - **Counters.** `/mtc MESHCORE LBT` prints `streak:…ms max:…ms ref:… ceil:… clr:… busy:…(…%) rx:… err:… gate:… slot:…ms cad:…s`: the current run of refusals and the longest one, refusals since the last clear transmit, sends past the ceiling, clear and busy CADs, busy verdicts followed by a reception, driver errors, gate refusals, the slot and the CAD length. `LBT CLEAR` resets them.
 
-Holds are kept as a start and a length, never as an absolute deadline, so no stamp ages into the wrong half of the 32-bit clock (ZephCore's "silent after 25 days" bug). Meshtastic packets keep their own contention window and never touch this hold.
+Holds are kept as a start and a length, never as an absolute deadline, so no stamp ages into the wrong half of the 32-bit clock (ZephCore's "silent after 25 days" bug). Meshtastic packets keep their own contention window and never touch this hold. Nor does a transmission hold the MeshCore queue back afterwards (ZephCore 1.19.0 dropped that hold-off), so a MeshCore frame can follow one of ours, Meshtastic or MeshCore, after nothing but its own slot and CAD.
 
 ### Twin guard
 
@@ -170,11 +170,11 @@ The detection threshold (`detPeak`) of the MeshCore listen-before-talk scan is l
 
 - **Base.** Each radio family has a base `detPeak` for the current SF, bandwidth and CAD length (`MeshCoreCadPeak`): Semtech's tables for SX126x and LR11x0, with ZephCore's measured rows below 125 kHz, and the datasheet's table for LR20x0. The controller learns an offset from it, -8 to +12.
 - **Noise floor.** Every tick reads 8 RSSI samples while the radio is idle and folds their median into an EMA. A sample 6 dB or more below the floor is read again 10 ms later, and one below thermal noise (`-174 + 10 log10(BW)`) is dropped.
-- **Probes.** Every 15 s (`PROBE`), on a quiet sample (floor + 7 dB), one CAD runs at a level near the operating offset. The reception that follows a detection says what it was: a packet (also a CRC error), a preamble or header that did not decode (a real but weak transmitter, not a false positive), or nothing (a false positive).
+- **Probes.** Every 15 s (`PROBE`), on a quiet sample (floor + 7 dB), one CAD runs at a level near the operating offset. The reception that follows a detection says what it was: a packet (also a CRC error), a preamble or header that did not decode (a real but weak transmitter, not a false positive), or nothing (a false positive). On LR11x0 a probe's CAD ends in standby and the reception is started by command: the one the chip's own CAD exit starts was measured deaf (ZephCore LLD 04 §13). Probes pause while the radio is on other settings (the alternate modem, or a beacon sent on its own).
 - **Learning.** A safety rung backs off a level whose probes are nearly all busy; then a staircase looks for the knee where false positives start. `BUSYCAP` (default 15 %) caps the share of quiet-moment probes that may trip on faint signals. The tallies decay every 6 hours.
 - **Starvation.** A minute of nothing but refusals relaxes the threshold one step: the detector, not the channel, is the likelier cause.
 
-The offset and the base it was learnt against are saved in `/prefs/meshcore_config.bin` as soon as they change, without saving other settings changed without `SAVE`. New modem settings move the base: the offset goes back to 0 and the tallies are cleared. `/mtc MESHCORE CAD` prints `o:<offset> b:<base> peak:<detPeak> a:<auto> p:<probe s> cap:<busycap %> nf:<noise floor>` and, for each level probed, `probes/busy/false positives/packets/preamble only`.
+The offset and the base it was learnt against are saved in `/prefs/meshcore_config.bin` as soon as they change, without saving other settings changed without `SAVE`. A new spreading factor, bandwidth or base sets the offset back to 0 and clears the tallies. `/mtc MESHCORE CAD` prints `o:<offset> b:<base> peak:<detPeak> a:<auto> p:<probe s> cap:<busycap %> nf:<noise floor>` and, for each level probed, `probes/busy/false positives/packets/preamble only`.
 
 ## Direct, TRACE and CONTROL
 
@@ -359,10 +359,12 @@ The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags
 An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success the text is injected into the router as a direct text from that contact (once: further attempts at it are only acknowledged again), its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
 
 - a flooded text gets a flooded path return carrying the route the text took and the ACK, so the sender learns the route back;
-- the first repeat of a text already received (same sender, same timestamp: the sender missed our ACK) gets a flooded ACK, and our route to the sender is no longer held (`MeshCoreTextRepeats`);
+- the first repeat of a text already received (same sender, timestamp and text: the sender missed our ACK) gets a flooded ACK, and our route to the sender is no longer held (`MeshCoreTextRepeats`);
 - any other direct text gets an ACK over our route to the sender, or a flooded one when there is none.
 
 Text with a non-plain type is ignored.
+
+The hop count shown comes from a flood, or from a routed text when our route to the sender has no hops. Any other routed text arrives with its path used up, so the distance measured before is kept.
 
 ## Nexus commands
 
@@ -416,11 +418,11 @@ All time comparisons use `Throttle`, so deadlines survive the 32-bit `millis()` 
 
 ## Persistence
 
-| Path                           | Contents                                                                                                                                                                                                                                                             |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/prefs/meshcore_identity.bin` | 32-byte Ed25519 seed, written atomically with `SafeFile`.                                                                                                                                                                                                            |
-| `/prefs/meshcore_contacts.bin` | Magic `MCN`, version 4: the 16 contacts worth keeping (99-byte records), then the repeater table. Versions 3, 2 and the old `MCC` 1 still load.                                                                                                                      |
-| `/prefs/meshcore_config.bin`   | Magic `MCF`, version 4 (versions 1-3 are still read): relay mode, ADVERT hours, path hash size, the three flood limits, the firewall, `cad.ceiling`, the twin guard and the adaptive CAD (switches, offset and the base it was learnt against); zero is the default. |
+| Path                           | Contents                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/prefs/meshcore_identity.bin` | 32-byte Ed25519 seed, written atomically with `SafeFile`.                                                                                                                                                                                                                                                                                                         |
+| `/prefs/meshcore_contacts.bin` | Magic `MCN`, version 4: the 16 contacts worth keeping (99-byte records), then the repeater table. Versions 3, 2 and the old `MCC` 1 still load.                                                                                                                                                                                                                   |
+| `/prefs/meshcore_config.bin`   | Magic `MCF`, version 4 (versions 1-3 are still read): relay mode, ADVERT hours, path hash size, the three flood limits, the firewall, `cad.ceiling`, the twin guard and the adaptive CAD (switches, offset and the base it was learnt against); zero is the default. Written as version 3 while nothing version 4 added is set, so older firmware still reads it. |
 
 The repeater tail of version 4 is a count byte, the bytes of name a record holds, then the records oldest first: key prefix (3), type (1), node number (4), name, SNR in quarter dB and hops plus one. Version 3 records were 13 bytes (8 of name, no type or node number) and load as repeaters whose node number is learned again with their next advert. A name wider than the build keeps is cut on a UTF-8 boundary.
 
@@ -498,15 +500,15 @@ The relay and companion follow ZephCore **1.19.0** (commit `0076c921`, 2026-12-0
 
 Ported:
 
-| Area           | What                                                                                                                                                                                                                                    |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Channel access | Slot draw from the end of the reception, global hold, final RX gate, CAD error retried in place, `cad.ceiling`, LBT counters, contention decay of at least one step.                                                                    |
-| Relay          | Twin guard, flooded ACK and PATH ahead of other floods, TRACE visit cap and whole hash entry, path returns only with a RESPONSE, ACK or filler extra, MAC failure budget per source hash, small-order keys refused.                     |
-| Adaptive CAD   | `CadController` and `NoiseFloorEstimator` with the 1.18.3 fixes (preamble-only probes, re-read after a 6 dB drop, thermal floor), for the MeshCore scan only.                                                                           |
-| Companion      | Route learning and direct sends, 24-airtime flood wait, RouteHold, flooded ACK on a repeated text, path re-sent when a contact keeps flooding, 6-byte ACK. Attempts follow the MeshCore app, which the Meshtastic app does not replace. |
-| SX126x         | The 0x8B5 sensitivity patch applied again after `reconfigure()`, since a warm sleep loses it.                                                                                                                                           |
-| LR11x0, LR20x0 | A failed CAD never transmits.                                                                                                                                                                                                           |
-| LR2021         | Semtech's PA tables (LF -9..22 dBm and HF -19..12 dBm) by default; boards with `LR2021_CUSTOM_PA_TABLE` keep theirs. Crystal drift compensation (`SetTempCompCfg` relative) on boards without a TCXO, applied after every reset.        |
+| Area           | What                                                                                                                                                                                                                                                                                            |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channel access | Slot draw from the end of the reception, global hold, final RX gate, CAD error retried in place, `cad.ceiling`, LBT counters, contention decay of at least one step.                                                                                                                            |
+| Relay          | Twin guard, flooded ACK and PATH ahead of other floods, TRACE visit cap and whole hash entry, path returns only with a RESPONSE, ACK or filler extra, MAC failure budget per source hash, small-order keys refused.                                                                             |
+| Adaptive CAD   | `CadController` and `NoiseFloorEstimator` with the 1.18.3 fixes (preamble-only probes, re-read after a 6 dB drop, thermal floor), for the MeshCore scan only.                                                                                                                                   |
+| Companion      | Route learning and direct sends, 24-airtime flood wait, RouteHold, flooded ACK on a repeated text, path re-sent when a contact keeps flooding, 6-byte ACK. Attempts follow the MeshCore app, which the Meshtastic app does not replace.                                                         |
+| SX126x         | The 0x8B5 sensitivity patch applied again after `reconfigure()`, since a warm sleep loses it.                                                                                                                                                                                                   |
+| LR11x0, LR20x0 | A failed CAD never transmits. On LR11x0 the RX after a CAD probe is started by command.                                                                                                                                                                                                         |
+| LR2021         | Semtech's PA tables between 500 and 1000 MHz (-9..22 dBm) and on 2.4 GHz (-19..12 dBm); boards with `LR2021_CUSTOM_PA_TABLE` keep theirs, and below 500 MHz RadioLib's table stays. Crystal drift compensation (`SetTempCompCfg` relative) on boards without a TCXO, applied after every reset. |
 
 Not ported, and why:
 
@@ -515,6 +517,7 @@ Not ported, and why:
 | RX duty cycle and DIO in sleep on SX126x and LR11xx               | This firmware listens continuously.                                                                    |
 | Bandwidth validation per radio                                    | `/mtc LORA` takes a fixed set and RadioLib refuses the rest.                                           |
 | Clearing `HF_XOSC_START_ERR` on LR11x0, SNR in quarter dB         | RadioLib already does both.                                                                            |
+| Band-aware SX126x RSSI and AGC calibration below 600 MHz          | Not ported yet: the radio keeps RadioLib's calibration.                                                |
 | Duty-cycle budget refill, airtime factor range, `tempradio`       | MeshCore uses Meshtastic's duty cycle (`airTime`) here; there is no airtime factor or temporary radio. |
 | Two-radio forwarder, OTA, boards, multi-client companion, e-paper | Not part of this firmware.                                                                             |
 | Clock slew (ADR 0013)                                             | MeshCore and Meshtastic share Meshtastic's clock, which steps both ways; see _Limits_.                 |

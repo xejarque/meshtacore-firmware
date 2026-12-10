@@ -6,8 +6,7 @@
 #include <string.h>
 
 /**
- * A budget of failed datagrams per one-byte source hash. A datagram addressed to us that no peer with its source hash
- * accepts counts against that hash; a hash that has spent its budget in the current window is not decrypted until the
+ * A per-window budget of failed datagrams per one-byte source hash; a hash that spends it is not decrypted until the
  * window ends, so the 16-bit MAC cannot be searched fast.
  */
 class MeshCoreMacFailThrottle

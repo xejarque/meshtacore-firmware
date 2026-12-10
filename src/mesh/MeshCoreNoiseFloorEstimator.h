@@ -43,13 +43,8 @@ class MeshCoreNoiseFloorEstimator
     bool wantsConfirm(int rssi) const { return !seeded() || rssi <= floorDbm - MeshCoreCadTuning::NOISE_FLOOR_CONFIRM_DB; }
 
     /**
-     * Fold one sample in, clamped to NOISE_FLOOR_CEILING_DBM. A sample below floorMin (thermal noise for the bandwidth)
-     * cannot be a channel reading and is rejected, never clamped in.
-     *
-     * The first W = 2^EMA_SHIFT ticks after the seed take every sample at equal weight (a running mean), so a bad seed
-     * neither locks the real floor out nor lingers; after that the EMA runs at 1/W, and samples more than
-     * SAMPLING_THRESHOLD above the floor are rejected as interference, except every Pth tick, so a sustained rise is still
-     * tracked.
+     * Fold a sample in, clamped to the ceiling; one below floorMin (thermal noise) is rejected. A running mean while warming
+     * up, then an EMA that takes readings far above the floor only every Pth tick.
      */
     Result update(int rssi, int floorMin)
     {
