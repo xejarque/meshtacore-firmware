@@ -3,6 +3,7 @@
 // SX126x (SX1262): the calls SX126xInterface makes, minus begin().
 
 #include "RecordingHal.h"
+#include "Sx126xSyncWordRegister.h"
 #include "TestUtil.h"
 
 // The LoRa setters ask the chip for its packet type first. 0x01 is LoRa, and as a status byte it
@@ -77,6 +78,49 @@ static void test_sx126x_setSyncWord_writes_a_register()
     TEST_ASSERT_TRUE(hal.count({RADIOLIB_SX126X_CMD_WRITE_REGISTER}) >= 1);
 }
 
+// The 16-bit sync word register as it reaches the chip: the two data bytes of the WRITE_REGISTER at 0x0740.
+static uint16_t sx126xSyncWordRegisterWritten(RecordingHal &hal)
+{
+    const auto *t = hal.last({RADIOLIB_SX126X_CMD_WRITE_REGISTER, 0x07, 0x40});
+    TEST_ASSERT_NOT_NULL(t);
+    TEST_ASSERT_EQUAL_UINT32(5, t->size()); // opcode, 16-bit address, two data bytes
+    return (uint16_t)((*t)[3] << 8 | (*t)[4]);
+}
+
+// The hybrid RX value 0x14B4 is MeshCore's first nibble and Meshtastic's second. Each TX value and the RX value must land
+// in the register unchanged, or RX stops hearing one network and nothing else in the build notices.
+static void test_sx126x_hybrid_sync_word_register_values_reach_the_chip()
+{
+    constexpr uint16_t hybridRx = 0x14B4;
+    constexpr uint16_t meshtasticTx = 0x24B4; // setSyncWord(0x2B) with RadioLib's default control bits 0x44
+    constexpr uint16_t meshCoreTx = 0x1424;   // setSyncWord(0x12) with the same control bits
+    static_assert(splitSx126xSyncWordRegister(hybridRx).syncWord == 0x1B, "hybrid register = sync word 0x1B");
+    static_assert(splitSx126xSyncWordRegister(hybridRx).controlBits == 0x44, "hybrid register = RadioLib's control bits");
+    static_assert(splitSx126xSyncWordRegister(meshtasticTx).syncWord == 0x2B, "Meshtastic TX word");
+    static_assert(splitSx126xSyncWordRegister(meshCoreTx).syncWord == 0x12, "MeshCore TX word");
+    for (uint16_t value : {hybridRx, meshtasticTx, meshCoreTx}) {
+        SX126X_RADIO(hal);
+        const Sx126xSyncWordParts parts = splitSx126xSyncWordRegister(value);
+        TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSyncWord(parts.syncWord, parts.controlBits));
+        TEST_ASSERT_EQUAL_HEX16(value, sx126xSyncWordRegisterWritten(hal));
+    }
+}
+
+// The plain-word path the TX side takes: setSyncWord(word) alone must give the two values the split inverts.
+static void test_sx126x_plain_sync_word_writes_the_expected_register()
+{
+    {
+        SX126X_RADIO(hal);
+        TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSyncWord(0x2B));
+        TEST_ASSERT_EQUAL_HEX16(0x24B4, sx126xSyncWordRegisterWritten(hal));
+    }
+    {
+        SX126X_RADIO(hal);
+        TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, radio.setSyncWord(0x12));
+        TEST_ASSERT_EQUAL_HEX16(0x1424, sx126xSyncWordRegisterWritten(hal));
+    }
+}
+
 static void test_sx126x_setOutputPower_sends_pa_config_and_tx_params()
 {
     SX126X_RADIO(hal);
@@ -109,6 +153,8 @@ static void runSx126xTests()
     RUN_TEST(test_sx126x_lora_modulation_setters_send_modulation_params);
     RUN_TEST(test_sx126x_packet_setters_send_packet_params);
     RUN_TEST(test_sx126x_setSyncWord_writes_a_register);
+    RUN_TEST(test_sx126x_hybrid_sync_word_register_values_reach_the_chip);
+    RUN_TEST(test_sx126x_plain_sync_word_writes_the_expected_register);
     RUN_TEST(test_sx126x_setOutputPower_sends_pa_config_and_tx_params);
     RUN_TEST(test_sx126x_mode_commands_reach_the_chip);
 }

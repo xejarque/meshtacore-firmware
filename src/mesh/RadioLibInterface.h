@@ -173,7 +173,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      * runs before initLoRa() per main.cpp ordering, so the override is in place before
      * rIf->init() reads syncWord for the first time.
      */
-    uint8_t syncWord = 0x2b;
+    static constexpr uint8_t meshtasticSyncWord = 0x2b;
+    uint8_t syncWord = meshtasticSyncWord;
 
     /** MeshCore's sync word (RADIOLIB_SX126X_SYNC_WORD_PRIVATE), used to transmit relayed MeshCore frames. */
     const uint8_t meshCoreSyncWord = 0x12;
@@ -243,6 +244,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** Our ISR code currently needs this to find our active instance
      */
     static RadioLibInterface *instance;
+
+    /** One noise-floor sample for Nexus, taken as one chip-read sequence so the readout task cannot land inside it.
+     *  False, with rssi untouched, while a frame is on the air or being received: that sample would not be noise. */
+    bool sampleNoiseFloor(float &rssi);
 
     /** Clear instance on destruction so stale pointer checks in loop() are safe */
     virtual ~RadioLibInterface()
@@ -819,8 +824,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // Nexus port (Nexus-28001, 2026-08-16): override the virtual applyNexusSyncwordOverride() to
     // apply NexusModule::syncword_override (vault v40) to the subclass's syncWord member.
     // Called from RadioInterface::applyModemConfig() before any driver reads syncWord.
-    // syncword_override == 0 means "use Meshtastic default 0x2b"; no write needed in that
-    // case (the class member is already initialized to 0x2b).
+    // syncword_override == 0 means "use Meshtastic default 0x2b" and writes it back, so RESET
+    // takes effect without a reboot.
     void applyNexusSyncwordOverride() override;
 
     /** True while the Nexus alternate modem (FSK/FLRC) is active. Defined in the .cpp to keep NexusModule.h out of this header. */

@@ -589,7 +589,7 @@ void RadioLibInterface::onNotify(uint32_t notification)
             // the terminal flags are gone by the time this runs and must not be mistaken for a preamble-only edge.
             iface->clearIrq((1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED) | (1UL << RADIOLIB_IRQ_HEADER_VALID) |
                             (1UL << RADIOLIB_IRQ_SYNC_WORD_VALID));
-            if (!sendingPacket)
+            if (!isSending()) // a raw (MeshCore) frame in flight keeps its TX-done interrupt
                 enableInterrupt(isrRxLevel0);
             rearmWanted = false;
         } else {
@@ -627,7 +627,7 @@ void RadioLibInterface::onNotify(uint32_t notification)
         if (!txQueue.empty()) {
             const bool clear = canSendImmediately();
             // An old bare preamble is noise or LoRa we cannot decode; the CAD below judges the channel instead.
-            const bool peek = !clear && sendingPacket == NULL && preambleHoldPeekable();
+            const bool peek = !clear && !isSending() && preambleHoldPeekable();
             // Snapshotted: the scan below can age the hold out, and the log would then read the cleared stamp.
             const uint32_t peekHoldStart = peek ? preambleHoldStart : 0;
             if (!clear && !peek) {
@@ -1259,11 +1259,12 @@ void RadioLibInterface::sampleChipState()
     lastChipStateMs = Time::getMillis();
 
     uint8_t state;
-    if (sendingPacket) {
-        state = CHIP_TX; // software knows TX exactly; don't touch SPI mid-transmit
+    if (isSending()) {
+        state = CHIP_TX; // software knows TX exactly (raw MeshCore frames too); don't touch SPI mid-transmit
     } else if (rxOffline) {
         state = CHIP_RXOFF; // RX re-arm failing - chip state can't be trusted, count separately
     } else {
+        RadioSequence seq(this); // called from NexusModule's thread: the readout task must not run inside the read
         state = readChipState();
         if (state >= CHIP_STATE_COUNT)
             state = CHIP_UNK;
@@ -1645,9 +1646,12 @@ uint32_t RadioLibInterface::altModemPacketTime(uint32_t pl, RadioLibTime_t repor
 // SYNCWORD). syncword_override == 0 leaves the default 0x2b in place.
 void RadioLibInterface::applyNexusSyncwordOverride()
 {
-    if (meshtastic::nexusModule && meshtastic::nexusModule->syncword_override != 0) {
-        syncWord = meshtastic::nexusModule->syncword_override;
-    }
+    // 0 (SYNCWORD RESET) must restore the default too, or a cleared override stays on air until reboot
+    const uint8_t overrideWord = meshtastic::nexusModule ? meshtastic::nexusModule->syncword_override : 0;
+    if (overrideWord != 0)
+        syncWord = overrideWord;
+    else
+        syncWord = meshtasticSyncWord;
 }
 
 /** start an immediate transmit */
@@ -1703,4 +1707,13 @@ bool RadioLibInterface::startSend(meshtastic_MeshPacket *txp)
 float RadioLibInterface::getInstantaneousRSSI()
 {
     return iface->getRSSI();
+}
+
+bool RadioLibInterface::sampleNoiseFloor(float &rssi)
+{
+    RadioSequence seq(this); // called from NexusModule's thread, once per sample: short, so a readout is never held long
+    if (isSending() || isActivelyReceiving())
+        return false;
+    rssi = getInstantaneousRSSI();
+    return true;
 }

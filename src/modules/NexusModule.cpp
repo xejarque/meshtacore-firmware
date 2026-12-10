@@ -2740,18 +2740,12 @@ int32_t NexusModule::runOnce() {
         }
 
         if (noise_sample_count < 100) {
-            // Fix: Check busy state AFTER reading to validate sample
-            bool isSending = false;
-            bool isReceiving = false;
-            if (RadioLibInterface::instance) {
-                isSending = RadioLibInterface::instance->isSending();
-                isReceiving = RadioLibInterface::instance->isActivelyReceiving();
-            }
-
-            float instRSSI = RadioLibInterface::instance ? RadioLibInterface::instance->getInstantaneousRSSI() : -1000.0f;
+            // The radio's busy state and the reading come from one locked sequence (false: busy, sample discarded)
+            float instRSSI = -1000.0f;
+            const bool radioIdle = RadioLibInterface::instance && RadioLibInterface::instance->sampleNoiseFloor(instRSSI);
 
             // Discard sample if radio is busy OR value is a hardware error code
-            if (!isSending && !isReceiving && instRSSI < -5.0f && instRSSI > -160.0f) {
+            if (radioIdle && instRSSI < -5.0f && instRSSI > -160.0f) {
                 noise_samples[noise_sample_count++] = instRSSI;
                 noise_sampling_next = now + 10; // Fast 10ms sampling interval
             } else {

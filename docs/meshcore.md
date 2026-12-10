@@ -30,7 +30,7 @@ Every MeshCore feature is compiled in by default; pass `-D<flag>=0` to opt out. 
 | `MESHTASTIC_ENABLE_MESHCORE_SNIFFER`     | Frame parsing and RX classification. Everything else requires it.          |
 | `MESHTASTIC_ENABLE_MESHCORE_RELAY`       | Flood and direct forwarding.                                               |
 | `MESHTASTIC_ENABLE_MESHCORE_COMPANION`   | `MC:` channel bridge, direct messages, contacts.                           |
-| `MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC` | The SX126x and LR11x0 hybrid receive sync word.                            |
+| `MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC` | The SX126x, LR11x0 and LR20x0 hybrid receive sync word.                    |
 | `MESHTASTIC_MESHCORE_RX_SYNCWORD`        | Value written to the sync word register while receiving. Default `0x14B4`. |
 
 Dependencies are enforced with `#error` in `src/configuration.h`: relay, companion and hybrid sync all require the sniffer, and the companion requires the radio's raw TX path.
@@ -47,11 +47,15 @@ Meshtastic transmits with sync word `0x2B`; MeshCore uses RadioLib's private syn
 
 `0x14B4` was measured SX1262 to SX1262 and receives both networks. The mirror candidate `0x2424` received Meshtastic only. The hybrid register is therefore a bench-verified value, not a protocol guarantee: reception quality is expected to depend on the radio and the preset, and packet loss has not been measured yet.
 
-The register is written in `SX126xInterface::startReceive()`, immediately before the radio is armed for RX. `setSyncWordRegister()` performs the nibble split; it exists because RadioLib's public API only accepts a sync word plus control bits, not the raw register value.
+The register is written by `SX126xInterface::applyReceiveConfig()`, which every RX arm goes through (`startReceive()` and the readout task's re-arm), immediately before the radio is armed for RX. `setSyncWordRegister()` performs the nibble split; it exists because RadioLib's public API only accepts a sync word plus control bits, not the raw register value.
 
-LR11x0 (LR1110, LR1120, LR1121) takes an 8-bit sync word instead of a register. Hybrid receive uses `0x1B` (`MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD`): the high nibble `1` comes from MeshCore's `0x12` and the low nibble `B` from Meshtastic's `0x2B`. It was verified on a T1000-E (LR1110); the LR1120 and LR1121 share the driver and have not been measured. It is written in `LR11x0Interface::setRxSyncWord()`. SX128x and LR20x0 have no hybrid receive.
+LR11x0 (LR1110, LR1120, LR1121) takes an 8-bit sync word instead of a register. Hybrid receive uses `0x1B` (`MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD`): the high nibble `1` comes from MeshCore's `0x12` and the low nibble `B` from Meshtastic's `0x2B`. It was verified on a T1000-E (LR1110); the LR1120 and LR1121 share the driver and have not been measured. It is written in `LR11x0Interface::setRxSyncWord()`.
 
-`/mtc MESHCORE HYBRID OFF` puts the plain Meshtastic sync word back on SX126x and LR11x0 and re-arms RX. While it is off the radio does not hear MeshCore at all. The switch lives in RAM: a reboot turns hybrid receive on again.
+**Known limit on LR11x0:** `0x1B` keeps Meshtastic whole but only hears MeshCore frames that arrive weak. Strong, direct MeshCore frames are lost, and no LR11x0 value was found that hears both. ZephCore picks `0x22` instead, which favours MeshCore. Both choices are a trade-off, so this build keeps Meshtastic whole; use SX126x if hearing both networks at full strength matters.
+
+LR20x0 (LR2021) uses the same `0x1B` (`MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD`), written in `LR20x0Interface::setRxSyncWord()`. It has not been measured, so expect the LR11x0 limit above until it is. SX128x and RF95 have no hybrid receive and no MeshCore transmit.
+
+`/mtc MESHCORE HYBRID OFF` puts the plain Meshtastic sync word back on SX126x, LR11x0 and LR20x0 and re-arms RX. While it is off the radio does not hear MeshCore at all. The switch lives in RAM: a reboot turns hybrid receive on again.
 
 ### Transmit
 
@@ -354,7 +358,7 @@ Text with a non-plain type is ignored.
 | `PATHSIZE [1-3\|DEFAULT]`                       | Bytes of path hash that each repeater appends to a flood this node originates. Default 2.                                         |
 | `FLOODMAX [<any> <unscoped> <advert>\|DEFAULT]` | Hops a flood may have crossed before it is not relayed, each 1-64. Default `64 64 8`.                                             |
 | `IDENTITY` (alias `ID`)                         | Node id, type, name and public key; with a relay alias, its first four bytes.                                                     |
-| `HYBRID [ON\|OFF]`                              | Hybrid receive sync word on SX126x and LR11x0. RAM only; `OFF` does not hear MeshCore until reboot.                               |
+| `HYBRID [ON\|OFF]`                              | Hybrid receive sync word on SX126x, LR11x0 and LR20x0. RAM only; `OFF` does not hear MeshCore until reboot.                               |
 | `RESET`                                         | Relay `AUTO`, default ADVERT period, 2-byte path hash, default flood limits and the firewall off (drop rules, `MCGAP`, `MCRATE`). |
 
 `HELP` lists the rest: `STATS`, `NODES`, `CONTACTS`, `REPEATERS`, `NODE`, `PATH`, `TRACE`, `SEND`, `DROP`, `UNDROP`, `DROPS`, `REGION`, `VECINOS`, `DESCUBRIR`, `FAV`, `KEY`, `PPING` and `PING`.

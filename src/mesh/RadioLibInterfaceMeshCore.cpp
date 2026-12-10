@@ -663,6 +663,8 @@ bool RadioLibInterface::setMeshCoreHybridSync(bool enabled)
     if (!meshCoreTxSupported())
         return false;
     meshCoreHybridSync = enabled;
+    // Called from a module thread: the chip reads and the re-arm must not be split by the readout task.
+    RadioSequence seq(this);
     // A frame is on the air or being received: the next startReceive() (after it) picks the new sync word up.
     if (!isSending() && !(isReceiving && isActivelyReceiving()))
         startReceive();

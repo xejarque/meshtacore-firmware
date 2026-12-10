@@ -201,6 +201,12 @@ settings.
 #define PIN_EINK_RES (32 + 1)
 #define PIN_EINK_BUSY (32 + 6)
 
+// P1.06 is both the SX1280 TXEN and the e-ink panel's BUSY here; only one of them can own it.
+#if defined(USE_SX1280) && (defined(USE_EINK) || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS) ||                                    \
+                            (defined(MESHTASTIC_USE_EINK_UI) && MESHTASTIC_USE_EINK_UI))
+#error "P1.06 is SX128X_TXEN and PIN_EINK_BUSY: an e-ink build cannot also drive the SX1280 TXEN"
+#endif
+
 #ifdef __cplusplus
 }
 #endif
