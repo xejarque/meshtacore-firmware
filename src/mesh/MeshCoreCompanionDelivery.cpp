@@ -94,16 +94,14 @@ void MeshCoreCompanion::deliverReport(meshtastic_MeshPacket *p)
 
 MeshCoreCompanion::PendingAck &MeshCoreCompanion::claimPendingSlot()
 {
-    PendingAck *slot = nullptr;
+    const uint32_t now = Time::getMillis();
+    PendingAck *slot = &pending[0];
     for (auto &e : pending) {
-        if (!e.used) {
+        const bool older = (uint32_t)(now - e.sentMs) > (uint32_t)(now - slot->sentMs);
+        if (e.keepPriority() < slot->keepPriority() || (e.keepPriority() == slot->keepPriority() && older))
             slot = &e;
-            break;
-        }
-        if (!slot || (uint32_t)(Time::getMillis() - e.sentMs) > (uint32_t)(Time::getMillis() - slot->sentMs))
-            slot = &e; // the oldest one gives way
     }
-    if (slot->used && !slot->relayed)
+    if (slot->isAwaited() && !slot->relayed)
         reportDelivery(slot->contactNum, slot->packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
 
     *slot = PendingAck();
@@ -225,7 +223,10 @@ void MeshCoreCompanion::retryOrGiveUp(PendingAck &e, RadioInterface *iface)
 
 void MeshCoreCompanion::giveUp(PendingAck &e)
 {
-    e.release();
+    e.givenUp = true;
+    e.queued = false;
+    e.sentMs = Time::getMillis();
+    e.text.reset();
     dmTimedOut++;
     // A relayed message stops here without a failure, as a Meshtastic one does once its relay has ACKed it.
     if (!e.relayed)
@@ -256,7 +257,7 @@ MeshCoreNode *MeshCoreCompanion::settleAck(uint32_t hash)
 void MeshCoreCompanion::settleRelay(uint32_t hash, uint8_t relayHop)
 {
     for (auto &e : pending) {
-        if (e.used && !e.group && !e.relayed && e.frameHash == hash) {
+        if (e.used && !e.givenUp && !e.group && !e.relayed && e.frameHash == hash) {
             e.relayed = true;
             const MeshCoreNode *c = e.direct ? contactByNodeNum(e.contactNum) : nullptr;
             if (c && c->hasOutPath() && c->outPathHops() > 0)

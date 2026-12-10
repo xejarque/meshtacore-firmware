@@ -12,6 +12,9 @@ class LIS3DHSensor : public MotionSensor
 {
   private:
     Adafruit_LIS3DH sensor;
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+    uint32_t lastButtonPress = 0;
+#endif
 
   public:
     explicit LIS3DHSensor(ScanI2C::FoundDevice foundDevice);
@@ -21,6 +24,9 @@ class LIS3DHSensor : public MotionSensor
     // providesHeading() + publishCompassAccelSample() / getLatestCompassAccelSample().
     // We dropped the override here. AccelerometerThread still uses providesHeading()
     // for wake-on-tilt / compass routing, so behavior is preserved.
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+    StepSource stepSource() const override { return StepSource::Software; }
+#endif
 };
 
 #endif

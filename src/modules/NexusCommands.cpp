@@ -4120,28 +4120,36 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (loraFEMInterface.isLnaCanControl()) {
             const char *p = skipToken(cmd);
             if (*p == '\0') {
-                bool lnaEnabled = (config.lora.fem_lna_mode == meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LNA: %s", lnaEnabled ? "ENABLED" : "BYPASS");
+                const bool automatic = config.lora.fem_lna_mode == meshtastic_Config_LoRaConfig_FEM_LNA_Mode_AUTO;
+                // In AUTO the radio picks the path, so report the one in use.
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE LNA: %s%s", automatic ? "AUTO, now " : "",
+                         loraFEMInterface.isLnaEnabled() ? "ENABLED" : "BYPASS");
             } else {
-                bool enable = false, valid = false;
+                meshtastic_Config_LoRaConfig_FEM_LNA_Mode mode = meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED;
+                const char *modeName = "BYPASS";
+                bool valid = true;
                 if (strcasecmp(p, "ON") == 0 || strcasecmp(p, "ENABLED") == 0 || strcasecmp(p, "1") == 0) {
-                    enable = true; valid = true;
-                } else if (strcasecmp(p, "OFF") == 0 || strcasecmp(p, "BYPASS") == 0 || strcasecmp(p, "0") == 0) {
-                    enable = false; valid = true;
+                    mode = meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED;
+                    modeName = "ENABLED";
+                } else if (strcasecmp(p, "AUTO") == 0) {
+                    mode = meshtastic_Config_LoRaConfig_FEM_LNA_Mode_AUTO;
+                    modeName = "AUTO";
+                } else if (strcasecmp(p, "OFF") != 0 && strcasecmp(p, "BYPASS") != 0 && strcasecmp(p, "0") != 0) {
+                    valid = false;
                 }
                 if (valid) {
                     static meshtastic_Config c; c = meshtastic_Config meshtastic_Config_init_default;
                     c.which_payload_variant = meshtastic_Config_lora_tag;
                     c.payload_variant.lora = config.lora;
-                    c.payload_variant.lora.fem_lna_mode = enable ? meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED : meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED;
+                    c.payload_variant.lora.fem_lna_mode = mode;
                     if (adminModule) {
                         adminModule->handleSetConfig(c, false);
-                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LNA set to %s", enable ? "ENABLED" : "BYPASS");
+                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: LNA set to %s", modeName);
                     } else {
                         snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Error - adminModule NULL");
                     }
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid LNA param (ON|OFF|BYPASS)");
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid LNA param (ON|OFF|BYPASS|AUTO)");
                 }
             }
         } else {

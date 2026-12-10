@@ -439,6 +439,9 @@ class MeshCoreCompanion
     /// How long a channel text waits for a repeater to echo it before the client is told it failed.
     static constexpr uint32_t ACK_TIMEOUT_MS = 30000;
 
+    /// How long a direct message stays known after its last attempt, so an ACK that took longer still delivers it.
+    static constexpr uint32_t LATE_ACK_WINDOW_MS = 10 * 60 * 1000;
+
     /// Run periodically: send again or report the direct messages whose ACK never came, and check one deferred ADVERT's
     /// signature. Returns the milliseconds until a direct message is next due, at most ACK_TIMEOUT_MS.
     uint32_t service();
@@ -533,7 +536,13 @@ class MeshCoreCompanion
         bool relayed = false;         // a repeater re-flooded it: the client has been told, the ACK is still awaited
         bool direct = false;          // this attempt went over the contact's route
         bool queued = false;          // this attempt has not gone on air yet, so its wait has not started
+        bool givenUp = false;         // no attempt is left: kept only for a late ACK, since sentMs
         std::unique_ptr<char[]> text; // a direct text, cut as sent, for the next attempt; null once settled
+
+        /// Still owed an answer: neither settled nor given up.
+        bool isAwaited() const { return used && !givenUp; }
+        /// Which slot a new message takes: a free one, else one given up on, else one still awaited.
+        uint8_t keepPriority() const { return isAwaited() ? 2 : used ? 1 : 0; }
 
         void release()
         {
@@ -577,7 +586,7 @@ class MeshCoreCompanion
     bool sendAttempt(PendingAck &e, RadioInterface *iface);
     /// An attempt went unanswered: send the next one, or tell the client it failed.
     void retryOrGiveUp(PendingAck &e, RadioInterface *iface);
-    /// No attempt is left: free the slot and tell the client.
+    /// No attempt is left: tell the client, and keep the message for LATE_ACK_WINDOW_MS in case its ACK still comes.
     void giveUp(PendingAck &e);
     /// An ACK with this hash arrived (plain or inside a PATH): report the matching direct message delivered. Returns the
     /// contact it came from, null when it was none of ours.

@@ -3684,6 +3684,7 @@ static const char *femModeName(meshtastic_Config_LoRaConfig_FEM_LNA_Mode m) {
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED: return "DISABLED";
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED: return "ENABLED";
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_NOT_PRESENT: return "NOT_PRESENT";
+        case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_AUTO: return "AUTO";
         default: return "UNKNOWN";
     }
 }

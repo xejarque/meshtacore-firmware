@@ -533,6 +533,19 @@ public:
     bool drop_out_admin = false;
     bool drop_out_routing = false; // Bit 5 (v31)
 
+    /** True when an outbound rule has to read a packet's port, so a relay must keep its decoded payload. */
+    bool hasOutputPortRules() const
+    {
+#if NEXUS_EXCLUDE_FIREWALL
+        return false;
+#elif defined(NEXUS_PRIVATE_BUILD)
+        return true;
+#else
+        return drop_out_nodeinfo || drop_out_position || drop_out_telemetry || drop_out_traceroute || drop_out_admin ||
+               drop_out_routing;
+#endif
+    }
+
     bool trace_alert = false;
     uint8_t trace_alert_mode = 2; // 0=Direct, 1=Relay, 2=Both
     bool meta_alert = false;
