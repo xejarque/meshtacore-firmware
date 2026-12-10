@@ -131,8 +131,8 @@ struct MeshCoreConfig {
 
     // Image layout: magic, version, relay, advert hours, path hash size, flood max, unscoped, advert, then a CRC-32
     // (little-endian) over the first BODY_LEN bytes. Version 3 adds the drop mask, the advert gap and the hop rate;
-    // version 4 the cad.ceiling, the flags and the adaptive CAD settings. All older versions are still read, and a config
-    // using nothing version 4 added is written as version 3 so that older firmware can read it.
+    // version 4 the cad.ceiling, the flags and the adaptive CAD settings. All older versions are still read. A config using
+    // nothing version 4 added is written as version 3, which lasts until the adaptive CAD saves its first offset.
     static constexpr uint8_t MAGIC[3] = {'M', 'C', 'F'};
     static constexpr uint8_t VERSION = 4;
     static constexpr size_t BODY_LEN_V1 = 6;

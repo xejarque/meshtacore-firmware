@@ -294,7 +294,8 @@ static void test_cad_ceiling_and_flags_round_trip()
 }
 
 // Downgrade safety: firmware from before version 4 rejects an image it does not know and falls back to the defaults, which
-// switches a relay set to OFF back on. So version 4 is written only when one of its own settings is in use.
+// switches a relay set to OFF back on. So version 4 is written only when one of its own settings is in use, which includes
+// the offset the adaptive CAD saves by itself: from then on a downgrade starts from the defaults.
 static void test_a_config_without_version_four_settings_is_written_as_version_three()
 {
     MeshCoreConfig in;
