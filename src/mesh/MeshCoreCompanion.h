@@ -9,6 +9,7 @@
 #include "Channels.h"
 #include "MeshCoreDedup.h"
 #include "MeshCoreDeferredAdverts.h"
+#include "MeshCoreMacFailThrottle.h"
 #include "MeshCoreNodeFile.h"
 #include "MeshCoreNodeStore.h"
 #include "MeshCoreRepeater.h"
@@ -515,6 +516,9 @@ class MeshCoreCompanion
 
     /// Peers a 1-byte MeshCore hash can stand for: the MAC picks the right one.
     static constexpr size_t HASH_CANDIDATES_MAX = 8;
+    /// Datagrams for us that no peer with their one-byte source hash accepted, per hash (ZephCore 1.19.0): a hash past its
+    /// budget is not decrypted until the window ends, so the 16-bit MAC cannot be searched fast.
+    MeshCoreMacFailThrottle macFails;
     static constexpr size_t SECRETS_MAX = 32;
     MeshCoreSecretCache<SECRETS_MAX> secrets;
 

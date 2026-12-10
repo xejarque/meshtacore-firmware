@@ -835,6 +835,77 @@ static void setFloodMax(RadioLibInterface &radio, const char *arg, bool signatur
     warnIfUnsigned(signatureRequired, reply, replyLen);
 }
 
+/// LBT [CLEAR]: the relay's listen-before-talk streak and counters (ZephCore `get lbt.stats`, `clear stats`).
+static void formatLbt(RadioLibInterface &radio, const char *arg, char *reply, size_t replyLen)
+{
+    char word[8];
+    takeWord(arg, word, sizeof(word));
+    if (strcasecmp(word, "CLEAR") == 0)
+        radio.getMeshCoreRepeater().channelAccess().resetStats();
+    const int head = snprintf(reply, replyLen, "MESHTACORE LBT: ");
+    if (head > 0 && (size_t)head < replyLen)
+        radio.formatMeshCoreLbtStatus(reply + head, replyLen - head);
+}
+
+/// TXDELAY: the relay's slot draw (ZephCore `get txdelay`): window in slots, the contention estimate behind it, the slot.
+static void formatTxDelay(RadioLibInterface &radio, char *reply, size_t replyLen)
+{
+    MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
+    const float est = relay.contentionEstimate();
+    if (est < 0)
+        snprintf(reply, replyLen, "MESHTACORE: slots (est warming up, win=%u) slot %ums", (unsigned)relay.lbtWindowSlots(),
+                 (unsigned)relay.getLbtSlotMs());
+    else
+        snprintf(reply, replyLen, "MESHTACORE: slots (est=%.1f win=%u) slot %ums", (double)est, (unsigned)relay.lbtWindowSlots(),
+                 (unsigned)relay.getLbtSlotMs());
+}
+
+/// CEILING [5-59|DEFAULT]: cad.ceiling, the seconds a busy channel may hold a frame back before it goes out without listening.
+static void setCadCeiling(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char word[10];
+    const char *rest = takeWord(arg, word, sizeof(word));
+    char extra[4];
+    takeWord(rest, extra, sizeof(extra));
+    if (word[0] != '\0') {
+        uint32_t secs = 0;
+        if (strcasecmp(word, "DEFAULT") == 0) {
+            radio.setMeshCoreCadCeiling(0);
+        } else if (extra[0] == '\0' && parseWholeNumber(word, &secs) && MeshCoreConfig::validCadCeiling(secs)) {
+            radio.setMeshCoreCadCeiling((uint8_t)secs);
+        } else {
+            snprintf(reply, replyLen, "MESHTACORE: CEILING <%u-%u s>, DEFAULT, or nothing",
+                     (unsigned)MeshCoreConfig::MIN_CAD_CEILING_SECS, (unsigned)MeshCoreConfig::MAX_CAD_CEILING_SECS);
+            return;
+        }
+    }
+    snprintf(reply, replyLen, "MESHTACORE: cad.ceiling %us", (unsigned)radio.getMeshCoreConfig().effectiveCadCeilingSecs());
+    if (word[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
+/// TWIN [ON|OFF]: the relay's twin guard (ZephCore `twin.guard`), and how many damaged copies it held back.
+static void setTwinGuard(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char word[6];
+    takeWord(arg, word, sizeof(word));
+    if (word[0] != '\0') {
+        if (strcasecmp(word, "ON") == 0) {
+            radio.setMeshCoreTwinGuard(true);
+        } else if (strcasecmp(word, "OFF") == 0) {
+            radio.setMeshCoreTwinGuard(false);
+        } else {
+            snprintf(reply, replyLen, "MESHTACORE: TWIN [ON|OFF]");
+            return;
+        }
+    }
+    const MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
+    snprintf(reply, replyLen, "MESHTACORE: twin guard %s, %lu refused", relay.getTwinGuard() ? "on" : "off",
+             (unsigned long)relay.twinsRefused);
+    if (word[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
 static void formatIdentity(const RadioLibInterface &radio, char *reply, size_t replyLen)
 {
     const MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
@@ -1456,7 +1527,7 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
                  "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
-                 "HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
+                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
     } else if (strcasecmp(word, "INFO") == 0) {
         formatInfo(*radio, reply, replyLen);
     } else if (strcasecmp(word, "STATS") == 0) {
@@ -1505,6 +1576,14 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         setPathSize(*radio, rest, signatureRequired, reply, replyLen);
     } else if (strcasecmp(word, "FLOODMAX") == 0) {
         setFloodMax(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "CEILING") == 0) {
+        setCadCeiling(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "LBT") == 0) {
+        formatLbt(*radio, rest, reply, replyLen);
+    } else if (strcasecmp(word, "TXDELAY") == 0) {
+        formatTxDelay(*radio, reply, replyLen);
+    } else if (strcasecmp(word, "TWIN") == 0) {
+        setTwinGuard(*radio, rest, signatureRequired, reply, replyLen);
     } else if (strcasecmp(word, "IDENTITY") == 0 || strcasecmp(word, "ID") == 0) {
         formatIdentity(*radio, reply, replyLen);
     } else if (strcasecmp(word, "HYBRID") == 0) {
@@ -1519,8 +1598,12 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         radio->setMeshCorePathHashSize(0);
         radio->setMeshCoreFloodLimits(0, 0, 0);
         radio->setMeshCoreFirewall(0, 0, 0); // every MeshCore drop rule off, no advert gap, no hop rate limit
-        snprintf(reply, replyLen, "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off",
-                 (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE);
+        radio->setMeshCoreCadCeiling(0);
+        radio->setMeshCoreTwinGuard(true);
+        snprintf(reply, replyLen,
+                 "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on",
+                 (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
+                 (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
         warnIfUnsigned(signatureRequired, reply, replyLen);
     } else {
         snprintf(reply, replyLen, "MESHTACORE: unknown '%s', try HELP", word);

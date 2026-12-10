@@ -546,8 +546,6 @@ void RadioLibInterface::onNotify(uint32_t notification)
         }
         setTransmitDelay();
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
-        // A MeshCore frame never follows a transmission straight away: hold it back a few random slots.
-        meshCoreRepeater.afterTransmit(slotTimeMsec);
         wakeMeshCoreRelay();
 #endif
         finishSentPacket(sent); // outside the lock: it only logs airtime and prints
@@ -909,12 +907,19 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
         if (wasCadHandoff && !haveFrame) {
             LOG_DEBUG("CAD>RX damaged");
             iface->clearIrq(cadHandoffRxErrorIrqs);
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+            noteMeshCoreRxEnd(millis()); // a damaged reception ends the channel's busy time as well
+#endif
             return;
         }
 
         // read the number of actually received bytes
         length = iface->getPacketLength();
     }
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    // Every reception that ends with a frame, good or damaged, dates the MeshCore relay's next slot draw.
+    noteMeshCoreRxEnd(captured ? captured->endMs : millis());
+#endif
 
     if (wasCadHandoff)
         LOG_DEBUG("CAD>RX pkt");
@@ -1525,6 +1530,7 @@ void RadioLibInterface::readOutFromTask()
     f.info.rssi = lround(iface->getRSSI());
     f.info.frequencyError = readFrequencyError();
     f.info.len = (uint16_t)len;
+    f.info.endMs = millis();
     // Here, not where the radio thread accounts for the frame: by then the chip has been put back in RX - after a
     // resume it never left it - and its packet status describes the frame it is receiving now, not this one.
     f.info.headerInfoValid = readRxHeaderInfo(f.info.rxCR, f.info.hasCRC);

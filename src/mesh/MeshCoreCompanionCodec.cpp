@@ -24,6 +24,7 @@
 #include "mesh-pb-constants.h"
 #include "meshUtils.h"
 #include <AES.h>
+#include "MeshCoreSmallOrder.h"
 #include <Curve25519.h>
 #include <SHA256.h>
 #include <SHA512.h>
@@ -201,6 +202,9 @@ bool MeshCoreCompanion::sharedSecret(const uint8_t seed[32], const uint8_t peerP
 {
 #if !(MESHTASTIC_EXCLUDE_XEDDSA)
     if (!seed || !peerPub || !out)
+        return false;
+    // An ECDH with a small-order key gives a secret anyone can compute (ZephCore 42aeae4c).
+    if (meshCoreIsSmallOrderKey(peerPub))
         return false;
 
     // Peer: Montgomery u = (1 + y) / (1 - y) from the Edwards y in the public key.

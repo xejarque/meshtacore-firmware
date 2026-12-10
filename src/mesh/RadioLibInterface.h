@@ -458,6 +458,20 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      *  with rearmReceive() before anything else touches the radio. */
     virtual bool isChannelActive() = 0;
 
+    /** Whether the last channel scan failed (no verdict, reported clear), clearing the flag. MeshCore does not transmit on
+     *  a failed scan (ZephCore 1.19.0); Meshtastic still treats it as clear. */
+    bool takeCadScanFailure()
+    {
+        const bool failed = cadScanFailed;
+        cadScanFailed = false;
+        return failed;
+    }
+
+  protected:
+    /** isChannelActive(): the scan errored out, or the radio could not be put in standby for it. */
+    void noteCadScanFailed() { cadScanFailed = true; }
+
+  public:
     /** are we actively receiving a packet (only called during receiving state)
      *  This method is only public to facilitate debugging.  Do not call.
      */
@@ -505,6 +519,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool randomBytes(uint8_t *buffer, size_t length);
 
   private:
+    bool cadScanFailed = false;
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
 
@@ -537,6 +552,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         uint8_t rxCR;         // the LoRa header's raw coding rate, read with the frame
         bool hasCRC;          // the LoRa header's CRC flag, likewise
         bool headerInfoValid; // false where the chip would not report them
+        uint32_t endMs;       // millis() when the reception ended (the readout ran), for the MeshCore LBT timing
     };
 
     /** Read out and deliver the frame behind RX_DONE; with captured, deliver one the readout task already took */
@@ -595,6 +611,15 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** Schedule the relay thread for when the next queued MeshCore frame can go out. */
     void wakeMeshCoreRelay();
+
+    /**
+     * A reception ended at endMs, with a frame or a damaged one: the MeshCore relay dates its next slot draw from it, and
+     * a deferral waiting for it is woken.
+     */
+    void noteMeshCoreRxEnd(uint32_t endMs);
+
+    /** Give the relay the listen-before-talk slot of the modem now in use. */
+    void refreshMeshCoreLbtSlot();
 
     /** Owns the ADVERT schedule; the radio thread's single notification slot cannot hold a long timer. */
     concurrency::OSThread *meshCoreAdvertThread = nullptr;
@@ -664,6 +689,16 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /// Set how many repeaters a flood may have crossed before it is not relayed: any flood, an unscoped one, an ADVERT.
     /// 0 keeps a limit's default.
     void setMeshCoreFloodLimits(uint8_t general, uint8_t unscoped, uint8_t advert);
+
+    /// Set cad.ceiling: seconds a busy channel may hold a MeshCore frame back before it goes out without listening (5..59),
+    /// 0 for the default.
+    void setMeshCoreCadCeiling(uint8_t secs);
+
+    /// Turn the relay's twin guard on or off (damaged copies of a forwarded flood are not flooded again).
+    void setMeshCoreTwinGuard(bool on);
+
+    /// `/mtcl MESHCORE LBT`: the relay's listen-before-talk streak and counters (ZephCore `get lbt.stats`). Returns its length.
+    size_t formatMeshCoreLbtStatus(char *buf, size_t len);
 
     /// Turn the hybrid RX sync word on or off and re-arm RX at once. False when this radio has no hybrid sync word. A diagnostic
     /// switch, not saved: with it off the radio does not hear MeshCore, and a reboot turns it on again.

@@ -478,9 +478,12 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         return;
     }
 
-    // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it.
+    // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it. A hash that has
+    // spent its budget of failed datagrams is not tried at all.
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
-    const size_t n = nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    const uint32_t now = millis();
+    const size_t n =
+        macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode *c = candidates[i];
         char text[MAX_TEXT_LEN + 1];
@@ -508,6 +511,8 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         queueAck(ackHash(timestamp, flags, text, c->pub));
         return;
     }
+    if (n > 0)
+        macFails.fail(payload[1], now); // peers with this hash exist, and none wrote it
 }
 
 void MeshCoreCompanion::service()

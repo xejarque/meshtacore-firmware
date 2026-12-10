@@ -275,6 +275,59 @@ static void test_out_of_range_path_size_or_flood_limit_loads_nothing()
     TEST_ASSERT_FALSE(MeshCoreConfig::validFloodMax(65));
 }
 
+// Version 4 (ZephCore 1.18.3 port): cad.ceiling and the flags round-trip; 0 is the 15 s default and twin guard on.
+static void test_cad_ceiling_and_flags_round_trip()
+{
+    MeshCoreConfig in;
+    in.cadCeilingSecs = 30;
+    in.flags = MeshCoreConfig::FLAG_TWIN_GUARD_OFF;
+    uint8_t image[MeshCoreConfig::IMAGE_LEN];
+    TEST_ASSERT_EQUAL_size_t(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    MeshCoreConfig out;
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_EQUAL_UINT8(30, out.effectiveCadCeilingSecs());
+    TEST_ASSERT_FALSE(out.twinGuardEnabled());
+
+    MeshCoreConfig defaults;
+    TEST_ASSERT_EQUAL_UINT8(15, defaults.effectiveCadCeilingSecs());
+    TEST_ASSERT_TRUE(defaults.twinGuardEnabled());
+}
+
+// Nodes already running have a version 3 file: it loads, with the 15 s ceiling and the twin guard on.
+static void test_version_three_image_still_loads_with_the_new_defaults()
+{
+    uint8_t v3[MeshCoreConfig::BODY_LEN_V3 + 4] = {};
+    memcpy(v3, MeshCoreConfig::MAGIC, sizeof(MeshCoreConfig::MAGIC));
+    v3[3] = 3;
+    v3[10] = MeshCoreConfig::DROP_TRACE;
+    const uint32_t crc = crc32Buffer(v3, MeshCoreConfig::BODY_LEN_V3);
+    for (size_t i = 0; i < 4; i++)
+        v3[MeshCoreConfig::BODY_LEN_V3 + i] = (uint8_t)(crc >> (8 * i));
+
+    MeshCoreConfig out;
+    out.cadCeilingSecs = 40;
+    out.flags = 0xFF;
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(v3, sizeof(v3), &out));
+    TEST_ASSERT_EQUAL_UINT8(MeshCoreConfig::DROP_TRACE, out.dropMask);
+    TEST_ASSERT_EQUAL_UINT8(15, out.effectiveCadCeilingSecs());
+    TEST_ASSERT_TRUE(out.twinGuardEnabled());
+}
+
+static void test_out_of_range_cad_ceiling_loads_nothing()
+{
+    TEST_ASSERT_FALSE(MeshCoreConfig::validCadCeiling(4));
+    TEST_ASSERT_TRUE(MeshCoreConfig::validCadCeiling(5));
+    TEST_ASSERT_TRUE(MeshCoreConfig::validCadCeiling(59));
+    TEST_ASSERT_FALSE(MeshCoreConfig::validCadCeiling(60));
+
+    MeshCoreConfig bad;
+    bad.cadCeilingSecs = 60;
+    uint8_t image[MeshCoreConfig::IMAGE_LEN];
+    MeshCoreConfig::encode(bad, image, sizeof(image));
+    MeshCoreConfig out;
+    TEST_ASSERT_FALSE(MeshCoreConfig::decode(image, sizeof(image), &out));
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -296,6 +349,9 @@ void setup()
     RUN_TEST(test_version_two_image_still_loads_with_the_firewall_off);
     RUN_TEST(test_every_drop_rule_has_its_own_bit_and_tag);
     RUN_TEST(test_out_of_range_path_size_or_flood_limit_loads_nothing);
+    RUN_TEST(test_cad_ceiling_and_flags_round_trip);
+    RUN_TEST(test_version_three_image_still_loads_with_the_new_defaults);
+    RUN_TEST(test_out_of_range_cad_ceiling_loads_nothing);
     exit(UNITY_END());
 }
 

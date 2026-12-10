@@ -67,6 +67,19 @@ struct MeshCoreConfig {
     uint8_t dropMask = 0;         // DROP_* bits; 0 drops nothing
     uint8_t advertGapMin = 0;     // minutes between two adverts of one key that are kept; 0 = no limit
     uint8_t hopRatePerMin = 0;    // frames a minute accepted from one last-hop repeater; 0 = no limit
+    uint8_t cadCeilingSecs = 0;   // cad.ceiling: a frame held back by a busy channel this long goes out anyway; 0 = default
+    uint8_t flags = 0;            // FLAG_* bits; 0 = the built-in behaviour
+
+    // cad.ceiling (ZephCore 1.18.3): seconds from a frame's first busy verdict before it is sent without listening.
+    static constexpr uint8_t DEFAULT_CAD_CEILING_SECS = 15;
+    static constexpr uint8_t MIN_CAD_CEILING_SECS = 5;
+    static constexpr uint8_t MAX_CAD_CEILING_SECS = 59;
+    static bool validCadCeiling(uint32_t secs) { return secs >= MIN_CAD_CEILING_SECS && secs <= MAX_CAD_CEILING_SECS; }
+    uint8_t effectiveCadCeilingSecs() const { return cadCeilingSecs ? cadCeilingSecs : DEFAULT_CAD_CEILING_SECS; }
+
+    static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0; // twin.guard off: damaged flood copies are forwarded again
+    bool twinGuardEnabled() const { return (flags & FLAG_TWIN_GUARD_OFF) == 0; }
+
 
     /// The ADVERT period in hours, with the built-in default filled in.
     uint8_t effectiveAdvertHours() const { return advertHours ? advertHours : DEFAULT_ADVERT_HOURS; }
@@ -86,12 +99,14 @@ struct MeshCoreConfig {
 
     // Image layout: magic, version, relay, advert hours, path hash size, flood max, unscoped, advert, then a CRC-32
     // (little-endian) over the first BODY_LEN bytes. Version 3 adds the drop mask, the advert gap and the hop rate;
-    // version 1 stopped after the advert hours and version 2 after the flood limits. Both are still read.
+    // version 4 the cad.ceiling and the flags. Version 1 stopped after the advert hours, 2 after the flood limits and 3
+    // after the hop rate; all are still read.
     static constexpr uint8_t MAGIC[3] = {'M', 'C', 'F'};
-    static constexpr uint8_t VERSION = 3;
+    static constexpr uint8_t VERSION = 4;
     static constexpr size_t BODY_LEN_V1 = 6;
     static constexpr size_t BODY_LEN_V2 = 10;
-    static constexpr size_t BODY_LEN = 13;
+    static constexpr size_t BODY_LEN_V3 = 13;
+    static constexpr size_t BODY_LEN = 15;
     static constexpr size_t IMAGE_LEN = BODY_LEN + 4;
     static constexpr size_t IMAGE_LEN_V1 = BODY_LEN_V1 + 4;
 
@@ -111,6 +126,8 @@ struct MeshCoreConfig {
         out[10] = c.dropMask;
         out[11] = c.advertGapMin;
         out[12] = c.hopRatePerMin;
+        out[13] = c.cadCeilingSecs;
+        out[14] = c.flags;
         const uint32_t crc = crc32Buffer(out, BODY_LEN);
         for (size_t i = 0; i < 4; i++)
             out[BODY_LEN + i] = (uint8_t)(crc >> (8 * i));
@@ -124,7 +141,11 @@ struct MeshCoreConfig {
         if (len < 4 || memcmp(buf, MAGIC, sizeof(MAGIC)) != 0)
             return false;
         const uint8_t version = buf[3];
-        const size_t bodyLen = version == VERSION ? BODY_LEN : version == 2 ? BODY_LEN_V2 : version == 1 ? BODY_LEN_V1 : 0;
+        const size_t bodyLen = version == VERSION ? BODY_LEN
+                               : version == 3     ? BODY_LEN_V3
+                               : version == 2     ? BODY_LEN_V2
+                               : version == 1     ? BODY_LEN_V1
+                                                  : 0;
         if (bodyLen == 0 || len != bodyLen + 4)
             return false;
         uint32_t stored = 0;
@@ -155,6 +176,12 @@ struct MeshCoreConfig {
             parsed.dropMask = buf[10];
             parsed.advertGapMin = buf[11];
             parsed.hopRatePerMin = buf[12];
+        }
+        if (version >= 4) {
+            parsed.cadCeilingSecs = buf[13];
+            parsed.flags = buf[14];
+            if (parsed.cadCeilingSecs != 0 && !validCadCeiling(parsed.cadCeilingSecs))
+                return false;
         }
         *c = parsed;
         return true;

@@ -187,7 +187,9 @@ void MeshCoreCompanion::handlePathAck(const uint8_t *raw, size_t len, const Mesh
         return;
 
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
-    const size_t n = nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    const uint32_t now = millis();
+    const size_t n =
+        macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         uint32_t hash = 0;
         const uint8_t *secret = candidates[i]->type == MeshCoreNode::CHAT ? secretFor(*candidates[i]) : nullptr;
@@ -196,6 +198,8 @@ void MeshCoreCompanion::handlePathAck(const uint8_t *raw, size_t len, const Mesh
             return;
         }
     }
+    if (n > 0)
+        macFails.fail(payload[1], now);
 }
 
 void MeshCoreCompanion::handleAck(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info)
