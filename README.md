@@ -41,7 +41,8 @@ Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeat
 ### MeshCore repeater
 
 - Flood relay with path-independent dedupe (last 160 packet hashes, no expiry), so a copy arriving late over a slow spreading factor is still recognised as a duplicate.
-- Adaptive delay based on observed duplicates (the [ZephCore](https://github.com/liquidraver/ZephCore) contention-tracker design), a priority queue of 8, and listen-before-talk with random doubling backoff.
+- Channel access as [ZephCore](https://github.com/liquidraver/ZephCore) 1.19.0 does it: every forward and every retry waits one listen-before-talk slot draw counted from the end of the last reception, a window that grows with the duplicates neighbours hear, a global hold while the channel is busy, and `cad.ceiling` so a frame is not held back for ever. A priority queue of 8 puts routed traffic and flooded ACKs first.
+- An adaptive CAD that learns the detection threshold of its listen-before-talk scan from the noise floor and probes, and a twin guard that refuses damaged copies of a flood already forwarded.
 - Its own thread, so relay timers never compete for the radio thread's single notification slot.
 - Direct frames forwarded when we are the next hop (our hop removed), direct TRACE with our SNR appended, MULTIPART ACK downgraded to a plain direct ACK.
 - ADVERT floods capped at 8 hops.
@@ -49,7 +50,7 @@ Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeat
 ### Bridge to the Meshtastic client
 
 - **Group text**: channels named `MC:<name>` carry a MeshCore group PSK. A fresh install seeds `MC:Public`, `MC:#test` and `MC:#bot`. Text sent on one of those channels goes out as a MeshCore `GRP_TXT`; received group text appears in the app with the real sender name, the path's hop count and, on direct reception, live SNR/RSSI.
-- **Direct messages**: one-to-one chat with MeshCore contacts from the Meshtastic client. ECDH derived from the repeater identity, `TXT_MSG` and ACK handling, contacts learned from signed ADVERTs (the 16 most recent are kept in flash), delivery confirmed by the MeshCore ACK or reported as failed after 30 s.
+- **Direct messages**: one-to-one chat with MeshCore contacts from the Meshtastic client. ECDH derived from the repeater identity, `TXT_MSG` and ACK handling, contacts learned from signed ADVERTs (the 16 most recent are kept in flash), routes learnt from the contact's path returns and kept once they deliver, up to three attempts (direct while a route is known, the last by flood), delivery confirmed by the MeshCore ACK or reported as failed after the last attempt.
 - **`/stats`**: a direct message to the node answers with per-protocol contention measurements (CAD hits, airtime) for Meshtastic and MeshCore.
 
 ### Real repeater identity
@@ -163,7 +164,7 @@ Meshtacore builds on four projects:
 - **[Meshtastic firmware](https://github.com/meshtastic/firmware)**: the base firmware, radio abstraction, module system and client protocol.
 - **[Jentastic/Nexus](https://github.com/derpyspike/jentastic)**: the soft-fork this repository descends from, including the Nexus module and its remote administration tooling.
 - **[MeshCore](https://github.com/meshcore-dev/MeshCore)**: the protocol implemented here, including frame format, encryption, ADVERTs and companion behaviour.
-- **[ZephCore](https://github.com/liquidraver/ZephCore)**: the MeshCore Zephyr port. The relay's contention tracking and adaptive flood delay, duplicate-driven postponement and priority queue ordering follow its design, and parts of the implementation were adapted from it under its MIT license ([LICENSES/MIT-ZephCore.txt](LICENSES/MIT-ZephCore.txt)).
+- **[ZephCore](https://github.com/liquidraver/ZephCore)**: the MeshCore Zephyr port. The relay's contention tracking, channel access, twin guard, adaptive CAD and queue ordering, and the companion's route memory, follow its design (1.19.0), and parts of the implementation were adapted from it under its MIT license ([LICENSES/MIT-ZephCore.txt](LICENSES/MIT-ZephCore.txt)).
 
 ## License and attribution
 

@@ -6,7 +6,7 @@ The code in this repository is under the licenses below. Each file says which on
 | --- | --- | --- | --- |
 | Meshtastic firmware (inherited base) | GPL-3.0 | [`LICENSE-GPL`](../LICENSE-GPL) | no license tag at the top of the file |
 | Nexus (Jentastic), Meshtacore additions, MeshCore relay and companion | AGPL-3.0-only | [`LICENSE`](../LICENSE) | `SPDX-License-Identifier: AGPL-3.0-only` at the top of the file |
-| Code adapted from ZephCore (contention tracker, adaptive flood delay) | MIT | [`MIT-ZephCore.txt`](MIT-ZephCore.txt) | attribution at the top of `src/mesh/MeshCoreRepeater.cpp` |
+| Code adapted from ZephCore 1.19.0 (contention tracker, channel access and slot draw, twin guard, MAC failure throttle, adaptive CAD, route memory, direct-message retries, LR2021 PA tables) | MIT | [`MIT-ZephCore.txt`](MIT-ZephCore.txt) | an `Adapted from ZephCore` line at the top of the file, under its AGPL tag: `src/mesh/MeshCoreRepeater.cpp`, `MeshCoreChannelAccess.*`, `MeshCoreLbtBackoff.h`, `MeshCoreContentionTracker.*`, `MeshCoreTwinGuard.*`, `MeshCoreMacFailThrottle.h`, `MeshCoreCad*`, `MeshCoreAdaptiveCad.*`, `MeshCoreNoiseFloorEstimator.h`, `MeshCoreRouteHold.h`, `MeshCoreDmRetry.h` and `LR2021SemtechPaTables.h` |
 
 Third-party files in the tree:
 
