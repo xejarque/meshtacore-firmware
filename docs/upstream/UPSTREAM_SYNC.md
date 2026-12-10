@@ -46,10 +46,13 @@ Una rama por release, una release cada vez.
 
    ```bash
    scripts/sync_audit.py \
-     --old-base upstream-v<anterior> \
+     --old-base $(git merge-base origin/main upstream-vX.Y.Z) \
      --old-fork origin/main \
      --new-base upstream-vX.Y.Z
    ```
+
+   La base antigua es el `merge-base`, no el tag anterior: `main` puede llevar commits oficiales posteriores a él.
+   El resultado se audita con `--new-fork <ref>`; por defecto es `HEAD`.
 
    Cada línea reportada se recupera o se anota con su motivo en [sync-audit-allow.txt](sync-audit-allow.txt). El
    fichero vale para un solo sync: vacíalo al empezar el siguiente.
