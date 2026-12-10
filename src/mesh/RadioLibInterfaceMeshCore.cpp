@@ -735,9 +735,12 @@ uint32_t RadioLibInterface::meshCoreCadTick()
 {
     const uint8_t base = meshCoreCadBasePeak();
     if (base != meshCoreCadBaseSeen) {
-        if (meshCoreCadBaseSeen != 0 && base != 0)
-            forgetMeshCoreCadLearning(base);
+        const uint8_t previous = meshCoreCadBaseSeen;
         meshCoreCadBaseSeen = base;
+        if (previous == 0)
+            applyMeshCoreConfig(); // the stored offset is re-anchored against the base now that the modem is set
+        else if (base != 0)
+            forgetMeshCoreCadLearning(previous, base);
     }
     const uint32_t next = meshCoreCad.tick(millis());
     if (meshCoreCad.takeOffsetChanged())
@@ -745,10 +748,10 @@ uint32_t RadioLibInterface::meshCoreCadTick()
     return next;
 }
 
-void RadioLibInterface::forgetMeshCoreCadLearning(uint8_t base)
+void RadioLibInterface::forgetMeshCoreCadLearning(uint8_t previousBase, uint8_t base)
 {
     // New modem settings: what was learnt belongs to the old ones (ZephCore resets cad on `set radio`).
-    LOG_INFO("MeshCore CAD: modem changed (base %u -> %u), offset back to 0", (unsigned)meshCoreCadBaseSeen, (unsigned)base);
+    LOG_INFO("MeshCore CAD: modem changed (base %u -> %u), offset back to 0", (unsigned)previousBase, (unsigned)base);
     meshCoreCad.resetStats();
     persistMeshCoreCadOffset(0, base);
     applyMeshCoreConfig();
@@ -787,6 +790,8 @@ int RadioLibInterface::MeshCoreCadPort::readRssiBurst(int16_t *out, int n)
     const uint32_t bwKHz = radio.bw > 1.0f ? (uint32_t)radio.bw : 1;
     const uint32_t windowUs = (936 + bwKHz - 1) / bwKHz;
     RadioSequence seq(&radio);
+    if (!idleForNoiseSample())
+        return -1; // the radio moved on between the caller's check and this sequence
     for (int i = 0; i < n; i++) {
         if (radio.isActivelyReceiving())
             return -1; // a preamble landed: the burst measured a signal

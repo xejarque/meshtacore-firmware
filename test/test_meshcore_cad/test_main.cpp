@@ -500,6 +500,18 @@ void test_a_re_anchored_offset_is_reported_for_saving()
     TEST_ASSERT_TRUE(cad.takeOffsetChanged());
 }
 
+// Before the modem is set the radio has no base: the stored offset is kept as it is and nothing is saved, or the next save
+// would pair it with whatever base comes next. Regression guard: a spurious save at boot that lost the base it was learnt on.
+void test_an_unknown_base_leaves_the_stored_offset_alone()
+{
+    FakeCadRadio radio;
+    radio.base = 0;
+    MeshCoreAdaptiveCad cad(radio);
+    cad.configure(true, -1, 15, 15, 20);
+    TEST_ASSERT_EQUAL_INT8(-1, cad.offset());
+    TEST_ASSERT_FALSE(cad.takeOffsetChanged());
+}
+
 void test_status_shows_the_offset_base_and_probed_levels()
 {
     FakeCadRadio radio;
@@ -550,6 +562,7 @@ void setup()
     RUN_TEST(test_a_busy_probe_with_no_outcome_is_withdrawn);
     RUN_TEST(test_a_moved_offset_is_reported_once);
     RUN_TEST(test_a_re_anchored_offset_is_reported_for_saving);
+    RUN_TEST(test_an_unknown_base_leaves_the_stored_offset_alone);
     RUN_TEST(test_status_shows_the_offset_base_and_probed_levels);
     exit(UNITY_END());
 }

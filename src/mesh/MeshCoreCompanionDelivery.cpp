@@ -235,6 +235,9 @@ void MeshCoreCompanion::settleRelay(uint32_t hash, uint8_t relayHop)
     for (auto &e : pending) {
         if (e.used && !e.group && !e.relayed && e.frameHash == hash) {
             e.relayed = true;
+            const MeshCoreNode *c = e.direct ? contactByNodeNum(e.contactNum) : nullptr;
+            if (c && c->hasOutPath() && c->outPathHops() > 0)
+                relayHop = c->outPath[0]; // a route's first hop is the one that passed it on
             reportDelivery(nodeDB->getNodeNum(), e.packetId, meshtastic_Routing_Error_NONE, relayHop);
             return;
         }
@@ -277,7 +280,7 @@ void MeshCoreCompanion::handlePathReturn(const uint8_t *raw, size_t len, const M
         if (pr.ackHash(&hash))
             settleAck(hash);
         // Mesh::onRecvPacket: a flooded path return is answered with ours, sent over the route it just brought.
-        if (info.route_type == MC_ROUTE_FLOOD && MeshCoreNode::storableOutPath(pr.pathLenByte)) {
+        if (isRouteFlood(info) && MeshCoreNode::storableOutPath(pr.pathLenByte)) {
             const DirectRoute back = {pr.pathLenByte, pr.path};
             queuePathReturn(c, pathOf(raw, info), pathLenByteOf(info), &back, RECIPROCAL_PATH_DELAY_MS);
         }
@@ -294,7 +297,7 @@ void MeshCoreCompanion::handleAck(const uint8_t *raw, size_t len, const MeshCore
     MeshCoreNode *c = settleAck(readLe32(&raw[info.header_len]));
     // BaseChatMesh::handleReturnPathRetry: we have a route, yet the contact still floods its ACKs, so it may never have
     // got our path; send it again over our route.
-    if (c && info.route_type == MC_ROUTE_FLOOD && c->hasOutPath()) {
+    if (c && isRouteFlood(info) && c->hasOutPath()) {
         const DirectRoute route = routeOf(*c);
         queuePathReturn(*c, pathOf(raw, info), pathLenByteOf(info), &route, RETURN_PATH_RETRY_DELAY_MS);
     }
@@ -303,7 +306,7 @@ void MeshCoreCompanion::handleAck(const uint8_t *raw, size_t len, const MeshCore
 void MeshCoreCompanion::acknowledgeText(MeshCoreNode &c, uint32_t hash, const uint8_t *raw,
                                         const MeshCoreRepeater::FrameInfo &info, bool repeated)
 {
-    if (info.route_type == MC_ROUTE_FLOOD) {
+    if (isRouteFlood(info)) {
         // Tell the sender the route its flood took to here, so it can send directly, with the ACK inside.
         const uint8_t *secret = secretFor(c);
         uint8_t ack[ACK_LEN];

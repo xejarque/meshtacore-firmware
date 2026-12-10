@@ -25,7 +25,8 @@ void MeshCoreAdaptiveCad::configure(bool autoEnabled, int8_t offset, uint8_t pro
     controller.configure(autoEnabled, offset, busycapPct, storedBase);
     configured = true;
     // A re-anchored or clamped offset differs from the stored one, and that is worth persisting.
-    offsetChanged = controller.offset() != offset || (storedBase != 0 && storedBase != radio.cadBasePeak());
+    const uint8_t base = radio.cadBasePeak(); // 0 until the modem is set: nothing is re-anchored against it then
+    offsetChanged = controller.offset() != offset || (storedBase != 0 && base != 0 && storedBase != base);
     probeIntervalSecs = probeSecs;
 }
 

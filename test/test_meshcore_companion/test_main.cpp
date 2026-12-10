@@ -1226,6 +1226,29 @@ void test_direct_message_walks_the_learnt_route_and_floods_last(void)
     TEST_ASSERT_FALSE(s.c.nodes.find(s.pubB)->hasOutPath());
 }
 
+// Our direct message passed on by the first hop of its route reaches the client as relayed by that hop, even when the hop
+// that is left is the last. Regression guard: no relay report for a direct send, or the next hop named as the relay.
+void test_direct_message_passed_on_reports_the_first_hop(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t hops[] = {0x11, 0x22};
+    bobSendsRoute(s, hops, 2);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+
+    // 0x11 removes itself from the path and sends it on to 0x22.
+    uint8_t forwarded[MeshCoreRepeater::MAX_FRAME_LEN];
+    forwarded[0] = s.radio.frame[0];
+    forwarded[1] = 1;
+    forwarded[2] = 0x22;
+    memcpy(&forwarded[3], &s.radio.frame[4], s.radio.frameLen - 4);
+    hear(s.c, forwarded, s.radio.frameLen - 1, 0, 0);
+
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL_UINT32(42, s.capture.received[0].decoded.request_id);
+    TEST_ASSERT_EQUAL_HEX8(0x11, s.capture.received[0].relay_node);
+}
+
 // A route that carried an acknowledged message is kept when a later path return brings another one (ZephCore 1.19.0
 // RouteHold). Regression guard: every path return replacing a working route.
 void test_route_that_delivered_is_kept(void)
@@ -3256,6 +3279,7 @@ void setup()
     RUN_TEST(test_unanswered_direct_message_floods_three_attempts);
     RUN_TEST(test_ack_of_an_earlier_attempt_delivers);
     RUN_TEST(test_direct_message_walks_the_learnt_route_and_floods_last);
+    RUN_TEST(test_direct_message_passed_on_reports_the_first_hop);
     RUN_TEST(test_route_that_delivered_is_kept);
     RUN_TEST(test_unproven_route_is_replaced);
     RUN_TEST(test_flooded_text_is_answered_with_its_route_and_ack);

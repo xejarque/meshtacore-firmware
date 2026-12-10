@@ -643,7 +643,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** One step of the adaptive CAD, from the service thread; persists a moved offset. Returns ms until the next. */
     uint32_t meshCoreCadTick();
-    void forgetMeshCoreCadLearning(uint8_t base);
+    void forgetMeshCoreCadLearning(uint8_t previousBase, uint8_t base);
     void persistMeshCoreCadOffset(int8_t offset, uint8_t base);
 
     /** The RX that began at handoffStart (a CAD handoff) ended so: the probe that handed over to it is answered. */

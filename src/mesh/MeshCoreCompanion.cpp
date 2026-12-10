@@ -456,9 +456,10 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     if (!identityReady || info.header_len >= len || info.payload_len < 1 + 1 + 2 + 16)
         return;
     const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
-    // A repeater re-flooding our own direct message: the last hop on the path is the repeater that carried it.
-    if (info.path_hash_count > 0)
-        settleRelay(hash, raw[info.header_len - info.path_hash_size]);
+    // A repeater passing our own direct message on: on a flood the last hop on the path carried it; on a route the path left
+    // is what is still to walk, and settleRelay() names the first hop of ours.
+    if (info.path_hash_count > 0 || info.route_type == MC_ROUTE_DIRECT)
+        settleRelay(hash, info.path_hash_count > 0 ? raw[info.header_len - info.path_hash_size] : 0);
     const uint8_t *payload = &raw[info.header_len];
     if (payload[0] != identityPub[0]) {
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
