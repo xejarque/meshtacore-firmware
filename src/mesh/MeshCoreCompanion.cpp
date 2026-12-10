@@ -139,6 +139,11 @@ MeshCoreRx MeshCoreCompanion::storedRoute(const MeshCoreNode &n)
     return MeshCoreRx::unmeasured(MeshCoreRx().pathHashCount);
 }
 
+MeshCoreRx MeshCoreCompanion::replyRoute(const MeshCoreNode *contact)
+{
+    return contact ? storedRoute(*contact) : MeshCoreRx::unmeasured(0);
+}
+
 void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,
                                         int32_t rssi, float freqErr)
 {
@@ -208,8 +213,7 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
 
         // Looked up before this text is noted, so a text can never quote itself.
         const uint32_t replyId = replyTarget(body, nullptr);
-        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx.pathHashCount,
-                                             textRx.hasSignal ? textRx.snr : 0.0f, textRx.hasSignal ? textRx.rssi : 0, freqErr);
+        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx, freqErr);
         if (!packetId)
             return;
 
@@ -381,8 +385,7 @@ void MeshCoreCompanion::verifyDeferredAdvert()
 }
 
 uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId,
-                                       bool direct, const MeshCoreNode *contact, uint8_t pathHashCount, float snr, int32_t rssi,
-                                       float freqErr)
+                                       bool direct, const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr)
 {
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
     if (!p)
@@ -416,7 +419,7 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     p->decoded.bitfield = 0;
     // Hops are the repeaters the frame crossed (its path). A hop_limit below hop_start also keeps this
     // synthetic packet's relay gate closed, and a next hop that is not us closes it for direct frames.
-    hopFields(pathHashCount, &p->hop_start, &p->hop_limit);
+    hopFields(rx.pathHashCount, &p->hop_start, &p->hop_limit);
     if (!direct && nodeDB) {
         const uint8_t ourRelay = nodeDB->getLastByteOfNodeNum(nodeDB->getNodeNum());
         p->next_hop = (uint8_t)(ourRelay + 1);
@@ -428,10 +431,10 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     // or relayed: the metrics line reports it either way.
     p->rx_frequency_error = freqErr;
     // Clients show signal strength only for a direct frame; a relayed one shows its hop count.
-    if (pathHashCount == 0) {
-        p->rx_snr = snr;
+    if (rx.pathHashCount == 0 && rx.hasSignal) {
+        p->rx_snr = rx.snr;
         p->has_rx_rssi = true;
-        p->rx_rssi = rssi;
+        p->rx_rssi = rx.rssi;
     }
     const uint32_t id = p->id;
     router->enqueueReceivedMessage(p);
@@ -441,11 +444,9 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
 MeshCoreRx MeshCoreCompanion::directTextRoute(const MeshCoreNode &c, const MeshCoreRepeater::FrameInfo &info, float snr,
                                               int32_t rssi)
 {
-    // Each repeater takes itself off a direct frame's path, so only a flood, or a route with no hops, measures the sender.
+    // Each repeater takes itself off a direct frame's path, so only a flood measures how far its sender is.
     if (isRouteFlood(info))
         return MeshCoreRx(info.path_hash_count, snr, rssi);
-    if (c.hasOutPath() && c.outPathHops() == 0)
-        return MeshCoreRx(0, snr, rssi);
     return storedRoute(c);
 }
 
@@ -453,7 +454,7 @@ uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *
 {
     // A node-DB reset or eviction may have removed it.
     ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);
-    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx.pathHashCount, rx.snr, rx.rssi, freqErr);
+    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx, freqErr);
 }
 
 void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,

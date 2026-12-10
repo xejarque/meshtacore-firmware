@@ -1504,6 +1504,52 @@ void test_a_routed_text_does_not_turn_its_sender_into_a_neighbour(void)
     TEST_ASSERT_EQUAL_UINT8(1, routed.hop_start - routed.hop_limit);
 }
 
+// Our route to a contact having no hops does not make theirs to us direct: it can still cross a repeater.
+void test_a_routed_text_keeps_the_distance_when_our_route_is_direct(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    MeshCoreNode *bob = s.c.nodes.find(s.pubB);
+    bob->setHops(2);
+    const uint8_t noHops[1] = {};
+    TEST_ASSERT_TRUE(bob->setOutPath(noHops, 0));
+
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const MeshCoreCompanion::DirectRoute arrived = {0, nullptr};
+    const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000002, 0, "sigo lejos", frame,
+                                                           sizeof(frame), nullptr, &arrived);
+    hear(s.c, frame, len, 0, 0);
+
+    const meshtastic_MeshPacket &routed = s.capture.received.back();
+    TEST_ASSERT_EQUAL(meshtastic_PortNum_TEXT_MESSAGE_APP, routed.decoded.portnum);
+    TEST_ASSERT_EQUAL_UINT8(2, routed.hop_start - routed.hop_limit);
+}
+
+// The client takes the hops of a packet as its sender's distance, so everything written here in a contact's name carries
+// the distance already known. Without that, every delivery report and command reply turned the contact into a neighbour.
+static void assertEverythingFromBobIsHopsAway(const DirectSetup &s, uint8_t hops)
+{
+    size_t fromBob = 0;
+    for (const meshtastic_MeshPacket &p : s.capture.received) {
+        if (p.from != s.bobNum)
+            continue;
+        fromBob++;
+        TEST_ASSERT_EQUAL_UINT8(hops, p.hop_start - p.hop_limit);
+    }
+    TEST_ASSERT_GREATER_THAN(0, fromBob);
+}
+
+void test_a_delivery_report_keeps_the_distance_of_its_contact(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    s.c.nodes.find(s.pubB)->setHops(3);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    s.c.noteDropped(s.radio.frame, s.radio.frameLen);
+    assertEverythingFromBobIsHopsAway(s, 3);
+}
+
 // The wait for an ACK starts when the frame goes on air: while listen-before-talk holds it, no retry is queued.
 void test_direct_message_waits_for_its_ack_from_when_it_is_on_air(void)
 {
@@ -2396,6 +2442,43 @@ void test_own_alias_advert_is_not_learned_as_a_contact()
     hear(s.c, frame, len, 5, -60);
     TEST_ASSERT_EQUAL_UINT32(nodesBefore, nodeDB->getNumMeshNodes());
     TEST_ASSERT_NULL(s.c.nodes.find(s.repeater.getAliasPub()));
+}
+
+void test_a_path_reply_keeps_the_distance_of_its_contact(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    s.c.nodes.find(s.pubB)->setHops(3);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    uint8_t echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t echoLen = repeaterEcho(s.radio.frame, s.radio.frameLen, echo);
+    hear(s.c, echo, echoLen, -4.0f, -90); // our own text, one repeater away: not Bob's distance
+
+    meshtastic_MeshPacket command = textPacket(0, 42, ".path");
+    command.to = s.bobNum;
+    TEST_ASSERT_TRUE(s.c.handlePathCommand(&command, true));
+    assertEverythingFromBobIsHopsAway(s, 3);
+}
+
+// The trace's final report comes later, from what the trace remembered: it must still find the contact whose chat asked.
+void test_a_trace_reply_stays_in_the_chat_and_keeps_the_distance(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    s.c.nodes.find(s.pubB)->setHops(3);
+    meshtastic_MeshPacket command = textPacket(0, 0x1234, "..trace @Bob");
+    command.to = s.bobNum;
+    TEST_ASSERT_TRUE(s.c.handleTraceCommand(&command, true));
+
+    // The reply to our trace: one hop's SNR on the path, then our own payload back.
+    uint8_t reply[MeshCoreRepeater::MAX_FRAME_LEN] = {s.radio.frame[0], 1, 20};
+    memcpy(&reply[3], &s.radio.frame[2], s.radio.frameLen - 2);
+    const size_t before = s.capture.received.size();
+    hear(s.c, reply, s.radio.frameLen + 1, -4.0f, -90);
+
+    TEST_ASSERT_GREATER_THAN(before, s.capture.received.size());
+    TEST_ASSERT_TRUE(s.capture.received.back().pki_encrypted);
+    assertEverythingFromBobIsHopsAway(s, 3);
 }
 
 void test_trace_command_syntax_help(void)
@@ -3453,6 +3536,10 @@ void setup()
     RUN_TEST(test_refused_direct_message_evicts_no_pending_one);
     RUN_TEST(test_a_direct_message_the_radio_drops_is_reported_failed);
     RUN_TEST(test_a_routed_text_does_not_turn_its_sender_into_a_neighbour);
+    RUN_TEST(test_a_routed_text_keeps_the_distance_when_our_route_is_direct);
+    RUN_TEST(test_a_delivery_report_keeps_the_distance_of_its_contact);
+    RUN_TEST(test_a_path_reply_keeps_the_distance_of_its_contact);
+    RUN_TEST(test_a_trace_reply_stays_in_the_chat_and_keeps_the_distance);
     RUN_TEST(test_direct_message_waits_for_its_ack_from_when_it_is_on_air);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);

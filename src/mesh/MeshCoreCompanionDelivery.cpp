@@ -72,10 +72,10 @@ void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, mesh
     p->decoded.request_id = packetId;
     p->decoded.payload.size =
         pb_encode_to_bytes(p->decoded.payload.bytes, sizeof(p->decoded.payload.bytes), &meshtastic_Routing_msg, &r);
-    // The router drops a packet whose hop_start is missing, so the delivery report carries real hop fields (direct).
+    // The router drops a packet whose hop_start is missing, so the delivery report carries real hop fields.
     p->decoded.has_bitfield = true;
     p->decoded.bitfield = 0;
-    hopFields(0, &p->hop_start, &p->hop_limit);
+    hopFields(replyRoute(contactByNodeNum(fromNum)).pathHashCount, &p->hop_start, &p->hop_limit);
     if (relayNode >= 0)
         p->relay_node = (uint8_t)relayNode;
     p->transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;

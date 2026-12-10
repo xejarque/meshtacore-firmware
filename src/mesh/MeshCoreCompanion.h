@@ -547,6 +547,9 @@ class MeshCoreCompanion
     /// The route the store holds for n: its last measured hops and signal, else its learned out-path length, else one hop
     /// with no signal. What an unsigned frame naming n is shown with, so it cannot rewrite n's route.
     static MeshCoreRx storedRoute(const MeshCoreNode &n);
+    /// For a packet written here in contact's name (a delivery report, a command reply): the client takes its hops as the
+    /// contact's distance, so it carries the stored route. No hops when it speaks for no contact.
+    static MeshCoreRx replyRoute(const MeshCoreNode *contact);
     /// How far away the sender of a direct text is, as far as this reception can tell.
     static MeshCoreRx directTextRoute(const MeshCoreNode &c, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi);
     void handleGroupText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi,
@@ -605,9 +608,9 @@ class MeshCoreCompanion
     void noteAdvert(MeshCoreNode *n, uint32_t advertTime, int32_t latMicro, int32_t lonMicro, float snr, int32_t rssi,
                     uint8_t hops);
     /// Inject a bridged text as received: the one place that builds the synthetic packet, for both channels and DMs.
-    /// contact is the sender when direct; hop count and signal mirror the frame being reported.
+    /// contact is the sender when direct; rx is the hop count and signal the client is shown.
     uint32_t injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId, bool direct,
-                        const MeshCoreNode *contact, uint8_t pathHashCount, float snr, int32_t rssi, float freqErr = 0.0f);
+                        const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr = 0.0f);
     /// Inject a received direct text; returns the packet id the client sees, or 0 when it could not be injected.
     uint32_t injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRx &rx, float freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -644,9 +647,7 @@ class MeshCoreCompanion
         uint8_t channel;
         bool direct;
         const MeshCoreNode *contact;
-        uint8_t hops;
-        float snr;
-        int32_t rssi;
+        MeshCoreRx rx;
     };
     static void injectReportChunk(void *ctx, const char *text, size_t len);
     DropEntry drops[MAX_MC_DROPS] = {};
