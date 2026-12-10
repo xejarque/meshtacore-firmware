@@ -20,6 +20,7 @@ The work lives in the `main` branch and is experimental. See [Status](../README.
 - [Limits and known failure modes](#limits-and-known-failure-modes)
 - [Tests and debugging](#tests-and-debugging)
 - [Code map](#code-map)
+- [ZephCore base](#zephcore-base)
 
 ## Build surface
 
@@ -125,38 +126,55 @@ Additional bounds:
 
 With an identity installed, the relay appends its own path hash (the public key prefix) to the forwarded frame, so MeshCore receivers can show the route. Without an identity, the frame is relayed byte-for-byte.
 
-### Adaptive delay
+### Forward delay
 
-The flood delay follows the ZephCore `ContentionTracker` / `computeAdaptiveFloodDelay` design:
+The relay follows ZephCore 1.19.0 (`Mesh::computeForwardDelay`, `LbtBackoff.h`): every forward waits one listen-before-talk slot draw, counted from the end of the reception that carried the frame.
 
 ```
-delay = 20 ms + random(0, 5 x airtime x factor)
-capped at 6 x airtime and 2000 ms
+slot   = ceil((CAD symbols x 2^SF / BW + 3 ms) / 1 ms), at least 10 ms
+window = clamp(2 x est + 2, 10, 64) slots     (10 until est has 4 samples)
+delay  = slot x random(1..window) - time since the reception ended
 ```
 
-The 20 ms floor gives direct neighbours time to return to RX. `factor` comes from an exponential moving average of the duplicates observed per relay:
+`est` is the contention estimate (`MeshCoreContentionTracker`): an EMA of the copies of each forwarded flood heard from other nodes, which neighbours share. It decays by at least one step while the relay is idle, so it always settles. A node's own refusals never widen its window: only the loser would widen it, and that halves its chance in the next gap.
 
-- EMA of the per-frame dupe count, alpha 1/8, fast convergence for the first 4 samples;
-- `factor = 0.40 + 0.60 x est / (est + 4)`, so 0.60 at four observed duplicates;
-- 0.5 before the estimate is trusted (fewer than 4 samples);
-- lazy decay of 1/8 per 5 s once the relay has been idle for 5 minutes, at most 8 steps per call.
+Replies to a discovery request keep MeshCore's spread of `4 x random(0..5 x airtime / 2)`. `/mtc MESHCORE TXDELAY` prints the estimate, the window and the slot.
 
-Hearing a duplicate of a frame that is still queued postpones it by `0.2 x airtime` per duplicate, capped at `12 x airtime` or 2000 ms cumulatively, and within a 10 s window. This places our retransmission after the neighbour's instead of on top of it. The dupe count becomes the contention sample when the frame is released.
-
-### Queue and backoff
+### Queue and channel access
 
 The queue holds 8 frames. Priority order:
 
-1. routed traffic (direct forwarding);
-2. our own frames (ADVERT, discovery reply, client text);
-3. floods, ordered by hop count, fewest hops first.
+1. routed traffic (direct forwarding), and flooded ACK and PATH frames (ZephCore 1.19.0: a late ACK is worth less than a late text);
+2. our own frames (ADVERT, discovery reply, client text, ACK, path return);
+3. other floods, ordered by hop count, fewest hops first.
 
-When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten.
+When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten; one a busy channel has refused is kept until `cad.ceiling` has had its chance to force it out. A frame the radio can never send (transmit disabled) is dropped, and a direct message in it is reported failed.
 
-Two further randomisation layers keep repeaters from transmitting together:
+Channel access is ZephCore's dispatcher (`MeshCoreChannelAccess`):
 
-- after any transmission, the next MeshCore frame is held back for 1 to 3 slots (minimum slot 20 ms);
-- if the radio or channel is busy when a frame is due, the retry waits a random 1 to `2^n` slots, with `n` growing from 1 to 4 (2 to 16 slots) on consecutive deferrals.
+- **Global hold.** A busy channel or a radio that is receiving holds every MeshCore transmit, not only the frame that found it busy. The hold ends one slot draw after the reception it deferred to ended. A refused frame keeps its place in the queue.
+- **Final gate.** Right before the frame goes to the radio, a reception in progress or a radio that is not ready refuses it, as a busy CAD does.
+- **CAD error.** A scan that fails is no verdict: the frame is retried in place one slot draw later, and the busy streak and `cad.ceiling` are left alone. MeshCore never transmits without a verdict.
+- **`cad.ceiling`.** A frame that a busy channel has held back for `CEILING` seconds (5-59, default 15) goes out without listening; a reception in progress still holds it. `/mtc MESHCORE CEILING` sets it.
+- **Counters.** `/mtc MESHCORE LBT` prints `streak:…ms max:…ms ref:… ceil:… clr:… busy:…(…%) rx:… err:… gate:… slot:…ms cad:…s`: the current run of refusals and the longest one, refusals since the last clear transmit, sends past the ceiling, clear and busy CADs, busy verdicts followed by a reception, driver errors, gate refusals, the slot and the CAD length. `LBT CLEAR` resets them.
+
+Holds are kept as a start and a length, never as an absolute deadline, so no stamp ages into the wrong half of the 32-bit clock (ZephCore's "silent after 25 days" bug). Meshtastic packets keep their own contention window and never touch this hold. Nor does a transmission hold the MeshCore queue back afterwards (ZephCore 1.19.0 dropped that hold-off), so a MeshCore frame can follow one of ours, Meshtastic or MeshCore, after nothing but its own slot and CAD.
+
+### Twin guard
+
+LoRa's CRC lets some errors in the last bytes of a frame through. Such a copy hashes as a new packet, and the whole mesh used to re-flood it. The twin guard (ZephCore 1.19.0, `MeshCoreTwinGuard`) refuses a flood whose payload has the type and length of one forwarded in the last 60 s and differs from it in 1 to 24 bits, when the forwarded one was heard at least twice on paths without this node. Only encrypted types are checked (REQ, RESPONSE, TXT_MSG, GRP_TXT, GRP_DATA, ANON_REQ and PATH): two genuine packets are never that close. `/mtc MESHCORE TWIN [ON|OFF]` switches it and prints how many copies it refused.
+
+### Adaptive CAD
+
+The detection threshold (`detPeak`) of the MeshCore listen-before-talk scan is learnt, as ZephCore 1.19.0 does it (`MeshCoreCadController`, `MeshCoreNoiseFloorEstimator`, `MeshCoreAdaptiveCad`). Meshtastic's own CAD keeps its tables.
+
+- **Base.** Each radio family has a base `detPeak` for the current SF, bandwidth and CAD length (`MeshCoreCadPeak`): Semtech's tables for SX126x and LR11x0, with ZephCore's measured rows below 125 kHz, and the datasheet's table for LR20x0. The controller learns an offset from it, -8 to +12.
+- **Noise floor.** Every tick reads 8 RSSI samples while the radio is idle and folds their median into an EMA. A sample 6 dB or more below the floor is read again 10 ms later, and one below thermal noise (`-174 + 10 log10(BW)`) is dropped.
+- **Probes.** Every 15 s (`PROBE`), on a quiet sample (floor + 7 dB), one CAD runs at a level near the operating offset. The reception that follows a detection says what it was: a packet (also a CRC error), a preamble or header that did not decode (a real but weak transmitter, not a false positive), or nothing (a false positive). On LR11x0 MeshCore's CADs (probes and listen-before-talk) end in standby and the reception is started by command: the one the chip's own CAD exit starts was measured deaf (ZephCore LLD 04 §13). Meshtastic's CADs are unchanged. Probes pause while the radio is on other settings (the alternate modem, or a beacon sent on its own).
+- **Learning.** A safety rung backs off a level whose probes are nearly all busy; then a staircase looks for the knee where false positives start. `BUSYCAP` (default 15 %) caps the share of quiet-moment probes that may trip on faint signals. The tallies decay every 6 hours.
+- **Starvation.** A minute of nothing but refusals relaxes the threshold one step: the detector, not the channel, is the likelier cause.
+
+The offset and the base it was learnt against are saved in `/prefs/meshcore_config.bin` as soon as they change, without saving other settings changed without `SAVE`. A new spreading factor, bandwidth or base sets the offset back to 0 and clears the tallies. `/mtc MESHCORE CAD` prints `o:<offset> b:<base> peak:<detPeak> a:<auto> p:<probe s> cap:<busycap %> nf:<noise floor>` and, for each level probed, `probes/busy/false positives/packets/preamble only`.
 
 ## Direct, TRACE and CONTROL
 
@@ -305,15 +323,15 @@ The 16 most recently used contacts are persisted, because flash space and write 
 1. the shared secret is derived and cached;
 2. the timestamp is strictly increasing;
 3. the text is cut to 160 bytes on a UTF-8 boundary;
-4. a `TXT_MSG` flood is encoded;
-5. the ACK hash is stored in a pending table (8 slots) together with the Meshtastic packet id;
-6. the frame is queued for raw transmission.
+4. a pending entry (8 slots) keeps the text, the timestamp and the Meshtastic packet id;
+5. the first attempt is encoded and queued.
 
 Frame layout:
 
 ```
-header (TXT_MSG)
+header (TXT_MSG, flood or direct)
 path_len
+path                     direct only: the route to walk
 destination hash (1)     first byte of the peer's public key
 source hash (1)          first byte of our public key
 MAC (2)
@@ -328,34 +346,45 @@ flags (1)                text type in bits 2-7, send attempt in bits 0-1
 text
 ```
 
-The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags || text || sender public key)`. A MeshCore peer can answer with a plain `ACK` frame carrying that hash, or with a `PATH` frame that carries the ACK as an extra block; both are handled.
+The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags || text || sender public key)`. A MeshCore peer answers a flood with a `PATH` frame that carries the route back and the ACK, and a direct message with a plain `ACK` frame. MeshCore's ACK is 6 bytes (the hash, an attempt byte and a random byte); any ACK of at least 4 bytes is read.
 
-When an ACK arrives, the matching pending entry reports `Routing` success to the client. If no ACK arrives within 30 seconds, the entry reports `MAX_RETRANSMIT` and the client marks the message failed. If the pending table is full, the oldest entry is resolved the same way.
+**Attempts.** In MeshCore the app sends a message again; the Meshtastic app does not, so the companion does it the way the MeshCore app does (`MeshCoreDmRetry`): up to 3 attempts with the same timestamp and the attempt number in the flags. While a route is known, the first two go over it and the last floods, after the route is forgotten. With no route, all three flood. Each attempt waits, counted from when its frame goes on air, `500 + 24 x airtime` ms for a flood (ZephCore 1.19.0; MeshCore waits 16 airtimes) or `500 + (6 x airtime + 250) x (hops + 1)` ms over a route. An ACK of any attempt reports `Routing` success. A message a repeater was heard relaying stops quietly after the last attempt; any other reports `MAX_RETRANSMIT`. If the pending table is full, the oldest entry is resolved the same way.
+
+**Routes.** A path return from a contact teaches the route to it (`outPath`, saved with the contact). As in ZephCore 1.19.0, a route that carried an acknowledged message is kept when a later path return brings another one (`MeshCoreRouteHold`, 8 contacts). It lets the route go after two direct messages in a row get no ACK, when the last attempt forgets it, or when the contact sends a text again because it missed our ACK. A path return carries a RESPONSE, an ACK or the 0xFF filler; anything else is refused. There is no manual reset: the route is released only by the rules above.
+
+**Path replies.** As in MeshCore, a flooded path return is answered with ours, sent directly over the route it brought; the other flood copies of it are ignored. A flooded ACK from a contact we hold a route to means it may never have got our path: ours is sent again over our route, 3 s later.
 
 ### Inbound
 
-An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success:
+An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success the text is injected into the router as a direct text from that contact (once: further attempts at it are only acknowledged again), its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
 
-- the text is injected into the router as a direct text from that contact;
-- the contact's LRU stamp is refreshed;
-- an ACK carrying `ackHash(timestamp, flags, text, peer public key)` is queued as a flood ACK.
+- a flooded text gets a flooded path return carrying the route the text took and the ACK, so the sender learns the route back;
+- the first repeat of a text already received (same sender, timestamp and text: the sender missed our ACK) gets a flooded ACK, and our route to the sender is no longer held (`MeshCoreTextRepeats`);
+- any other direct text gets an ACK over our route to the sender, or a flooded one when there is none.
 
 Text with a non-plain type is ignored.
+
+The hop count shown comes from a flood. A routed text arrives with its path used up, so the distance measured before is kept. What the node writes in a contact's name (delivery reports, `.path` and `..trace` replies) carries that same distance.
 
 ## Nexus commands
 
 `/mtc MESHCORE` (alias `MCORE`) reads and sets the MeshCore settings. A change is volatile until `/mtc SAVE`, which writes `/prefs/meshcore_config.bin`. With `REQ_SIG` off, any Nexus channel can change them and the reply says so.
 
-| Command                                         | Effect                                                                                                                            |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `INFO`                                          | Relay mode, node type, alias, ADVERT period and time to the next one, path hash size, flood limits and the hybrid sync state.     |
-| `RELAY [ON\|OFF\|AUTO]`                         | Whether MeshCore floods are relayed. `AUTO` follows the Meshtastic role and rebroadcast policy.                                   |
-| `ADVERT [1-168\|NOW]`                           | Flood ADVERT period in hours, or a flood ADVERT now (at most one every 10 minutes).                                               |
-| `PATHSIZE [1-3\|DEFAULT]`                       | Bytes of path hash that each repeater appends to a flood this node originates. Default 2.                                         |
-| `FLOODMAX [<any> <unscoped> <advert>\|DEFAULT]` | Hops a flood may have crossed before it is not relayed, each 1-64. Default `64 64 8`.                                             |
-| `IDENTITY` (alias `ID`)                         | Node id, type, name and public key; with a relay alias, its first four bytes.                                                     |
-| `HYBRID [ON\|OFF]`                              | Hybrid receive sync word on SX126x and LR11x0. RAM only; `OFF` does not hear MeshCore until reboot.                               |
-| `RESET`                                         | Relay `AUTO`, default ADVERT period, 2-byte path hash, default flood limits and the firewall off (drop rules, `MCGAP`, `MCRATE`). |
+| Command                                                                                                    | Effect                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INFO`                                                                                                     | Relay mode, node type, alias, ADVERT period and time to the next one, path hash size, flood limits and the hybrid sync state.                                                                               |
+| `RELAY [ON\|OFF\|AUTO]`                                                                                    | Whether MeshCore floods are relayed. `AUTO` follows the Meshtastic role and rebroadcast policy.                                                                                                             |
+| `ADVERT [1-168\|NOW]`                                                                                      | Flood ADVERT period in hours, or a flood ADVERT now (at most one every 10 minutes).                                                                                                                         |
+| `PATHSIZE [1-3\|DEFAULT]`                                                                                  | Bytes of path hash that each repeater appends to a flood this node originates. Default 2.                                                                                                                   |
+| `FLOODMAX [<any> <unscoped> <advert>\|DEFAULT]`                                                            | Hops a flood may have crossed before it is not relayed, each 1-64. Default `64 64 8`.                                                                                                                       |
+| `IDENTITY` (alias `ID`)                                                                                    | Node id, type, name and public key; with a relay alias, its first four bytes.                                                                                                                               |
+| `HYBRID [ON\|OFF]`                                                                                         | Hybrid receive sync word on SX126x and LR11x0. RAM only; `OFF` does not hear MeshCore until reboot.                                                                                                         |
+| `CEILING [5-59\|DEFAULT]`                                                                                  | `cad.ceiling`: seconds a busy channel may hold a frame back before it goes out without listening. Default 15.                                                                                               |
+| `LBT [CLEAR]`                                                                                              | Listen-before-talk counters (see _Queue and channel access_); `CLEAR` resets them.                                                                                                                          |
+| `TXDELAY`                                                                                                  | Contention estimate, slot window and slot of the forward delay.                                                                                                                                             |
+| `TWIN [ON\|OFF]`                                                                                           | The twin guard, and how many damaged copies it refused. On by default.                                                                                                                                      |
+| `CAD [AUTO ON\|OFF \| OFFSET -8..12 \| PROBE 10-255\|OFF\|DEFAULT \| BUSYCAP 1-90\|OFF\|DEFAULT \| RESET]` | The adaptive CAD: status, learning on or off, a fixed offset, probe interval, busy cap, or a fresh start.                                                                                                   |
+| `RESET`                                                                                                    | Relay `AUTO`, default ADVERT period, 2-byte path hash, default flood limits, the firewall off (drop rules, `MCGAP`, `MCRATE`), `cad.ceiling` 15 s, twin guard on and the adaptive CAD back to its defaults. |
 
 `HELP` lists the rest: `STATS`, `NODES`, `CONTACTS`, `REPEATERS`, `NODE`, `PATH`, `TRACE`, `SEND`, `DROP`, `UNDROP`, `DROPS`, `REGION`, `VECINOS`, `DESCUBRIR`, `FAV`, `KEY`, `PPING` and `PING`.
 
@@ -371,29 +400,29 @@ Text with a non-plain type is ignored.
 ↓Tibidabo RPT(-88/-3.2)
 ```
 
-That is the shape ZephCore answers with: the sender first (none on a DM), one `↓name` line per hop (hex when no node claims it, `?` after a name several nodes share), and `(RSSI/SNR)` stuck to the last hop; a direct ping reads `@[Ana] direct (-88/-3.2)`. Meshtastic carries only the last relay: `@[Ana] 2 hops, last Montjuic, SNR -3.2 dB`. With `FREQERR` on, a `Δf` line closes the answer. 
+That is the shape ZephCore answers with: the sender first (none on a DM), one `↓name` line per hop (hex when no node claims it, `?` after a name several nodes share), and `(RSSI/SNR)` stuck to the last hop; a direct ping reads `@[Ana] direct (-88/-3.2)`. Meshtastic carries only the last relay: `@[Ana] 2 hops, last Montjuic, SNR -3.2 dB`. With `FREQERR` on, a `Δf` line closes the answer.
 The `CMD` / `TRIGGER` value is the same trigger `/mtc PPING CMD` sets: any leading character is accepted (`.ping` works, there is no `/` requirement), the incoming text must match it exactly, it is at most 15 characters, and `MESHCORE PING <target>` sends it as the ping body.
 
 ## Threads, timers and coexistence
 
 The radio notification slot is single and already carries Meshtastic RX/TX, so MeshCore work is isolated:
 
-- `MeshCoreAdvertThread` runs identity loading, advert scheduling, contact persistence and direct-message timeout checks, with a maximum 5 s interval;
+- `MeshCoreAdvertThread` runs identity loading, advert scheduling, contact persistence, the adaptive CAD's noise samples and probes, and the direct-message attempts, waking when the next of them is due and at least every 5 s;
 - `MeshCoreRelayThread` is disabled while the queue is empty and is woken by RX activity, TX completion and the advert thread. While a raw frame is on air it polls every 100 ms to recover a lost TX-done;
 - `maybeSendMeshCoreFrame()` performs listen-before-talk: it waits for the radio to be idle, runs channel activity detection, re-checks that a Meshtastic TX did not start during the scan, and only then transmits;
 - a MeshBeacon holding the radio on another preset defers MeshCore TX;
 - every raw frame is counted against the duty cycle, using the same effective duty-cycle guard as Meshtastic;
-- `MESHCORE_TX_POLL_MS` and the post-TX hold-off keep a raw frame from colliding with the normal TX path.
+- `MESHCORE_TX_POLL_MS` and the global hold keep a raw frame from colliding with the normal TX path.
 
 All time comparisons use `Throttle`, so deadlines survive the 32-bit `millis()` wrap.
 
 ## Persistence
 
-| Path                           | Contents                                                                                                                                    |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/prefs/meshcore_identity.bin` | 32-byte Ed25519 seed, written atomically with `SafeFile`.                                                                                   |
-| `/prefs/meshcore_contacts.bin` | Magic `MCN`, version 4: the 16 contacts worth keeping (99-byte records), then the repeater table. Versions 3, 2 and the old `MCC` 1 still load. |
-| `/prefs/meshcore_config.bin`   | Magic `MCF`, version 2 (version 1 is still read): relay mode, ADVERT hours, path hash size and the three flood limits; zero is the default. |
+| Path                           | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/prefs/meshcore_identity.bin` | 32-byte Ed25519 seed, written atomically with `SafeFile`.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `/prefs/meshcore_contacts.bin` | Magic `MCN`, version 4: the 16 contacts worth keeping (99-byte records), then the repeater table. Versions 3, 2 and the old `MCC` 1 still load.                                                                                                                                                                                                                                                                                                                   |
+| `/prefs/meshcore_config.bin`   | Magic `MCF`, version 4 (versions 1-3 are still read): relay mode, ADVERT hours, path hash size, the three flood limits, the firewall, `cad.ceiling`, the twin guard and the adaptive CAD (switches, offset and the base it was learnt against); zero is the default. Written as version 3 while nothing version 4 added is set; the adaptive CAD saves its offset by itself, and from then on older firmware does not read the file and starts from the defaults. |
 
 The repeater tail of version 4 is a count byte, the bytes of name a record holds, then the records oldest first: key prefix (3), type (1), node number (4), name, SNR in quarter dB and hops plus one. Version 3 records were 13 bytes (8 of name, no type or node number) and load as repeaters whose node number is learned again with their next advert. A name wider than the build keeps is cut on a UTF-8 boundary.
 
@@ -401,11 +430,11 @@ Contacts are saved at most once an hour and repeaters at most every 3 hours, onl
 
 ### Where a MeshCore node lives
 
-| Copy | Holds | Used for |
-| --- | --- | --- |
-| Contact store (`MeshCoreNodeStore`) | Chat nodes: whole key, name, route, position, flags. 16 on an nRF52 with a screen and a GPS, 30 to 350 elsewhere; the 16 best are saved. | Sending and receiving DMs (the key gives the ECDH secret), ACKs, trace, ping, `CONTACTS`. |
+| Copy                                     | Holds                                                                                                                                                                                                        | Used for                                                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Contact store (`MeshCoreNodeStore`)      | Chat nodes: whole key, name, route, position, flags. 16 on an nRF52 with a screen and a GPS, 30 to 350 elsewhere; the 16 best are saved.                                                                     | Sending and receiving DMs (the key gives the ECDH secret), ACKs, trace, ping, `CONTACTS`.                                      |
 | Repeater table (`MeshCoreRepeaterNames`) | Repeaters: key prefix, node number, type, a short name (12 bytes on nRF52, 32 elsewhere), SNR, hops, when heard. 20 B plus the name an entry; 48 on the ThinkNode M1, 64 on other nRF52, more with more RAM. | Naming path hops (`.path`, `ping`, `trace`), `REPEATERS`, and direct repeaters in `VECINOS` once the node DB has evicted them. |
-| Node DB | Every MeshCore node the companion announces, with its whole name, marked `IS_MESHCORE`. | What the client sees. These copies are evicted before any Meshtastic node. |
+| Node DB                                  | Every MeshCore node the companion announces, with its whole name, marked `IS_MESHCORE`.                                                                                                                      | What the client sees. These copies are evicted before any Meshtastic node.                                                     |
 
 On nRF52 (`MESHTASTIC_MESHCORE_VIEWS_IN_RAM_ONLY`) the node DB keeps MeshCore nodes in RAM only: `nodes.proto` leaves them and their satellites out unless the user starred or ignored them, a change to one does not trigger a save, and the warm tier never takes them. After a reboot contacts are announced again from their file and repeaters with their next advert; the client keeps every node it was sent meanwhile. A contact's star survives because the store gives it back the first time it sees the new node DB copy; from then on the client's star wins.
 
@@ -419,6 +448,7 @@ A relay built without the companion keeps its direct neighbours in the same comp
 - **No region scoping**: MeshCore repeaters can enforce region scoping through transport codes. This relay has no region map and forwards scoped floods like any other.
 - **No runtime configuration**: identity, advert intervals and relay on/off are build flags. The MeshCore side has no admin or config surface in the client yet.
 - **Wall-clock time required**: group text, direct messages and ADVERTs are postponed until a valid time is available.
+- **A clock set back**: MeshCore uses Meshtastic's clock as it is. When a better time source corrects a clock that ran ahead, MeshCore nodes ignore our ADVERTs (and repeater logins) as replays for as long as the clock had been ahead, then take them again. ZephCore slews its clock instead; that was left out on purpose so both protocols share one clock.
 - **Filesystem required for continuity**: without `FSCom`, the identity is regenerated at boot and contacts are not persisted.
 - **XEdDSA required for DMs**: excluding it disables key exchange, so direct messages cannot be sent or received.
 - **Flash wear**: the identity is written once; contacts are rate-limited to one write per 10 minutes.
@@ -427,8 +457,11 @@ A relay built without the companion keeps its direct neighbours in the same comp
 
 Native tests:
 
-- `test/test_meshcore_repeater` covers parsing and the Meshtastic veto, deduplication and path independence, flood bounds, queue ordering and eviction, adaptive delay bounds and contention factor, duplicate postponement, wrap safety, stale drops, direct/TRACE/MULTIPART/CONTROL handling, path rewriting, ADVERT signing and verification, and role mapping.
-- `test/test_meshcore_companion` covers channel hashes and interoperability vectors, group text round trips, MAC and tamper rejection, UTF-8 truncation, key normalisation, ECDH symmetry, direct text and ACK hashes, PATH ACK decoding, contact LRU and persistence, and node numbering.
+- `test/test_meshcore_repeater` covers parsing and the Meshtastic veto, deduplication and path independence, flood bounds, queue ordering and eviction, the forward delay and contention estimate, wrap safety, stale drops, direct/TRACE/MULTIPART/CONTROL handling, path rewriting, ADVERT signing and verification, and role mapping.
+- `test/test_meshcore_companion` covers channel hashes and interoperability vectors, group text round trips, MAC and tamper rejection, UTF-8 truncation, key normalisation, ECDH symmetry, direct text and ACK hashes, path returns, route learning and RouteHold, direct-message attempts, ACK replies, contact LRU and persistence, and node numbering.
+- `test/test_meshcore_channel_access` and `test/test_meshcore_relay_guards` cover the slot draw, the global hold, `cad.ceiling`, the LBT counters, the twin guard and the MAC failure throttle.
+- `test/test_meshcore_cad` covers the noise floor estimator, the adaptive CAD controller, the base `detPeak` tables and the probe scheduler.
+- `test/test_meshcore_route_hold` covers RouteHold, TextRepeats and the direct-message retry policy.
 
 Run them with the rest of the suite:
 
@@ -444,19 +477,51 @@ Useful log lines: `MeshCore frame:` (classification), `MeshCore relay queued:` (
 
 ## Code map
 
-| File                                | Responsibility                                                                            |
-| ----------------------------------- | ----------------------------------------------------------------------------------------- |
-| `src/configuration.h`               | Feature flags and defaults.                                                               |
-| `src/mesh/SX126xInterface.cpp`      | Hybrid sync word on RX, per-protocol sync word and preamble on TX.                        |
-| `src/mesh/RadioLibInterface.cpp`    | RX interception, raw TX, relay and advert threads, identity and contact persistence.      |
-| `src/mesh/MeshCoreRepeater.h/.cpp`  | Frame parser, dedupe policy, relay queue and delays, identity, ADVERT, discovery replies. |
-| `src/mesh/MeshCoreDedup.h`          | Fixed ring of seen frame hashes.                                                          |
-| `src/mesh/MeshCoreCompanion.h/.cpp` | Group and direct text codecs, contacts, ACKs, injection into the Meshtastic router.       |
-| `src/mesh/MeshCoreContacts.h`       | LRU contact table and node numbering.                                                     |
-| `src/mesh/Channels.cpp`             | `MC:` channel detection, key normalisation and default seeding.                           |
-| `src/mesh/MeshService.cpp`          | Intercepts outbound text and routes it to the MeshCore bridge.                            |
-| `src/mesh/Router.cpp`               | `decodesOnOurChannels()`, the Meshtastic-first trial decrypt.                             |
+| File                                                                                                | Responsibility                                                                            |
+| --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `src/configuration.h`                                                                               | Feature flags and defaults.                                                               |
+| `src/mesh/SX126xInterface.cpp`                                                                      | Hybrid sync word on RX, per-protocol sync word and preamble on TX.                        |
+| `src/mesh/RadioLibInterface.cpp`                                                                    | RX interception, raw TX, relay and advert threads, identity and contact persistence.      |
+| `src/mesh/MeshCoreRepeater.h/.cpp`                                                                  | Frame parser, dedupe policy, relay queue and delays, identity, ADVERT, discovery replies. |
+| `src/mesh/MeshCoreChannelAccess.h/.cpp`, `MeshCoreLbtBackoff.h`, `MeshCoreContentionTracker.h/.cpp` | Global hold, slot draw, `cad.ceiling`, LBT counters, contention estimate.                 |
+| `src/mesh/MeshCoreTwinGuard.h/.cpp`, `MeshCoreMacFailThrottle.h`                                    | Damaged-copy guard; MAC failure budget per source hash.                                   |
+| `src/mesh/MeshCoreCad*.h/.cpp`, `MeshCoreAdaptiveCad.h/.cpp`, `MeshCoreNoiseFloorEstimator.h`       | Adaptive CAD of the MeshCore LBT scan.                                                    |
+| `src/mesh/MeshCoreRouteHold.h`, `MeshCoreDmRetry.h`                                                 | Companion route memory and direct-message attempts.                                       |
+| `src/mesh/MeshCoreDedup.h`                                                                          | Fixed ring of seen frame hashes.                                                          |
+| `src/mesh/MeshCoreCompanion.h/.cpp`                                                                 | Group and direct text codecs, contacts, ACKs, injection into the Meshtastic router.       |
+| `src/mesh/MeshCoreContacts.h`                                                                       | LRU contact table and node numbering.                                                     |
+| `src/mesh/Channels.cpp`                                                                             | `MC:` channel detection, key normalisation and default seeding.                           |
+| `src/mesh/MeshService.cpp`                                                                          | Intercepts outbound text and routes it to the MeshCore bridge.                            |
+| `src/mesh/Router.cpp`                                                                               | `decodesOnOurChannels()`, the Meshtastic-first trial decrypt.                             |
+
+## ZephCore base
+
+The relay and companion follow ZephCore **1.19.0** (commit `0076c921`, 2026-12-07), which includes 1.18.3. Before this port they followed 1.18.2.
+
+Ported:
+
+| Area           | What                                                                                                                                                                                                                                                                                            |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Channel access | Slot draw from the end of the reception, global hold, final RX gate, CAD error retried in place, `cad.ceiling`, LBT counters, contention decay of at least one step.                                                                                                                            |
+| Relay          | Twin guard, flooded ACK and PATH ahead of other floods, TRACE visit cap and whole hash entry, path returns only with a RESPONSE, ACK or filler extra, MAC failure budget per source hash, small-order keys refused.                                                                             |
+| Adaptive CAD   | `CadController` and `NoiseFloorEstimator` with the 1.18.3 fixes (preamble-only probes, re-read after a 6 dB drop, thermal floor), for the MeshCore scan only.                                                                                                                                   |
+| Companion      | Route learning and direct sends, 24-airtime flood wait, RouteHold, flooded ACK on a repeated text, path re-sent when a contact keeps flooding, 6-byte ACK. Attempts follow the MeshCore app, which the Meshtastic app does not replace.                                                         |
+| SX126x         | The 0x8B5 sensitivity patch applied again after `reconfigure()`, since a warm sleep loses it.                                                                                                                                                                                                   |
+| LR11x0, LR20x0 | A failed CAD never transmits. On LR11x0 the RX after a MeshCore CAD is started by command.                                                                                                                                                                                                      |
+| LR2021         | Semtech's PA tables between 500 and 1000 MHz (-9..22 dBm) and on 2.4 GHz (-19..12 dBm); boards with `LR2021_CUSTOM_PA_TABLE` keep theirs, and below 500 MHz RadioLib's table stays. Crystal drift compensation (`SetTempCompCfg` relative) on boards without a TCXO, applied after every reset. |
+
+Not ported, and why:
+
+| ZephCore piece                                                    | Reason                                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| RX duty cycle and DIO in sleep on SX126x and LR11xx               | This firmware listens continuously.                                                                    |
+| Bandwidth validation per radio                                    | `/mtc LORA` takes a fixed set and RadioLib refuses the rest.                                           |
+| Clearing `HF_XOSC_START_ERR` on LR11x0, SNR in quarter dB         | RadioLib already does both.                                                                            |
+| Band-aware SX126x RSSI and AGC calibration below 600 MHz          | Not ported yet: the radio keeps RadioLib's calibration.                                                |
+| Duty-cycle budget refill, airtime factor range, `tempradio`       | MeshCore uses Meshtastic's duty cycle (`airTime`) here; there is no airtime factor or temporary radio. |
+| Two-radio forwarder, OTA, boards, multi-client companion, e-paper | Not part of this firmware.                                                                             |
+| Clock slew (ADR 0013)                                             | MeshCore and Meshtastic share Meshtastic's clock, which steps both ways; see _Limits_.                 |
 
 ## Credits
 
-The MeshCore protocol and its frame, crypto and ADVERT formats come from [MeshCore](https://github.com/meshcore-dev/MeshCore). The relay's contention tracking, adaptive flood delay, duplicate postponement and queue ordering follow the design of [ZephCore](https://github.com/liquidraver/ZephCore), the MeshCore Zephyr port. The base firmware, radio abstraction and client protocol come from [Meshtastic firmware](https://github.com/meshtastic/firmware).
+The MeshCore protocol and its frame, crypto and ADVERT formats come from [MeshCore](https://github.com/meshcore-dev/MeshCore). The relay's contention tracking, slot draw, channel access, twin guard, adaptive CAD, queue ordering and the companion's route memory follow the design of [ZephCore](https://github.com/liquidraver/ZephCore) 1.19.0, the MeshCore Zephyr port. The base firmware, radio abstraction and client protocol come from [Meshtastic firmware](https://github.com/meshtastic/firmware).

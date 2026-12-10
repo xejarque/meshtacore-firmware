@@ -204,12 +204,14 @@ class RadioInterface
     /**
      * Queue a raw MeshCore frame for transmission through the radio's listen-before-talk path.
      * Unlike sendRawFrame(), this may defer until the channel is idle. Used by the MeshCore
-     * companion for GRP_TXT. The frame is copied; returns false if it could not be queued.
+     * companion for its texts, ACKs and path returns, delayMs after now. The frame is copied; returns false if it could not
+     * be queued.
      */
-    virtual bool queueMeshCoreFrame(const uint8_t *bytes, size_t len)
+    virtual bool queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs = 0)
     {
         (void)bytes;
         (void)len;
+        (void)delayMs;
         return false;
     }
 

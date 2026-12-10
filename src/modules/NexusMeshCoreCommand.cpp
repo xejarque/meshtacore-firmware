@@ -22,8 +22,8 @@
 #include "modules/NexusMeshCoreFirewall.h"
 #include "modules/NexusMeshCoreKey.h"
 
+#include "mesh/MeshCoreNodeStore.h"     // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #include "mesh/MeshCoreRepeaterNames.h" // the compact entries the neighbour listings read
-#include "mesh/MeshCoreNodeStore.h" // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 #include "mesh/MeshCoreCompanion.h"
 #endif
@@ -105,8 +105,8 @@ static void formatAgo(uint32_t secs, char *out, size_t len)
 
 static bool isDirectNeighbor(const meshtastic_NodeInfoLite *n, uint32_t myNum)
 {
-    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) &&
-           n->has_hops_away && n->hops_away == 0 && n->last_heard != 0;
+    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) && n->has_hops_away && n->hops_away == 0 &&
+           n->last_heard != 0;
 }
 
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -129,7 +129,8 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
 }
 
 /// A neighbour listed from a compact table entry: its short name, or its key prefix when it announced none.
-[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs, uint32_t now)
+[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs,
+                                                                           uint32_t now)
 {
     NexusModule::DirectNeighborEntry entry = {};
     char name[MeshCoreRepeaterName::NAME_LEN + 1];
@@ -144,10 +145,12 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
     return entry;
 }
 
-[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum, const char *name)
+[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum,
+                                           const char *name)
 {
     for (size_t j = 0; j < count; j++)
-        if (entries[j].nodeNum == nodeNum || (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
+        if (entries[j].nodeNum == nodeNum ||
+            (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
             return true;
     return false;
 }
@@ -442,8 +445,8 @@ static void addNodeDbNeighbors(NexusModule::DirectNeighborEntry *entries, size_t
     const uint32_t myNum = myNodeInfo.my_node_num != 0 ? myNodeInfo.my_node_num : nodeDB->getNodeNum();
     for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
         const meshtastic_NodeInfoLite *n = nodeDB->getMeshNodeByIndex(i);
-        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) ||
-            !n->has_hops_away || n->hops_away != 0 || n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
+        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) || !n->has_hops_away || n->hops_away != 0 ||
+            n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
             continue;
         const char *srcName = n->long_name[0] ? n->long_name : (n->short_name[0] ? n->short_name : "???");
         NexusModule::DirectNeighborEntry entry = {};
@@ -754,8 +757,7 @@ void NexusModule::finishMeshCoreDiscover()
 
     char body[NEXUS_MAX_REPLY_BODY];
     if (listed == 0) {
-        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)",
-                 (unsigned)(meshCoreDiscoverWindowMs / 1000));
+        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)", (unsigned)(meshCoreDiscoverWindowMs / 1000));
     } else {
         snprintf(body, sizeof(body), "Vecinos MeshCore (%u, %u nuevos):\n", (unsigned)listed, (unsigned)added);
         // One line per peer, built with the same renderer as VECINOS so both listings read alike.
@@ -833,6 +835,148 @@ static void setFloodMax(RadioLibInterface &radio, const char *arg, bool signatur
     snprintf(reply, replyLen, "MESHTACORE: flood max %u, unscoped %u, advert %u", (unsigned)relay.getFloodMax(),
              (unsigned)relay.getFloodMaxUnscoped(), (unsigned)relay.getFloodMaxAdvert());
     warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
+/// LBT [CLEAR]: the relay's listen-before-talk streak and counters (ZephCore `get lbt.stats`, `clear stats`).
+static void formatLbt(RadioLibInterface &radio, const char *arg, char *reply, size_t replyLen)
+{
+    char word[8];
+    takeWord(arg, word, sizeof(word));
+    if (strcasecmp(word, "CLEAR") == 0)
+        radio.getMeshCoreRepeater().channelAccess().resetStats();
+    const int head = snprintf(reply, replyLen, "MESHTACORE LBT: ");
+    if (head > 0 && (size_t)head < replyLen)
+        radio.formatMeshCoreLbtStatus(reply + head, replyLen - head);
+}
+
+/// TXDELAY: the relay's slot draw (ZephCore `get txdelay`): window in slots, the contention estimate behind it, the slot.
+static void formatTxDelay(RadioLibInterface &radio, char *reply, size_t replyLen)
+{
+    MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
+    const float est = relay.contentionEstimate();
+    if (est < 0)
+        snprintf(reply, replyLen, "MESHTACORE: slots (est warming up, win=%u) slot %ums", (unsigned)relay.lbtWindowSlots(),
+                 (unsigned)relay.getLbtSlotMs());
+    else
+        snprintf(reply, replyLen, "MESHTACORE: slots (est=%.1f win=%u) slot %ums", (double)est, (unsigned)relay.lbtWindowSlots(),
+                 (unsigned)relay.getLbtSlotMs());
+}
+
+/// CEILING [5-59|DEFAULT]: cad.ceiling, the seconds a busy channel may hold a frame back before it goes out without listening.
+static void setCadCeiling(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char word[10];
+    const char *rest = takeWord(arg, word, sizeof(word));
+    char extra[4];
+    takeWord(rest, extra, sizeof(extra));
+    if (word[0] != '\0') {
+        uint32_t secs = 0;
+        if (strcasecmp(word, "DEFAULT") == 0) {
+            radio.setMeshCoreCadCeiling(0);
+        } else if (extra[0] == '\0' && parseWholeNumber(word, &secs) && MeshCoreConfig::validCadCeiling(secs)) {
+            radio.setMeshCoreCadCeiling((uint8_t)secs);
+        } else {
+            snprintf(reply, replyLen, "MESHTACORE: CEILING <%u-%u s>, DEFAULT, or nothing",
+                     (unsigned)MeshCoreConfig::MIN_CAD_CEILING_SECS, (unsigned)MeshCoreConfig::MAX_CAD_CEILING_SECS);
+            return;
+        }
+    }
+    snprintf(reply, replyLen, "MESHTACORE: cad.ceiling %us", (unsigned)radio.getMeshCoreConfig().effectiveCadCeilingSecs());
+    if (word[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
+/// TWIN [ON|OFF]: the relay's twin guard (ZephCore `twin.guard`), and how many damaged copies it held back.
+static void setTwinGuard(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char word[6];
+    takeWord(arg, word, sizeof(word));
+    if (word[0] != '\0') {
+        if (strcasecmp(word, "ON") == 0) {
+            radio.setMeshCoreTwinGuard(true);
+        } else if (strcasecmp(word, "OFF") == 0) {
+            radio.setMeshCoreTwinGuard(false);
+        } else {
+            snprintf(reply, replyLen, "MESHTACORE: TWIN [ON|OFF]");
+            return;
+        }
+    }
+    const MeshCoreRepeater &relay = radio.getMeshCoreRepeater();
+    snprintf(reply, replyLen, "MESHTACORE: twin guard %s, %lu refused", relay.getTwinGuard() ? "on" : "off",
+             (unsigned long)relay.twinsRefused);
+    if (word[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
+}
+
+// A setting that takes a number, OFF or DEFAULT. False when word is none of them, or the number fails valid().
+struct NumberOrSwitch {
+    uint8_t value = 0;
+    bool useDefault = false; // DEFAULT; OFF is value 0
+};
+static bool parseNumberOrSwitch(const char *word, bool (*valid)(uint32_t), NumberOrSwitch *out)
+{
+    uint32_t n = 0;
+    if (strcasecmp(word, "DEFAULT") == 0)
+        out->useDefault = true;
+    else if (strcasecmp(word, "OFF") == 0)
+        out->value = 0;
+    else if (parseWholeNumber(word, &n) && valid(n))
+        out->value = (uint8_t)n;
+    else
+        return false;
+    return true;
+}
+
+// Reads a signed whole number from word (the CAD offset goes below zero).
+static bool parseSignedNumber(const char *word, int32_t *value)
+{
+    char *end = nullptr;
+    const long parsed = strtol(word, &end, 10);
+    if (end == word || *end != '\0')
+        return false;
+    *value = (int32_t)parsed;
+    return true;
+}
+
+// Applies one CAD subcommand. False when it is not one, or its value is out of range.
+static bool applyAdaptiveCad(RadioLibInterface &radio, const char *what, const char *value)
+{
+    NumberOrSwitch setting;
+    int32_t offset = 0;
+    if (strcasecmp(what, "AUTO") == 0 && (strcasecmp(value, "ON") == 0 || strcasecmp(value, "OFF") == 0))
+        radio.setMeshCoreCadAuto(strcasecmp(value, "ON") == 0);
+    else if (strcasecmp(what, "OFFSET") == 0 && parseSignedNumber(value, &offset) && MeshCoreConfig::validCadOffset(offset))
+        radio.setMeshCoreCadOffset((int8_t)offset);
+    else if (strcasecmp(what, "PROBE") == 0 && parseNumberOrSwitch(value, MeshCoreConfig::validCadProbeSecs, &setting))
+        radio.setMeshCoreCadProbeSecs(setting.value, setting.useDefault);
+    else if (strcasecmp(what, "BUSYCAP") == 0 && parseNumberOrSwitch(value, MeshCoreConfig::validCadBusycap, &setting))
+        radio.setMeshCoreCadBusycap(setting.value, setting.useDefault);
+    else if (strcasecmp(what, "RESET") == 0 && value[0] == '\0')
+        radio.resetMeshCoreCad();
+    else
+        return false;
+    return true;
+}
+
+/// CAD [AUTO ON|OFF | OFFSET -8..12 | PROBE 10-255|OFF|DEFAULT | BUSYCAP 1-90|OFF|DEFAULT | RESET]: the adaptive CAD of
+/// MeshCore's listen-before-talk (ZephCore `cad.*`), with its learnt offset and per-level probe tallies.
+static void setAdaptiveCad(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
+{
+    char what[10];
+    char value[10];
+    takeWord(takeWord(arg, what, sizeof(what)), value, sizeof(value));
+    if (what[0] != '\0' && !applyAdaptiveCad(radio, what, value)) {
+        snprintf(reply, replyLen,
+                 "MESHTACORE: CAD [AUTO ON|OFF | OFFSET %d..%d | PROBE %u-255|OFF|DEFAULT | BUSYCAP 1-%u|OFF|DEFAULT | RESET]",
+                 (int)MeshCoreConfig::CAD_OFFSET_MIN, (int)MeshCoreConfig::CAD_OFFSET_MAX,
+                 (unsigned)MeshCoreConfig::MIN_CAD_PROBE_SECS, (unsigned)MeshCoreConfig::MAX_CAD_BUSYCAP_PCT);
+        return;
+    }
+    const size_t used = snprintf(reply, replyLen, "MESHTACORE: cad ");
+    if (used < replyLen)
+        radio.formatMeshCoreCadStatus(reply + used, replyLen - used);
+    if (what[0] != '\0')
+        warnIfUnsigned(signatureRequired, reply, replyLen);
 }
 
 static void formatIdentity(const RadioLibInterface &radio, char *reply, size_t replyLen)
@@ -1218,7 +1362,8 @@ static void handleMeshCoreSendCommand(const char *args, char *reply, size_t repl
     const MeshCoreNode *contact = meshCoreCompanion.findContact(target);
     if (contact) {
         RadioInterface *iface = router ? router->getRadioIface() : nullptr;
-        if (meshCoreCompanion.sendDirectText(contact->nodeNum, generatePacketId(), text, Time::getMillis(), iface))
+        // MeshCore timestamps are wall-clock, as on the path the phone app takes.
+        if (meshCoreCompanion.sendDirectText(contact->nodeNum, generatePacketId(), text, getValidTime(RTCQualityFromNet), iface))
             snprintf(reply, replyLen, "MESHTACORE: DM sent to %s", contact->name);
         else
             snprintf(reply, replyLen, "MESHTACORE: DM failed to %s", contact->name);
@@ -1456,7 +1601,8 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
                  "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
-                 "HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
+                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...], HYBRID [ON|OFF], PPING [...], PING <target>, "
+                 "RESET. SAVE keeps them.");
     } else if (strcasecmp(word, "INFO") == 0) {
         formatInfo(*radio, reply, replyLen);
     } else if (strcasecmp(word, "STATS") == 0) {
@@ -1505,6 +1651,16 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         setPathSize(*radio, rest, signatureRequired, reply, replyLen);
     } else if (strcasecmp(word, "FLOODMAX") == 0) {
         setFloodMax(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "CEILING") == 0) {
+        setCadCeiling(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "LBT") == 0) {
+        formatLbt(*radio, rest, reply, replyLen);
+    } else if (strcasecmp(word, "TXDELAY") == 0) {
+        formatTxDelay(*radio, reply, replyLen);
+    } else if (strcasecmp(word, "TWIN") == 0) {
+        setTwinGuard(*radio, rest, signatureRequired, reply, replyLen);
+    } else if (strcasecmp(word, "CAD") == 0) {
+        setAdaptiveCad(*radio, rest, signatureRequired, reply, replyLen);
     } else if (strcasecmp(word, "IDENTITY") == 0 || strcasecmp(word, "ID") == 0) {
         formatIdentity(*radio, reply, replyLen);
     } else if (strcasecmp(word, "HYBRID") == 0) {
@@ -1519,8 +1675,18 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         radio->setMeshCorePathHashSize(0);
         radio->setMeshCoreFloodLimits(0, 0, 0);
         radio->setMeshCoreFirewall(0, 0, 0); // every MeshCore drop rule off, no advert gap, no hop rate limit
-        snprintf(reply, replyLen, "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off",
-                 (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE);
+        radio->setMeshCoreCadCeiling(0);
+        radio->setMeshCoreTwinGuard(true);
+        radio->setMeshCoreCadAuto(true);
+        radio->setMeshCoreCadProbeSecs(0, true);
+        radio->setMeshCoreCadBusycap(0, true);
+        radio->resetMeshCoreCad();
+        snprintf(
+            reply, replyLen,
+            "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
+            "adaptive CAD reset",
+            (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
+            (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
         warnIfUnsigned(signatureRequired, reply, replyLen);
     } else {
         snprintf(reply, replyLen, "MESHTACORE: unknown '%s', try HELP", word);
@@ -1540,7 +1706,8 @@ bool NexusModule::isMeshCorePing(const meshtastic_MeshPacket &mp, bool isPingDM)
     if (channels.isMeshCoreChannel((ChannelIndex)mp.channel))
         return true;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
-    if (isPingDM && (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
+    if (isPingDM &&
+        (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
         return true;
 #endif
     return false;
@@ -1619,8 +1786,7 @@ void NexusModule::handleMeshCorePpingCommand(const char *args, char *reply, size
     } else if (applyPpingSetting(args, true, "MESHTACORE", reply, replyLen)) {
         // Shared reporting settings: see NexusCommands.cpp.
     } else {
-        snprintf(reply, replyLen,
-                 "MESHTACORE: PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
+        snprintf(reply, replyLen, "MESHTACORE: PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
     }
 }
 
@@ -1639,8 +1805,8 @@ void NexusModule::handleMeshCorePingSend(const char *target, char *reply, size_t
         return strncasecmp(target, word, n) == 0 && (target[n] == '\0' || target[n] == ' ');
     };
     static const char *const ppingWords[] = {"STATUS", "ON",     "OFF",     "CMD",     "TRIGGER", "EMOJI",
-                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",  "OM",
-                                             "SETHEX", "GETHEX", "DIRECT",  "IGNORE",  "REMOTE"};
+                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",
+                                             "OM",     "SETHEX", "GETHEX",  "DIRECT",  "IGNORE",  "REMOTE"};
     bool isPpingSetting = *target == '\0';
     for (const char *word : ppingWords)
         isPpingSetting = isPpingSetting || isPpingWord(word);

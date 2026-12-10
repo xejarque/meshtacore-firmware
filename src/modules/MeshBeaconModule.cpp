@@ -541,6 +541,11 @@ bool MeshBeaconTxHook::holdsRadio(const meshtastic_MeshPacket *p)
     return MeshBeaconModule::hasTargetRadioSettings(p);
 }
 
+bool MeshBeaconTxHook::radioOverridden() const
+{
+    return radioSwitched;
+}
+
 void MeshBeaconTxHook::packetReleased(RadioInterface *iface, const meshtastic_MeshPacket *p)
 {
     // Clear first: the restore is gated on the switching packet still being live, so dropping our

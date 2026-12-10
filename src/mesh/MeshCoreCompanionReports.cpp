@@ -8,6 +8,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -29,7 +30,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
 static const char *pathSenderName(uint32_t nodeNum)
@@ -499,8 +499,8 @@ bool MeshCoreCompanion::formatPingLine(const HeardPath &route, char *out, size_t
     out[0] = '\0';
 
     char tail[24];
-    const size_t tailLen = PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr,
-                                                  (int)route.rssi);
+    const size_t tailLen =
+        PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr, (int)route.rssi);
     size_t n = 0;
     auto add = [&](const char *fmt, auto... args) {
         if (n >= cap - 1)
@@ -624,7 +624,7 @@ size_t MeshCoreCompanion::formatPathReport(const HeardPath *const *routes, size_
 void MeshCoreCompanion::injectReportChunk(void *ctx, const char *text, size_t len)
 {
     auto *r = static_cast<ReportInject *>(ctx);
-    r->self->injectText(r->fromNum, r->to, r->channel, text, r->replyId, r->direct, r->contact, r->hops, r->snr, r->rssi);
+    r->self->injectText(r->fromNum, r->to, r->channel, text, r->replyId, r->direct, r->contact, r->rx);
     LOG_INFO("MeshCore .path report piece: %u B", (unsigned)len);
 }
 
@@ -682,8 +682,7 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
     if (direct) {
         if (!c)
             return true; // the contact is gone; the command still must not go out
-        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                         best ? MeshCoreRx(best->hopCount, best->snr, best->rssi) : MeshCoreRx::unmeasured(0));
+        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, storedRoute(*c));
     } else {
         ensurePseudoNode();
     }
@@ -692,13 +691,12 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
     const uint32_t to = direct ? nodeDB->getNodeNum() : NODENUM_BROADCAST;
     const uint8_t channel = direct ? 0 : p->channel;
     const uint32_t replyId = entry ? entry->packetId : p->id;
-    const uint8_t hops = best ? best->hopCount : 0;
-    const float snr = best ? best->snr : 0;
-    const int32_t rssi = best ? best->rssi : 0;
+    // The routes listed are those of one text, maybe ours echoed back: they say nothing about how far the contact is.
+    const MeshCoreRx rx = !c && best ? MeshCoreRx(best->hopCount, best->snr, best->rssi) : replyRoute(c);
 
     // A text of ours nobody has re-flooded yet has an entry but no route: that is no data either.
     if (routeCount) {
-        ReportInject inject = {this, fromNum, to, replyId, channel, direct, c, hops, snr, rssi};
+        ReportInject inject = {this, fromNum, to, replyId, channel, direct, c, rx};
         formatPathReport(routes, routeCount, pathSenderName(entry->fromNum), injectReportChunk, &inject);
     } else {
         char report[sizeof(p->decoded.payload.bytes) + 1];
@@ -707,7 +705,7 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
         else
             snprintf(report, sizeof(report), "🛰️ *Sin datos*: no he visto la ruta de ese mensaje.");
         sanitizeUtf8(report, sizeof(report));
-        injectText(fromNum, to, channel, report, replyId, direct, c, hops, snr, rssi);
+        injectText(fromNum, to, channel, report, replyId, direct, c, rx);
     }
     LOG_INFO("MeshCore path command answered locally (direct=%d, routes=%u)", direct, (unsigned)routeCount);
     return true;
@@ -1062,7 +1060,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         if (statusReply && statusCap)
             snprintf(statusReply, statusCap, "MESHTACORE: trace already in progress");
         else
-            injectText(fromNum, to, channel, "🛰️ *Trace en curso*: espera a que termine.", replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, "🛰️ *Trace en curso*: espera a que termine.", replyId, direct, c, replyRoute(c));
         return true;
     }
 
@@ -1140,7 +1138,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         } else {
             char help[128];
             snprintf(help, sizeof(help), "🛰️ *Uso*: ..trace @nodo1 @nodo2 ... (termina en ... para vuelta simétrica)");
-            injectText(fromNum, to, channel, help, replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, help, replyId, direct, c, replyRoute(c));
         }
         return true;
     }
@@ -1161,7 +1159,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
                     snprintf(err, sizeof(err), "🛰️ *Nombre ambiguo*: @%s → %s", targetNames[i], candidates);
                 else
                     snprintf(err, sizeof(err), "🛰️ *Nodo no encontrado*: @%s", targetNames[i]);
-                injectText(fromNum, to, channel, err, replyId, direct, c, 0, 0, 0);
+                injectText(fromNum, to, channel, err, replyId, direct, c, replyRoute(c));
             }
             return true;
         }
@@ -1214,7 +1212,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         } else {
             char err[128];
             snprintf(err, sizeof(err), "🛰️ *Error*: Radio no disponible o transmisión no permitida.");
-            injectText(fromNum, to, channel, err, replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, err, replyId, direct, c, replyRoute(c));
         }
         return true;
     }
@@ -1247,7 +1245,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
             snprintf(startMsg, sizeof(startMsg), "🛰️ *Iniciando trace* (%u saltos con vuelta)...", (unsigned)totalHops);
         else
             snprintf(startMsg, sizeof(startMsg), "🛰️ *Iniciando trace* (%u saltos, solo ida)...", (unsigned)totalHops);
-        injectText(fromNum, to, channel, startMsg, replyId, direct, c, 0, 0, 0);
+        injectText(fromNum, to, channel, startMsg, replyId, direct, c, replyRoute(c));
     }
     return true;
 }
@@ -1279,7 +1277,7 @@ bool MeshCoreCompanion::handleTraceCommand(const meshtastic_MeshPacket *p, bool 
     if (direct) {
         if (!c)
             return true;
-        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT);
+        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, storedRoute(*c));
     } else {
         ensurePseudoNode();
     }
@@ -1329,9 +1327,9 @@ void MeshCoreCompanion::handleTraceFrame(const uint8_t *raw, size_t len, const M
         }
 
         sanitizeUtf8(report, sizeof(report));
-        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.to) : nullptr;
+        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
         injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, report, activeTrace.replyId, activeTrace.direct, c,
-                   activeTrace.totalHops, snr, rssi);
+                   c ? storedRoute(*c) : MeshCoreRx(activeTrace.totalHops, snr, rssi));
         activeTrace.active = false;
     }
 }
@@ -1343,9 +1341,9 @@ void MeshCoreCompanion::checkTraceTimeout()
         char msg[128];
         snprintf(msg, sizeof(msg), "🛰️ *Trace sin respuesta*: no se recibió respuesta tras %u s.",
                  (unsigned)((Time::getMillis() - activeTrace.startMs) / 1000));
-        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.to) : nullptr;
-        injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, msg, activeTrace.replyId, activeTrace.direct, c, 0,
-                   0, 0);
+        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
+        injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, msg, activeTrace.replyId, activeTrace.direct, c,
+                   replyRoute(c));
     }
 }
 #endif

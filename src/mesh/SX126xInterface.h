@@ -1,6 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_SX126X != 1
 
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 #include "configuration.h"
 
@@ -46,6 +47,12 @@ template <class T> class SX126xInterface : public RadioLibInterface
     float getTCXOVoltage() const { return tcxoVoltage; }
 
     float getInstantaneousRSSI() override { return lora.getRSSI(false); }
+
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::sx126x(sf, (uint32_t)(bw * 1000.0f), getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::SX126X_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::SX126X_MAX; }
+#endif
 
   protected:
     float currentLimit = 140; // Higher OCP limit for SX126x PA
@@ -170,6 +177,9 @@ template <class T> class SX126xInterface : public RadioLibInterface
 
     /** Program all modem parameters into the chip; returns the first RadioLib error, or RADIOLIB_ERR_NONE */
     int16_t programModemParams();
+
+    /** Heltec/Semtech 0x8B5 RX sensitivity patch; true when the chip took it. */
+    bool applyRxSensitivityPatch();
 
     // Nexus FSK (Phase 1, Jenny rulings 2026-10-14): FSK/GFSK programming path,
     // chosen by programModemParams() when NexusModule::altModem.mode == 1.

@@ -242,13 +242,8 @@ template <typename T> bool SX126xInterface<T>::reinitChip()
         LOG_INFO("Set RX gain to power saving mode; result: %d", result);
     }
 
-    // Undocumented SX1262 register patch recommended by Heltec/Semtech for improved RX sensitivity.
-    // Sets bit 0 of register 0x8B5.
-    if (module.SPIsetRegValue(0x8B5, 0x01, 0, 0) == RADIOLIB_ERR_NONE) {
+    if (applyRxSensitivityPatch())
         LOG_INFO("Applied SX1262 reg 0x8B5 RX patch");
-    } else {
-        LOG_WARN("Can't apply SX1262 reg 0x8B5 RX patch");
-    }
 
     if (res == RADIOLIB_ERR_NONE)
         res = lora.setCRC(RADIOLIB_SX126X_LORA_CRC_ON);
@@ -350,7 +345,7 @@ template <typename T> int16_t SX126xInterface<T>::programAltModemFSK()
     if (err != RADIOLIB_ERR_NONE)
         LOG_WARN("SX126X setRxBoostedGainMode %s%d", radioLibErr, err);
 
-    (void)module.SPIsetRegValue(0x8B5, 0x01, 0, 0);
+    applyRxSensitivityPatch();
 
     LOG_INFO("SX126X GFSK armed: BR=%.1fk dev=%.1fk bw=%.1fk pre=%u freq=%.3f", m.brKbps, m.freqDevKHz,
              m.rxBwKHz, m.preambleBits, getFreq());
@@ -477,6 +472,9 @@ template <typename T> bool SX126xInterface<T>::reconfigure()
         }
         LOG_INFO("SX126x recovered after re-init");
     }
+    // A warm sleep (NodeDB::reloadFromDisk parks the radio in one) keeps only the retained registers, and 0x8B5 is not
+    // one of them (ZephCore 1.19.0 retains it instead).
+    applyRxSensitivityPatch();
 
 #ifdef ARCH_PORTDUINO
     // RadioLib's TX staging ends in fixSensitivity(), which programs the sensitivity register from the configured
@@ -490,6 +488,15 @@ template <typename T> bool SX126xInterface<T>::reconfigure()
     startReceive(); // restart receiving
 
     return true;
+}
+
+// Undocumented SX1262 register patch recommended by Heltec/Semtech for improved RX sensitivity: bit 0 of register 0x8B5.
+template <typename T> bool SX126xInterface<T>::applyRxSensitivityPatch()
+{
+    const bool applied = module.SPIsetRegValue(0x8B5, 0x01, 0, 0) == RADIOLIB_ERR_NONE;
+    if (!applied)
+        LOG_WARN("Can't apply SX126x reg 0x8B5 RX patch");
+    return applied;
 }
 
 template <typename T> int16_t SX126xInterface<T>::getCurrentRSSI()
@@ -869,7 +876,7 @@ template <typename T> bool SX126xInterface<T>::isChannelActive()
     const RadioLibTime_t cadRxTimeoutUsec =
         (RadioLibTime_t)getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false) * 1000;
     ChannelScanConfig_t cfg = {.cad = {.symNum = RADIOLIB_SX126X_CAD_ON_4_SYMB,
-                                       .detPeak = RADIOLIB_SX126X_CAD_PARAM_DEFAULT,
+                                       .detPeak = cadDetPeakOr(RADIOLIB_SX126X_CAD_PARAM_DEFAULT),
                                        .detMin = RADIOLIB_SX126X_CAD_PARAM_DEFAULT,
                                        .exitMode = RADIOLIB_SX126X_CAD_GOTO_RX,
                                        .timeout = cadRxTimeoutUsec,
@@ -922,8 +929,10 @@ template <typename T> bool SX126xInterface<T>::isChannelActive()
             noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
         }
-        if (result != RADIOLIB_CHANNEL_FREE)
+        if (result != RADIOLIB_CHANNEL_FREE) {
             LOG_ERROR("SX126X scanChannel %s%d", radioLibErr, result);
+            noteCadScanFailed();
+        }
         if (result != RADIOLIB_ERR_WRONG_MODEM)
             return false;
     }
@@ -931,6 +940,7 @@ template <typename T> bool SX126xInterface<T>::isChannelActive()
     portduino_status.LoRa_in_error = true;
 #endif
     // standby failed or the LoRa modem type is gone - the chip lost its runtime state
+    noteCadScanFailed();
     maybeRecoverChipStateLoss();
     return false; // report the channel free: a recovered chip can TX, a dead one fails startSend safely
 }
@@ -1320,10 +1330,7 @@ template <typename T> bool SX126xInterface<T>::resetAGC()
     // silently removes the RX sensitivity improvement introduced in #9571 / #9777.
     // Without this re-apply, every SX1262 node loses its RX boost ~60s after boot
     // and never recovers until reboot. See empirical evidence in the PR description.
-    const bool patched = module.SPIsetRegValue(0x8B5, 0x01, 0, 0) == RADIOLIB_ERR_NONE;
-    if (!patched) {
-        LOG_WARN("SX126x resetAGC: 0x8B5 RX patch re-apply failed");
-    }
+    const bool patched = applyRxSensitivityPatch();
 
     // 7. Resume receiving
     startReceive();

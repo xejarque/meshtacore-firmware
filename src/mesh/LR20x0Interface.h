@@ -1,5 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR2021 != 1
+#include "LR20x0Band.h"
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 
 // After TX_DONE the LR2021 waits in standby for the radio thread to restart RX, which a main-loop hold can stretch. With the
@@ -48,6 +50,12 @@ template <class T> class LR20x0Interface : public RadioLibInterface
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     bool meshCoreTxSupported() const override { return true; }
+#endif
+
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::lr20x0(sf, getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::LR20X0_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::LR20X0_MAX; }
 #endif
 
   protected:
@@ -129,11 +137,14 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /** Chip-side re-init shared by the band-hop and recovery paths: front-end GPIOs, begin(), CRC, RF switch, RX gain */
     bool fullBegin(float freq);
 
-    /** Board LF PA table after begin(); HF keeps RadioLib default. Warn-only on setOutputPower miss. */
-    void applyCustomLfPaTable(float freq);
+    /** After a chip reset: the PA tables through setOutputPower, and the crystal compensation without a TCXO. Warn-only. */
+    void applyPostResetTuning(float freq);
 
-    /** Point RadioLib at the board LF PA table inside 500-1000 MHz, back at its default outside it. */
-    void selectLfPaTable(float freq);
+    /** Point RadioLib at the PA tables for this frequency (lr20x0LfPaTable, and Semtech's on 2.4 GHz). */
+    void selectPaTables(float freq);
+
+    /** sleep() reset the chip: nothing programmed before it is left. */
+    bool chipResetBySleep = false;
 
     /** setStandby()'s body, returning the standby error instead of asserting - for callers that can recover */
     int16_t trySetStandby();

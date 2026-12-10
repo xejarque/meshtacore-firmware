@@ -7,10 +7,16 @@ constexpr bool isLr20x0HighBand(float frequencyMHz)
     return frequencyMHz > 1500.0f;
 }
 
-// Band the board LF PA table (LR2021_CUSTOM_PA_TABLE) is calibrated for; elsewhere RadioLib's default table applies.
-constexpr bool isLr20x0CustomLfPaBand(float frequencyMHz)
+// Whose PA table drives the sub-GHz amplifier.
+enum class Lr20x0LfPaTable : uint8_t { RadioLib, Semtech, Board };
+
+// Semtech's table and the boards' own (LR2021_CUSTOM_PA_TABLE) are measured around 868/915 MHz. Outside 500-1000 MHz
+// RadioLib's, swept at 434 MHz, stays: Semtech's falls several dB short there at low powers (ZephCore LLD 05 §20).
+constexpr Lr20x0LfPaTable lr20x0LfPaTable(float frequencyMHz, bool boardHasTable)
 {
-    return frequencyMHz >= 500.0f && frequencyMHz <= 1000.0f;
+    return frequencyMHz < 500.0f || frequencyMHz > 1000.0f ? Lr20x0LfPaTable::RadioLib
+           : boardHasTable                                 ? Lr20x0LfPaTable::Board
+                                                           : Lr20x0LfPaTable::Semtech;
 }
 
 constexpr bool isLr20x0BandHop(float previousMHz, float requestedMHz)
