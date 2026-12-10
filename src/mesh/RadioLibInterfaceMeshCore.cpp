@@ -61,7 +61,7 @@ bool RadioLibInterface::sendRawFrame(const uint8_t *bytes, size_t len)
     rawSending = true;
     enableInterrupt(isrTxLevel0);
     configHardwareForSend();
-    int res = iface->startTransmit(rawTxBuf, rawTxLen);
+    int res = startTransmitChecked(rawTxBuf, rawTxLen);
     if (res != RADIOLIB_ERR_NONE) {
         LOG_ERROR("sendRawFrame startTransmit failed, error=%d", res);
         rawSending = false;
@@ -76,7 +76,8 @@ bool RadioLibInterface::sendRawFrame(const uint8_t *bytes, size_t len)
 
 bool RadioLibInterface::meshCoreTxPossible()
 {
-    if (disabled || !config.lora.tx_enabled)
+    // In transparent mode the client owns the air: nothing generated on-device goes out.
+    if (disabled || !config.lora.tx_enabled || config.lora.transparent_mode)
         return false;
     // MeshCore is LoRa with its own sync word: not on the alternate modem (FSK/FLRC), and only on chips whose driver
     // sets that sync word for a raw frame.

@@ -232,6 +232,22 @@ lint:
         - src/mesh/LR20x0Interface.h
         - src/mesh/MeshService.cpp
         - src/mesh/api/WiFiServerAPI.cpp
+        - AGENTS.md
+        - src/main.cpp
+        - src/main.h
+        - src/memGet.cpp
+        - src/mesh/NextHopRouter.cpp
+        - src/mesh/NodeDB.h
+        - src/mesh/PhoneAPI.h
+        - src/modules/NodeInfoModule.cpp
+        - src/modules/Telemetry/EnvironmentTelemetry.cpp
+        - src/modules/TraceRouteModule.cpp
+        - src/motion/LIS3DHSensor.cpp
+        - src/motion/MotionSensor.h
+        - src/mqtt/MQTT.cpp
+        - src/platform/nrf52/main-nrf52.cpp
+        - test/test_nodedb_boot_recovery/test_main.cpp
+        - variants/nrf52840/rak4631/platformio.ini
 runtimes:
   enabled:
     - python@3.14.4

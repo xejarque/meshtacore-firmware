@@ -555,7 +555,9 @@ uint32_t MeshCoreCompanion::service()
     RadioInterface *iface = router ? router->getRadioIface() : nullptr;
     uint32_t nextDueMs = ACK_TIMEOUT_MS;
     for (auto &e : pending) {
-        if (!e.used)
+        if (e.used && e.givenUp && !Throttle::isWithinTimespanMs(e.sentMs, LATE_ACK_WINDOW_MS))
+            e.release();
+        if (!e.isAwaited())
             continue;
         const uint32_t waitMs = e.queued ? MeshCoreRepeater::OWN_EXPIRY_MS : e.waitMs;
         if (Throttle::isWithinTimespanMs(e.sentMs, waitMs)) {
@@ -565,7 +567,7 @@ uint32_t MeshCoreCompanion::service()
         }
         if (!e.group) {
             retryOrGiveUp(e, iface);
-            if (e.used && e.waitMs < nextDueMs)
+            if (e.isAwaited() && e.waitMs < nextDueMs)
                 nextDueMs = e.waitMs;
             continue;
         }
