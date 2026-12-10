@@ -171,6 +171,9 @@ template <class T> class SX126xInterface : public RadioLibInterface
     /** Program all modem parameters into the chip; returns the first RadioLib error, or RADIOLIB_ERR_NONE */
     int16_t programModemParams();
 
+    /** Heltec/Semtech 0x8B5 RX sensitivity patch; true when the chip took it. */
+    bool applyRxSensitivityPatch();
+
     // Nexus FSK (Phase 1, Jenny rulings 2026-10-14): FSK/GFSK programming path,
     // chosen by programModemParams() when NexusModule::altModem.mode == 1.
     int16_t programAltModemFSK();

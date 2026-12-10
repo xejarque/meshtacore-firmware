@@ -129,11 +129,14 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /** Chip-side re-init shared by the band-hop and recovery paths: front-end GPIOs, begin(), CRC, RF switch, RX gain */
     bool fullBegin(float freq);
 
-    /** Board LF PA table after begin(); HF keeps RadioLib default. Warn-only on setOutputPower miss. */
-    void applyCustomLfPaTable(float freq);
+    /** After a chip reset: the PA tables through setOutputPower, and the crystal compensation without a TCXO. Warn-only. */
+    void applyPostResetTuning(float freq);
 
-    /** Point RadioLib at the board LF PA table inside 500-1000 MHz, back at its default outside it. */
-    void selectLfPaTable(float freq);
+    /** Point RadioLib at the board LF PA table inside its calibrated band, at Semtech's tables everywhere else. */
+    void selectPaTables(float freq);
+
+    /** Whether the board's own LF PA table (LR2021_CUSTOM_PA_TABLE) covers this frequency. */
+    bool usesBoardLfPaTable(float freq) const;
 
     /** setStandby()'s body, returning the standby error instead of asserting - for callers that can recover */
     int16_t trySetStandby();

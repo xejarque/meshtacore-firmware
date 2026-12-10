@@ -888,11 +888,16 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
             noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
         }
+        if (result != RADIOLIB_CHANNEL_FREE) {
+            LOG_WARN("LR11x0 channel scan failed %s%d, reported clear", radioLibErr, result);
+            noteCadScanFailed();
+        }
         if (result != RADIOLIB_ERR_WRONG_MODEM)
             return false;
     }
 
     // standby failed or the LoRa modem type is gone - the chip lost its runtime state
+    noteCadScanFailed();
     maybeRecoverChipStateLoss();
     return false; // report the channel free: a recovered chip can TX, a dead one fails startSend safely
 }
