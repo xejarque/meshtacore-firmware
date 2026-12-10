@@ -888,6 +888,7 @@ void test_each_distinct_relay_gets_its_own_confirmation(void)
 {
     // Every distinct repeater that rebroadcasts our packet must produce a confirmation, not just
     // the first one that cancels retransmission. Duplicate receptions of the same copy must not.
+    mockRoutingModule->loopback = true; // the looped-back ack is what stops the retransmission
     auto original = makeDecodedPacket(meshtastic_PortNum_TEXT_MESSAGE_APP, kLocalNode, kRemoteNode, 1, /*wantAck=*/true);
     reliableShim->seedRetry(original, NextHopRouter::NUM_RELIABLE_UNICAST_ATTEMPTS);
 

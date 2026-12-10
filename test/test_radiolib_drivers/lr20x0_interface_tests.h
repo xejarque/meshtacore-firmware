@@ -60,9 +60,9 @@ class TestLr2021Interface : public LR2021Interface
     {
     }
 
-    using LR20x0Interface<LR2021>::applyRegulator;
-    using LR20x0Interface<LR2021>::isChannelActive;
-    using LR20x0Interface<LR2021>::launchTransmit;
+    using LR20x0Interface<LR2021Radio>::applyRegulator;
+    using LR20x0Interface<LR2021Radio>::isChannelActive;
+    using LR20x0Interface<LR2021Radio>::launchTransmit;
 
     // The plain chip command: setStandbyXOSC() would also latch XOSC standby into the suite's shared driver.
     int16_t chipStandby(uint8_t mode) { return lora.standby(mode); }

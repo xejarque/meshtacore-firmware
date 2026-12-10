@@ -24,6 +24,7 @@
 #include "mesh/NodeDB.h"
 #include "mesh/RadioInterface.h"
 #include "mesh/ReliableRouter.h"
+#include "modules/NexusModule.h"
 #include "modules/RepeatScalingModule.h"
 #include "modules/RoutingModule.h"
 #include <cstdio>
@@ -1445,7 +1446,8 @@ void test_router_late_ignores_non_lora_dupes(void)
     TEST_ASSERT_EQUAL_UINT32(0, mockIface->clampCount);
 }
 
-void test_client_base_favorite_clamps_on_lora_dupe(void)
+// A CLIENT_BASE hears a LoRa duplicate of a favorite's packet, with the given Nexus feature bits.
+static MockRadioInterface *hearFavoriteDupeAsClientBase(uint64_t nexusFeatures)
 {
     MockRadioInterface *mockIface = installMockIface();
     config.device.role = meshtastic_Config_DeviceConfig_Role_CLIENT_BASE;
@@ -1454,10 +1456,32 @@ void test_client_base_favorite_clamps_on_lora_dupe(void)
     meshtastic_MeshPacket p = makeRebroadcastCandidate(NODENUM_BROADCAST);
     p.from = kRemoteNode;
     p.transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
+
+    meshtastic::NexusModule nexus;
+    nexus.setNexusFeaturesHex(nexusFeatures);
+    meshtastic::NexusModule *const previous = meshtastic::nexusModule;
+    meshtastic::nexusModule = &nexus;
     shim->perhapsCancelDupe(&p);
+    meshtastic::nexusModule = previous;
+    return mockIface;
+}
+
+// Upstream's late CLIENT_BASE repeat is the LATEBASE feature bit here.
+void test_client_base_favorite_clamps_on_lora_dupe(void)
+{
+    const MockRadioInterface *mockIface = hearFavoriteDupeAsClientBase(meshtastic::FEATURE_LATEBASE);
 
     TEST_ASSERT_EQUAL_UINT32(0, mockIface->cancelCount);
     TEST_ASSERT_EQUAL_UINT32(1, mockIface->clampCount);
+}
+
+// Meshtacore's default: the repeat keeps its normal window.
+void test_client_base_favorite_keeps_its_window_without_latebase(void)
+{
+    const MockRadioInterface *mockIface = hearFavoriteDupeAsClientBase(0);
+
+    TEST_ASSERT_EQUAL_UINT32(0, mockIface->cancelCount);
+    TEST_ASSERT_EQUAL_UINT32(0, mockIface->clampCount);
 }
 
 void test_client_base_favorite_ignores_non_lora_dupes(void)
@@ -1583,6 +1607,7 @@ void setup()
     RUN_TEST(test_router_late_clamps_on_lora_dupe);
     RUN_TEST(test_router_late_ignores_non_lora_dupes);
     RUN_TEST(test_client_base_favorite_clamps_on_lora_dupe);
+    RUN_TEST(test_client_base_favorite_keeps_its_window_without_latebase);
     RUN_TEST(test_client_base_favorite_ignores_non_lora_dupes);
 
     // These replace the suite's capture radio, so they run after every test that reads nextHopRadio.
