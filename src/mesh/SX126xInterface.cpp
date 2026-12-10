@@ -893,7 +893,7 @@ bool SX126xInterface::isChannelActive()
     // shuts down the receiver/ADC, dropping getRSSI(false) to the standby noise floor (~-128 dBm)
     // and rendering channel activity detection completely blind.
     if (meshtastic::nexusModule && meshtastic::nexusModule->altModem.mode == 1) {
-        float rssi = lora.getRSSI(false);
+        float rssi = rssiAtAntenna(lround(lora.getRSSI(false))); // the noise floor is antenna-referred
         float threshold = max(altSensitivityDbm(), (float)getNoiseFloor()) + 10.0f;
         LOG_TRACE("SX126X FSK channel sniff RSSI=%.1f dBm (busy above %.1f)", rssi, threshold);
         if (rssi > threshold)

@@ -2475,8 +2475,8 @@ int Screen::handleInputEvent(const InputEvent *event)
                 }
 #endif
                 else if ((this->ui->getUiState()->currentFrame == framesetInfo.positions.nodelist_location ||
-                            this->ui->getUiState()->currentFrame == framesetInfo.positions.nodelist_bearings) &&
-                           config.display.bearings_view_radar) {
+                          this->ui->getUiState()->currentFrame == framesetInfo.positions.nodelist_bearings) &&
+                         config.display.bearings_view_radar) {
                     // Bearings/distance frame is being drawn as a radar - use the
                     // radar-specific options menu (zoom, heading, favorites filter,
                     // Tracking View picker).

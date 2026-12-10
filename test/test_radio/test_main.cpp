@@ -35,15 +35,15 @@ static void test_lr20x0BandClassification()
 
 static void test_lr20x0CustomLfPaBandCoversOnly500To1000MHz()
 {
-    // The board LF PA table is the datasheet's 915 MHz design; 433 MHz and anything above 1 GHz keep RadioLib's.
-    TEST_ASSERT_FALSE(isLr20x0CustomLfPaBand(433.175f));
-    TEST_ASSERT_FALSE(isLr20x0CustomLfPaBand(499.9f));
-    TEST_ASSERT_TRUE(isLr20x0CustomLfPaBand(500.0f));
-    TEST_ASSERT_TRUE(isLr20x0CustomLfPaBand(869.525f));
-    TEST_ASSERT_TRUE(isLr20x0CustomLfPaBand(906.875f));
-    TEST_ASSERT_TRUE(isLr20x0CustomLfPaBand(1000.0f));
-    TEST_ASSERT_FALSE(isLr20x0CustomLfPaBand(1000.1f));
-    TEST_ASSERT_FALSE(isLr20x0CustomLfPaBand(2420.71875f));
+    // Semtech's table and a board's own are measured around 868/915 MHz; 433 MHz and anything above 1 GHz keep RadioLib's.
+    for (const float outside : {433.175f, 499.9f, 1000.1f, 2420.71875f}) {
+        TEST_ASSERT_TRUE(lr20x0LfPaTable(outside, true) == Lr20x0LfPaTable::RadioLib);
+        TEST_ASSERT_TRUE(lr20x0LfPaTable(outside, false) == Lr20x0LfPaTable::RadioLib);
+    }
+    for (const float inside : {500.0f, 869.525f, 906.875f, 1000.0f}) {
+        TEST_ASSERT_TRUE(lr20x0LfPaTable(inside, true) == Lr20x0LfPaTable::Board);
+        TEST_ASSERT_TRUE(lr20x0LfPaTable(inside, false) == Lr20x0LfPaTable::Semtech);
+    }
 }
 
 static void test_lr20x0BandHopDetection()

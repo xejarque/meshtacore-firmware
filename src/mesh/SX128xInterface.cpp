@@ -588,7 +588,7 @@ template <typename T> bool SX128xInterface<T>::isChannelActive()
     // MUST sample instantaneous RSSI while still in continuous RX mode: entering standby
     // drops getRSSI to the standby floor and makes channel activity detection blind.
     if (meshtastic::nexusModule && meshtastic::nexusModule->altModem.mode != 0) {
-        float rssi = lora.getRSSI(false); // instantaneous, not last-packet status
+        float rssi = rssiAtAntenna(lround(lora.getRSSI(false))); // instantaneous, referred to the antenna like the noise floor
         float threshold = max(altSensitivityDbm(), (float)getNoiseFloor()) + 10.0f;
         LOG_TRACE("SX128X alt-modem channel sniff RSSI=%.1f dBm (busy above %.1f)", rssi, threshold);
         if (rssi > threshold)

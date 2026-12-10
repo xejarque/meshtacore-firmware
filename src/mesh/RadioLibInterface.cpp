@@ -35,8 +35,7 @@
 #include "meshUtils.h"
 #endif
 
-// The chip's RSSI includes any FEM LNA gain ahead of it; refer it to the antenna so it does not step when the LNA switches
-static int32_t rssiAtAntenna(int32_t chipRssi)
+int32_t RadioLibInterface::rssiAtAntenna(int32_t chipRssi)
 {
 #if HAS_LORA_FEM
     return chipRssi - loraFEMInterface.getRxLnaGainDb();
@@ -1055,7 +1054,7 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
         LOG_ERROR("Ignore rx packet, error=%d (maybe id=0x%08x fr=0x%08x to=0x%08x flags=0x%02x rxSNR=%g rxRSSI=%i "
                   "nextHop=0x%x relay=0x%x)",
                   state, radioBuffer.header.id, radioBuffer.header.from, radioBuffer.header.to, radioBuffer.header.flags,
-                  captured ? captured->snr : iface->getSNR(), captured ? (long)captured->rssi : lround(iface->getRSSI()),
+                  captured ? captured->snr : iface->getSNR(), captured ? (long)captured->rssi : (long)rssiAtAntenna(lround(iface->getRSSI())),
                   radioBuffer.header.next_hop, radioBuffer.header.relay_node);
         rxBad++;
 
@@ -1073,12 +1072,13 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
         // must be intercepted before the PacketHeader interpretation below. When enabled, such
         // frames are logged and (optionally) flood-relayed, and never enter the Meshtastic router.
         MeshCoreRepeater::FrameInfo mcInfo;
-        if (!altModemActive() &&
+        // In transparent mode every frame belongs to the client, whatever protocol it looks like.
+        if (!altModemActive() && !config.lora.transparent_mode &&
             meshCoreRepeater.looksLikeMeshCoreFrame((const uint8_t *)&radioBuffer, length, nodeDB->getNodeNum(), &mcInfo) &&
             !isMeshtasticOnOurChannels(length)) {
             // A frame the readout task captured carries its own SNR/RSSI; the chip may already be on the next frame.
             const float mcSnr = captured ? captured->snr : iface->getSNR();
-            const int32_t mcRssi = captured ? captured->rssi : (int32_t)lround(iface->getRSSI());
+            const int32_t mcRssi = captured ? captured->rssi : rssiAtAntenna(lround(iface->getRSSI()));
             LOG_INFO("MeshCore frame: len=%u route=%u type=0x%02x path=%u/%u payload=%u snr=%g rssi=%d", (unsigned)length,
                      mcInfo.route_type, mcInfo.payload_type, mcInfo.path_hash_count, mcInfo.path_hash_size, mcInfo.payload_len,
                      mcSnr, (int)mcRssi);
@@ -1689,7 +1689,12 @@ void RadioLibInterface::configHardwareForSend()
 
 int16_t RadioLibInterface::launchTransmit(size_t numbytes)
 {
-    int16_t res = iface->startTransmit((uint8_t *)&radioBuffer, numbytes);
+    return startTransmitChecked((uint8_t *)&radioBuffer, numbytes);
+}
+
+int16_t RadioLibInterface::startTransmitChecked(const uint8_t *data, size_t len)
+{
+    int16_t res = iface->startTransmit(data, len);
 #if !RADIOLIB_SPI_PARANOID
     // Without paranoid SPI nothing reads SetTx's status (LR11x0/LR20x0 report it on the next transfer), so a refused
     // SetTx would wait for a TX_DONE that never comes. Chips without checkStatusCb (SX12xx) have nothing to read.

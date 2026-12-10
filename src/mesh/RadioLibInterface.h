@@ -902,6 +902,13 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** Put radioBuffer's first numbytes on air; a subclass may launch a payload it staged during the scan */
     virtual int16_t launchTransmit(size_t numbytes);
 
+    /** The chip's RSSI includes any FEM LNA gain ahead of it; refer it to the antenna so it does not step when the LNA
+     *  switches */
+    static int32_t rssiAtAntenna(int32_t chipRssi);
+
+    /** startTransmit(), then ask the chips that report it late whether they refused SetTx */
+    int16_t startTransmitChecked(const uint8_t *data, size_t len);
+
     /** The packet the running channel scan is clearing the way for, so the scan can stage it; null otherwise */
     meshtastic_MeshPacket *scanForTx = nullptr;
 

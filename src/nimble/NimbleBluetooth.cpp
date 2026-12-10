@@ -666,7 +666,7 @@ class NimbleBluetoothSecurityCallback : public BLESecurityCallbacks
     {
         // The stack has already copied this passkey into the pairing, so replacing it now gives the next pairing a
         // fresh one.
-        if (config.bluetooth.mode == meshtastic_Config_BluetoothConfig_PairingMode_RANDOM_PIN)
+        if (bleUseRandomPin()) // MESHTACORE: a node that cannot show a PIN keeps the fixed one
             installRandomPasskey();
         LOG_INFO("*** Enter passkey %06u on the peer side ***", passkey);
         powerFSM.trigger(EVENT_BLUETOOTH_PAIR);

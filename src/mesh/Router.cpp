@@ -362,6 +362,9 @@ void Router::useReceivedPayload(meshtastic_MeshPacket *relay) const
     if (!frame || relay->which_payload_variant != meshtastic_MeshPacket_decoded_tag || frame->from != relay->from ||
         frame->id != relay->id || frame->to != relay->to)
         return;
+    // MESHTACORE: the output firewall reads the port, which the ciphertext hides
+    if (meshtastic::nexusModule && meshtastic::nexusModule->hasOutputPortRules())
+        return;
 #if !MESHTASTIC_EXCLUDE_TRACEROUTE
     // The route was updated in the decoded payload, so the received ciphertext no longer matches it
     if (relay->decoded.portnum == meshtastic_PortNum_TRACEROUTE_APP)

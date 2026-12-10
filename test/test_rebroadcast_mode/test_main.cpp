@@ -28,6 +28,7 @@
 
 // Inside the guard: the harness builds real PKI frames through CryptoEngine entry points that a
 // PKI-excluded build does not declare.
+#include "modules/NexusModule.h"
 #include "support/AuthPipelineHarness.h"
 
 void setUp(void)
@@ -323,9 +324,10 @@ void test_relay_decision_ignores_signature_policy(void)
 // A readable channel frame whose plaintext ends in field 15, which meshtastic_Data does not define:
 // what a newer sender's frame looks like to this build. Decoding skips the field; re-encoding the
 // decoded Data would leave it out.
-static meshtastic_MeshPacket makeChannelFrameWithUnknownField(NodeNum from, NodeNum to, PacketId id)
+static meshtastic_MeshPacket makeChannelFrameWithUnknownField(NodeNum from, NodeNum to, PacketId id,
+                                                              meshtastic_PortNum port = meshtastic_PortNum_TEXT_MESSAGE_APP)
 {
-    meshtastic_MeshPacket p = makeDecoded(from, to, meshtastic_PortNum_TEXT_MESSAGE_APP, SMALL_PAYLOAD);
+    meshtastic_MeshPacket p = makeDecoded(from, to, port, SMALL_PAYLOAD);
     p.id = id;
     p.hop_limit = 2;
     p.hop_start = 3;
@@ -393,6 +395,24 @@ void test_upgraded_copy_is_relayed_with_its_received_ciphertext(void)
     assertRelayedAsReceived(upgraded, pipelineRadio->lastSent());
 }
 
+// /mtc FIREWALL OUTDROP reads the port of what we are about to send. A relay forwarded as ciphertext hides it, so with
+// a rule active the relay must stay decoded until the firewall has seen it.
+void test_outdrop_rule_stops_a_relayed_frame(void)
+{
+    config.device.rebroadcast_mode = meshtastic_Config_DeviceConfig_RebroadcastMode_ALL;
+    meshtastic::NexusModule nexus;
+    nexus.drop_out_telemetry = true;
+    meshtastic::NexusModule *const previous = meshtastic::nexusModule;
+    meshtastic::nexusModule = &nexus;
+
+    runPipelineIngress(
+        makeChannelFrameWithUnknownField(REMOTE_NODE, NODENUM_BROADCAST, 0xADAF0003, meshtastic_PortNum_TELEMETRY_APP));
+    drainPhoneQueue();
+    meshtastic::nexusModule = previous;
+
+    TEST_ASSERT_EQUAL_MESSAGE(0, pipelineRadio->sendCalls, "OUTDROP TELEMETRY stops relayed telemetry too");
+}
+
 void setup()
 {
     pipelineHarnessCreate();
@@ -410,6 +430,7 @@ void setup()
     RUN_TEST(test_relay_decision_ignores_signature_policy);
     RUN_TEST(test_readable_frame_is_relayed_with_its_received_ciphertext);
     RUN_TEST(test_upgraded_copy_is_relayed_with_its_received_ciphertext);
+    RUN_TEST(test_outdrop_rule_stops_a_relayed_frame);
     const int result = UNITY_END();
     pipelineHarnessDestroy();
     exit(result);
