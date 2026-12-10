@@ -17,9 +17,10 @@ and reports:
   - Unity test cases (suite/function) the old fork added, or the new base has, missing in the new fork.
 
 A line counts as kept when the same file in the new fork has it, or, for a file
-the fork moved, when any file of the new fork has it ("moved"). Whitespace is
-normalised; blank, punctuation-only and (unless --comments) comment-only lines
-are skipped. Exceptions go in the allow file, one per line:
+that is no longer at that path, when any file of the new fork has it ("moved").
+Whitespace is normalised; blank, punctuation-only and (unless --comments)
+comment-only lines are skipped. Exceptions go in the allow file, one per line
+(the substring may contain "|", the glob and the reason may not):
 
   file   | <path glob> | -           | <reason>   a fork file that is gone
   line   | <path glob> | <substring> | <reason>   a fork line that is gone (- = any)
@@ -41,7 +42,10 @@ import sys
 from pathlib import Path
 
 TEST_RE = re.compile(r"^[^:]+:test/([^/]+)/[^:]*:\s*RUN_TEST\(\s*(\w+)")
-COMMENT_RE = re.compile(r'^(//|/\*|\*|#|<!--|;)')
+# `#` starts a comment only outside C and C++, where it starts the preprocessor lines an audit must not miss.
+C_SUFFIXES = (".c", ".cc", ".cpp", ".h", ".hpp", ".ino", ".ld", ".proto", ".js", ".mjs", ".ts")
+C_COMMENT_RE = re.compile(r"^(//|/\*|\*/|\*(\s|$))")
+OTHER_COMMENT_RE = re.compile(r"^(#|;|//|<!--)")
 
 
 def git(*args: str) -> str:
@@ -60,10 +64,15 @@ def code(line: str) -> str:
 	return "".join(line.split())
 
 
-def significant(line: str, comments: bool) -> bool:
+def significant(path: str, line: str, comments: bool) -> bool:
 	if len(line) < 4 or not re.search(r"[A-Za-z0-9]", line):
 		return False
-	return comments or not COMMENT_RE.match(line)
+	comment = C_COMMENT_RE if path.endswith(C_SUFFIXES) else OTHER_COMMENT_RE
+	return comments or not comment.match(line)
+
+
+def contains(lines: set[str], line: str) -> bool:
+	return line in lines or bool(code(line) and code(line) in lines)
 
 
 def added_lines(old: str, new: str) -> dict[str, list[str]]:
@@ -113,16 +122,24 @@ def test_names(ref: str) -> set[str]:
 	return {f"{m[1]}/{m[2]}" for m in map(TEST_RE.match, grep.splitlines()) if m}
 
 
+def parse_rule(raw: str) -> tuple[str, str, str]:
+	"""(kind, glob, substring) of one allow line. The substring is C code, so it may contain pipes."""
+	parts = raw.split("|", 2)
+	if len(parts) == 3 and "|" in parts[2]:
+		kind, glob = parts[0].strip(), parts[1].strip()
+		substring = parts[2].rsplit("|", 1)[0].strip()
+		if kind in ("file", "line", "upline", "test") and substring:
+			return kind, glob, substring
+	sys.exit(f"bad allow rule: {raw}")
+
+
 def load_allow(path: Path) -> list[tuple[str, str, str]]:
 	rules = []
 	if path.is_file():
 		for raw in path.read_text().splitlines():
 			if not raw.strip() or raw.lstrip().startswith("#"):
 				continue
-			parts = [p.strip() for p in raw.split("|")]
-			if len(parts) < 4 or parts[0] not in ("file", "line", "upline", "test"):
-				sys.exit(f"bad allow rule: {raw}")
-			rules.append((parts[0], parts[1], parts[2]))
+			rules.append(parse_rule(raw))
 	return rules
 
 
@@ -169,9 +186,10 @@ def main() -> int:
 		for path, lines in sorted(added_lines(old, newer).items()):
 			here = new.lines(path)
 			for line in dict.fromkeys(lines):
-				if not significant(line, args.comments) or line in here or (code(line) and code(line) in here):
+				if not significant(path, line, args.comments) or contains(here, line):
 					continue
-				if line in new.all_lines() or (code(line) and code(line) in new.all_lines()):
+				# Only a file that is gone can have moved: a copy elsewhere does not replace a line dropped here.
+				if path not in new.paths and contains(new.all_lines(), line):
 					moved += 1
 					if args.show_moved:
 						lost.setdefault(path, []).append("(moved) " + line)

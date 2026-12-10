@@ -57,7 +57,7 @@ Una rama por release, una release cada vez.
    Cada línea reportada se recupera o se anota con su motivo en [sync-audit-allow.txt](sync-audit-allow.txt). El
    fichero vale para un solo sync: vacíalo al empezar el siguiente.
 
-   Como referencia, el merge de 2.8.2 reporta 15 líneas del fork y 15 de upstream, todas adaptaciones
+   Como referencia, el merge de 2.8.2 reporta 23 líneas del fork y 17 de upstream, todas adaptaciones
    deliberadas, y ningún test perdido:
 
    ```bash
