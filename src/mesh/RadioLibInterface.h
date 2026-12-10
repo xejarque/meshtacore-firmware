@@ -586,7 +586,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool sendRawFrame(const uint8_t *bytes, size_t len) override;
 
     /** Queue a raw MeshCore frame for the next idle radio slot (see RadioInterface::queueMeshCoreFrame). */
-    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len) override;
+    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs = 0) override;
 
     size_t formatContentionStats(char *buf, size_t len) override;
 

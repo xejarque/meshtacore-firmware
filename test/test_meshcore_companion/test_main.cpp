@@ -17,6 +17,7 @@
 #include "mesh/MeshCoreRepeater.cpp"
 
 #include "Arduino.h"
+#include "FSCommon.h"
 #include "TestUtil.h"
 #include "TypeConversions.h"
 #include "modules/NexusMeshCoreKey.h"
@@ -41,6 +42,11 @@ void setUp(void)
 {
     MeshCoreRepeater::forgetVerifiedAdverts();
     Time::setTestMillis(1000);
+#ifdef FSCom
+    // Every fixture builds its own NodeDB, which loads and saves nodes.proto: without this the copies of our own node pile
+    // up test after test until the DB is full and a later test cannot add a node.
+    FSCom.remove("/prefs/nodes.proto");
+#endif
 }
 
 void tearDown(void)
@@ -457,12 +463,27 @@ void test_ack_hash_depends_on_text_and_sender(void)
 void test_ack_frame_layout(void)
 {
     uint8_t frame[8];
-    TEST_ASSERT_EQUAL(6, MeshCoreCompanion::encodeAck(0x44332211, frame, sizeof(frame)));
+    TEST_ASSERT_EQUAL(8, MeshCoreCompanion::encodeAck(0x44332211, frame, sizeof(frame)));
     TEST_ASSERT_EQUAL_HEX8(0x0D, frame[0]); // ACK, flood
     TEST_ASSERT_EQUAL_HEX8(MeshCoreRepeater::ownFloodPathLenByte(), frame[1]);
     TEST_ASSERT_EQUAL_HEX8(0x11, frame[2]);
     TEST_ASSERT_EQUAL_HEX8(0x44, frame[5]);
-    TEST_ASSERT_EQUAL(0, MeshCoreCompanion::encodeAck(1, frame, 5));
+    TEST_ASSERT_EQUAL_HEX8(0x00, frame[6]); // no attempt tail; frame[7] is the random byte
+    TEST_ASSERT_EQUAL(0, MeshCoreCompanion::encodeAck(1, frame, 7));
+}
+
+// An ACK over a route carries the route in its header, as BaseChatMesh::sendAckTo sends it directly.
+void test_direct_ack_frame_carries_its_route(void)
+{
+    const uint8_t hops[] = {0x11, 0x22};
+    const MeshCoreCompanion::DirectRoute route = {2, hops};
+    uint8_t frame[16];
+    TEST_ASSERT_EQUAL(2 + 2 + 6, MeshCoreCompanion::encodeAck(0x44332211, frame, sizeof(frame), &route));
+    TEST_ASSERT_EQUAL_HEX8(0x0E, frame[0]); // ACK, direct
+    TEST_ASSERT_EQUAL_HEX8(0x02, frame[1]);
+    TEST_ASSERT_EQUAL_HEX8(0x11, frame[2]);
+    TEST_ASSERT_EQUAL_HEX8(0x22, frame[3]);
+    TEST_ASSERT_EQUAL_HEX8(0x11, frame[4]);
 }
 
 static void fillPub(uint8_t pub[32], uint8_t first, uint8_t seed)
@@ -771,21 +792,28 @@ void test_path_ack_round_trip(void)
     uint8_t secret[32], pubA[32], pubB[32];
     sharedBetweenTestSeeds(secret, pubA, pubB);
 
+    const uint8_t hops[] = {0x11, 0x22};
+    uint8_t ack[4] = {0xD4, 0xC3, 0xB2, 0xA1};
     uint8_t frame[64];
-    const size_t len = MeshCoreCompanion::encodePathAck(secret, pubA[0], pubB[0], 0xA1B2C3D4, frame, sizeof(frame));
+    const size_t len = MeshCoreCompanion::encodePathReturn(secret, pubA[0], pubB[0], hops, 2, 0x03, ack, sizeof(ack), nullptr,
+                                                           frame, sizeof(frame));
     TEST_ASSERT_GREATER_THAN(0, len);
     TEST_ASSERT_EQUAL_HEX8(0x21, frame[0]); // PATH, flood
 
     MeshCoreRepeater::FrameInfo info;
     TEST_ASSERT_TRUE(MeshCoreRepeater::parse(frame, len, &info));
+    MeshCoreCompanion::PathReturn pr;
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathReturn(secret, frame, len, info, &pr));
+    TEST_ASSERT_EQUAL_HEX8(2, pr.pathLenByte);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(hops, pr.path, 2);
     uint32_t hash = 0;
-    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathAck(secret, frame, len, info, &hash));
+    TEST_ASSERT_TRUE(pr.ackHash(&hash));
     TEST_ASSERT_EQUAL_HEX32(0xA1B2C3D4, hash);
 
     uint8_t wrong[32];
     memcpy(wrong, secret, 32);
     wrong[5] ^= 1;
-    TEST_ASSERT_FALSE(MeshCoreCompanion::decodePathAck(wrong, frame, len, info, &hash));
+    TEST_ASSERT_FALSE(MeshCoreCompanion::decodePathReturn(wrong, frame, len, info, &pr));
 }
 
 void test_path_ack_skips_the_walked_path(void)
@@ -800,24 +828,48 @@ void test_path_ack_skips_the_walked_path(void)
     MeshCoreRepeater::FrameInfo info;
     TEST_ASSERT_TRUE(MeshCoreRepeater::parse(frame, len, &info));
 
+    MeshCoreCompanion::PathReturn pr;
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathReturn(secret, frame, len, info, &pr));
     uint32_t hash = 0;
-    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathAck(secret, frame, len, info, &hash));
+    TEST_ASSERT_TRUE(pr.ackHash(&hash));
     TEST_ASSERT_EQUAL_HEX32(0x12345678, hash);
 }
 
-void test_path_with_another_extra_is_not_an_ack(void)
+// A path return carries a RESPONSE, an ACK or the 0xFF filler; a text or request relabelled as one is refused (ZephCore
+// 1.19.0). The whole byte counts: 0x0F shares the filler's low nibble and is still refused.
+void test_path_with_another_extra_is_refused(void)
 {
     uint8_t secret[32], pubA[32], pubB[32];
     sharedBetweenTestSeeds(secret, pubA, pubB);
 
-    const uint8_t plain[] = {0x00, 0x0F, 1, 2, 3, 4}; // RAW_CUSTOM extra, what MeshCore sends with no ACK to carry
+    for (const uint8_t extraType : {0x0F, 0x02, 0x00}) {
+        const uint8_t plain[] = {0x00, extraType, 1, 2, 3, 4};
+        uint8_t frame[64];
+        const size_t len = sealDatagram(secret, 0x08, pubA[0], pubB[0], plain, sizeof(plain), frame, sizeof(frame));
+        MeshCoreRepeater::FrameInfo info;
+        TEST_ASSERT_TRUE(MeshCoreRepeater::parse(frame, len, &info));
+        MeshCoreCompanion::PathReturn pr;
+        TEST_ASSERT_FALSE(MeshCoreCompanion::decodePathReturn(secret, frame, len, info, &pr));
+    }
+}
+
+// A path return with nothing to carry has the filler extra: it is read, and carries no ACK.
+void test_path_return_without_extra_has_no_ack(void)
+{
+    uint8_t secret[32], pubA[32], pubB[32];
+    sharedBetweenTestSeeds(secret, pubA, pubB);
+
+    const uint8_t hops[] = {0x33};
     uint8_t frame[64];
-    const size_t len = sealDatagram(secret, 0x08, pubA[0], pubB[0], plain, sizeof(plain), frame, sizeof(frame));
+    const size_t len =
+        MeshCoreCompanion::encodePathReturn(secret, pubA[0], pubB[0], hops, 1, 0, nullptr, 0, nullptr, frame, sizeof(frame));
     MeshCoreRepeater::FrameInfo info;
     TEST_ASSERT_TRUE(MeshCoreRepeater::parse(frame, len, &info));
-
+    MeshCoreCompanion::PathReturn pr;
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathReturn(secret, frame, len, info, &pr));
+    TEST_ASSERT_EQUAL_HEX8(MeshCoreCompanion::PATH_EXTRA_NONE, pr.extraType);
     uint32_t hash = 0;
-    TEST_ASSERT_FALSE(MeshCoreCompanion::decodePathAck(secret, frame, len, info, &hash));
+    TEST_ASSERT_FALSE(pr.ackHash(&hash));
 }
 
 void test_contact_and_channel_sender_share_one_node(void)
@@ -941,15 +993,19 @@ class CaptureRadio : public RadioInterface
         return ERRNO_OK;
     }
     uint32_t getPacketTime(uint32_t totalPacketLen, bool received = false) override { return 100; }
-    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len) override
+    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs = 0) override
     {
         memcpy(frame, bytes, len);
         frameLen = len;
+        lastDelayMs = delayMs;
+        framesQueued++;
         return true;
     }
 
     uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
     size_t frameLen = 0;
+    uint32_t lastDelayMs = 0;
+    size_t framesQueued = 0;
 };
 
 // Our identity (kSeedA) with one contact, Bob (kSeedB), who has a key. Swaps in a node DB and a capturing router for the test.
@@ -1024,7 +1080,7 @@ void test_direct_relay_echo_reports_relayed_then_delivered(void)
     TEST_ASSERT_TRUE(
         MeshCoreCompanion::decodeDirectText(rxSecret, s.radio.frame, s.radio.frameLen, info, text, sizeof(text), &ts, &flags));
 
-    uint8_t ack[6];
+    uint8_t ack[8];
     const size_t ackLen = MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(ts, flags, text, s.pubA), ack, sizeof(ack));
     hear(s.c, ack, ackLen, 0, 0);
     TEST_ASSERT_EQUAL_UINT(2, s.capture.received.size());
@@ -1032,34 +1088,259 @@ void test_direct_relay_echo_reports_relayed_then_delivered(void)
     TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[1]));
 }
 
-// A relayed direct message whose ACK never comes stops quietly at the relay, as a Meshtastic DM does once its relay has ACKed it.
-// Regression guard: reporting a failure after "relayed" turns a delivered-to-mesh message into a failed one.
+// Lets the wait of the attempt on air run out, and the companion act on it.
+static void letAttemptExpire(DirectSetup &s)
+{
+    // CaptureRadio: 100 ms of airtime. Past the longest wait any route of 63 hops could have: one attempt at a time ends.
+    Time::setTestMillis(millis() + MeshCoreDmRetry::directTimeoutMs(100, 63) + 1);
+    s.c.service();
+}
+
+static void letEveryAttemptExpire(DirectSetup &s)
+{
+    for (uint8_t i = 0; i < MeshCoreDmRetry::MAX_ATTEMPTS; i++)
+        letAttemptExpire(s);
+}
+
+// The text, timestamp and flags of the direct message on air, as Bob reads them.
+struct BobReads {
+    char text[MeshCoreCompanion::MAX_TEXT_LEN + 1] = {};
+    uint32_t timestamp = 0;
+    uint8_t flags = 0;
+    MeshCoreRepeater::FrameInfo info;
+};
+static BobReads bobReads(DirectSetup &s)
+{
+    BobReads r;
+    uint8_t secret[32];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &r.info));
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodeDirectText(secret, s.radio.frame, s.radio.frameLen, r.info, r.text,
+                                                         sizeof(r.text), &r.timestamp, &r.flags));
+    return r;
+}
+
+// Bob tells us the route to him, as his answer to one of our floods: a path return, flooded, with no ACK in it.
+static void bobSendsRoute(DirectSetup &s, const uint8_t *hops, uint8_t pathLenByte)
+{
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const size_t len = MeshCoreCompanion::encodePathReturn(secret, s.pubA[0], s.pubB[0], hops, pathLenByte, 0, nullptr, 0,
+                                                           nullptr, frame, sizeof(frame));
+    hear(s.c, frame, len, 0, 0);
+}
+
+static void bobAcks(DirectSetup &s, const BobReads &r)
+{
+    uint8_t ack[8];
+    const size_t len = MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack,
+                                                    sizeof(ack));
+    hear(s.c, ack, len, 0, 0);
+}
+
+// A relayed direct message whose ACK never comes stops quietly at the relay once every attempt has gone unanswered, as a
+// Meshtastic DM does once its relay has ACKed it. Regression guard: reporting a failure after "relayed" turns a
+// delivered-to-mesh message into a failed one.
 void test_relayed_direct_message_times_out_silently(void)
 {
     DirectSetup s;
+    s.capture.setRadio(&s.radio);
     TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
     uint8_t echo[MeshCoreRepeater::MAX_FRAME_LEN];
     const size_t echoLen = repeaterEcho(s.radio.frame, s.radio.frameLen, echo);
     hear(s.c, echo, echoLen, 0, 0);
     TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
 
-    Time::setTestMillis(1000 + MeshCoreCompanion::ACK_TIMEOUT_MS + 1);
-    s.c.service();
+    letEveryAttemptExpire(s);
     TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
 }
 
-// A direct message that nothing relays or acknowledges is reported as failed once ACK_TIMEOUT_MS has passed.
+// A direct message that nothing relays or acknowledges is reported as failed once its last attempt has gone unanswered.
 // Regression guard: the relayed exemption must not swallow the failure for a message that never left the air.
 void test_unrelayed_direct_message_times_out_as_failed(void)
 {
     DirectSetup s;
+    s.capture.setRadio(&s.radio);
     TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
 
-    Time::setTestMillis(1000 + MeshCoreCompanion::ACK_TIMEOUT_MS + 1);
-    s.c.service();
+    letEveryAttemptExpire(s);
     TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
     TEST_ASSERT_EQUAL_UINT32(s.bobNum, s.capture.received[0].from);
     TEST_ASSERT_EQUAL(meshtastic_Routing_Error_MAX_RETRANSMIT, routingError(s.capture.received[0]));
+}
+
+// With no route, a direct message floods up to three times, as the MeshCore app sends it: the same timestamp, the attempt
+// number in the flags' low bits, and no failure reported before the last one. Regression guard: one attempt and a 30 s wait.
+void test_unanswered_direct_message_floods_three_attempts(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const BobReads first = bobReads(s);
+    TEST_ASSERT_EQUAL_UINT8(0, first.flags);
+
+    for (uint8_t attempt = 1; attempt < MeshCoreDmRetry::MAX_ATTEMPTS; attempt++) {
+        letAttemptExpire(s);
+        TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+        const BobReads again = bobReads(s);
+        TEST_ASSERT_EQUAL_UINT8(attempt, again.flags);
+        TEST_ASSERT_EQUAL_UINT32(first.timestamp, again.timestamp);
+        TEST_ASSERT_EQUAL(MC_ROUTE_FLOOD, again.info.route_type);
+    }
+    TEST_ASSERT_EQUAL_UINT(MeshCoreDmRetry::MAX_ATTEMPTS, s.radio.framesQueued);
+}
+
+// The ACK of an earlier attempt still settles the message: it was only late.
+void test_ack_of_an_earlier_attempt_delivers(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const BobReads first = bobReads(s);
+    letAttemptExpire(s);
+
+    bobAcks(s, first);
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
+}
+
+// A path return teaches the route: the next direct message walks it, and only the last attempt floods, with the route
+// forgotten (the MeshCore app resets the path before it). Regression guard: every direct message flooded.
+void test_direct_message_walks_the_learnt_route_and_floods_last(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t hops[] = {0x11, 0x22};
+    bobSendsRoute(s, hops, 2);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    BobReads r = bobReads(s);
+    TEST_ASSERT_EQUAL(MC_ROUTE_DIRECT, r.info.route_type);
+    TEST_ASSERT_EQUAL_UINT8(2, r.info.path_hash_count);
+    TEST_ASSERT_EQUAL_HEX8(0x11, s.radio.frame[2]);
+    TEST_ASSERT_EQUAL_HEX8(0x22, s.radio.frame[3]);
+
+    letAttemptExpire(s);
+    TEST_ASSERT_EQUAL(MC_ROUTE_DIRECT, bobReads(s).info.route_type);
+    letAttemptExpire(s);
+    TEST_ASSERT_EQUAL(MC_ROUTE_FLOOD, bobReads(s).info.route_type);
+    TEST_ASSERT_FALSE(s.c.nodes.find(s.pubB)->hasOutPath());
+}
+
+// A route that carried an acknowledged message is kept when a later path return brings another one (ZephCore 1.19.0
+// RouteHold). Regression guard: every path return replacing a working route.
+void test_route_that_delivered_is_kept(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t working[] = {0x11, 0x22};
+    bobSendsRoute(s, working, 2);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    bobAcks(s, bobReads(s));
+
+    const uint8_t other[] = {0x33};
+    bobSendsRoute(s, other, 1);
+    const MeshCoreNode *bob = s.c.nodes.find(s.pubB);
+    TEST_ASSERT_EQUAL_UINT8(2, bob->outPathLen);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(working, bob->outPath, 2);
+}
+
+// A route that has not delivered is replaced by the next path return, as MeshCore does.
+void test_unproven_route_is_replaced(void)
+{
+    DirectSetup s;
+    const uint8_t first[] = {0x11, 0x22};
+    bobSendsRoute(s, first, 2);
+    const uint8_t other[] = {0x33};
+    bobSendsRoute(s, other, 1);
+    const MeshCoreNode *bob = s.c.nodes.find(s.pubB);
+    TEST_ASSERT_EQUAL_UINT8(1, bob->outPathLen);
+    TEST_ASSERT_EQUAL_HEX8(0x33, bob->outPath[0]);
+}
+
+// Bob's flooded text is answered with a path return carrying the route his flood took and our ACK, so he learns the
+// route back. Regression guard: a bare flooded ACK, which teaches nothing.
+void test_flooded_text_is_answered_with_its_route_and_ack(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const size_t len =
+        MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, 0, "hola", frame, sizeof(frame));
+    uint8_t heard[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t heardLen = repeaterEcho(frame, len, heard); // one repeater on the way: path 0xAB 0xCD
+    hear(s.c, heard, heardLen, 0, 0);
+
+    MeshCoreRepeater::FrameInfo info;
+    TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &info));
+    TEST_ASSERT_EQUAL(MC_PAYLOAD_TYPE_PATH, info.payload_type);
+    TEST_ASSERT_EQUAL_UINT32(MeshCoreCompanion::TXT_ACK_DELAY_MS, s.radio.lastDelayMs);
+    MeshCoreCompanion::PathReturn pr;
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodePathReturn(secret, s.radio.frame, s.radio.frameLen, info, &pr));
+    TEST_ASSERT_EQUAL_HEX8(0x41, pr.pathLenByte); // the frame's own path: one 2-byte hash
+    TEST_ASSERT_EQUAL_HEX8(0xAB, pr.path[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xCD, pr.path[1]);
+    uint32_t hash = 0;
+    TEST_ASSERT_TRUE(pr.ackHash(&hash));
+    TEST_ASSERT_EQUAL_HEX32(MeshCoreCompanion::ackHash(1700000001, 0, "hola", s.pubB), hash);
+}
+
+// A text Bob sends again with the same timestamp means he never saw our ACK: that one floods instead of taking our route,
+// and the route is no longer held (ZephCore 1.19.0). The first copy is answered over our route.
+void test_repeated_direct_text_floods_its_ack(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t hops[] = {0x11};
+    bobSendsRoute(s, hops, 1);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const MeshCoreCompanion::DirectRoute arrived = {0, nullptr}; // a direct frame reaches us with its route walked
+
+    for (uint8_t attempt = 0; attempt < 2; attempt++) {
+        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola",
+                                                               frame, sizeof(frame), nullptr, &arrived);
+        hear(s.c, frame, len, 0, 0);
+        MeshCoreRepeater::FrameInfo info;
+        TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &info));
+        TEST_ASSERT_EQUAL(MC_PAYLOAD_TYPE_ACK, info.payload_type);
+        TEST_ASSERT_EQUAL(attempt == 0 ? MC_ROUTE_DIRECT : MC_ROUTE_FLOOD, info.route_type);
+    }
+}
+
+// Bob still floods his ACK though we hold a route to him: he may never have got our path, so it is sent again over our
+// route, three seconds later (BaseChatMesh::handleReturnPathRetry).
+void test_flooded_ack_over_a_known_route_resends_our_path(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t hops[] = {0x11};
+    bobSendsRoute(s, hops, 1);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const size_t before = s.radio.framesQueued;
+    bobAcks(s, bobReads(s));
+
+    TEST_ASSERT_EQUAL_UINT(before + 1, s.radio.framesQueued);
+    MeshCoreRepeater::FrameInfo info;
+    TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &info));
+    TEST_ASSERT_EQUAL(MC_PAYLOAD_TYPE_PATH, info.payload_type);
+    TEST_ASSERT_EQUAL(MC_ROUTE_DIRECT, info.route_type);
+    TEST_ASSERT_EQUAL_UINT32(3000, s.radio.lastDelayMs);
+}
+
+// MeshCore's ACK of a plain text is 6 bytes: the hash, the attempt tail and a random byte. Regression guard: only 4-byte
+// ACKs accepted, which drops every ACK a MeshCore contact sends back over a route.
+void test_six_byte_ack_settles_the_message(void)
+{
+    DirectSetup s;
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const BobReads r = bobReads(s);
+    uint8_t ack[8];
+    TEST_ASSERT_EQUAL(8, MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack,
+                                                      sizeof(ack)));
+    hear(s.c, ack, sizeof(ack), 0, 0);
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
 }
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -2949,6 +3230,7 @@ void setup()
     RUN_TEST(test_direct_text_rejects_wrong_secret_and_tampering);
     RUN_TEST(test_ack_hash_depends_on_text_and_sender);
     RUN_TEST(test_ack_frame_layout);
+    RUN_TEST(test_direct_ack_frame_carries_its_route);
     RUN_TEST(test_contacts_keep_their_node_num_across_a_rename);
     RUN_TEST(test_contacts_never_reuse_the_pseudo_node_num);
     RUN_TEST(test_contacts_image_round_trip_keeps_keys_names_and_numbers);
@@ -2964,12 +3246,22 @@ void setup()
     RUN_TEST(test_contacts_find_a_name_only_when_unique);
     RUN_TEST(test_path_ack_round_trip);
     RUN_TEST(test_path_ack_skips_the_walked_path);
-    RUN_TEST(test_path_with_another_extra_is_not_an_ack);
+    RUN_TEST(test_path_with_another_extra_is_refused);
+    RUN_TEST(test_path_return_without_extra_has_no_ack);
     RUN_TEST(test_contact_and_channel_sender_share_one_node);
     RUN_TEST(test_group_text_marks_replies_and_known_mentions);
     RUN_TEST(test_direct_relay_echo_reports_relayed_then_delivered);
     RUN_TEST(test_relayed_direct_message_times_out_silently);
     RUN_TEST(test_unrelayed_direct_message_times_out_as_failed);
+    RUN_TEST(test_unanswered_direct_message_floods_three_attempts);
+    RUN_TEST(test_ack_of_an_earlier_attempt_delivers);
+    RUN_TEST(test_direct_message_walks_the_learnt_route_and_floods_last);
+    RUN_TEST(test_route_that_delivered_is_kept);
+    RUN_TEST(test_unproven_route_is_replaced);
+    RUN_TEST(test_flooded_text_is_answered_with_its_route_and_ack);
+    RUN_TEST(test_repeated_direct_text_floods_its_ack);
+    RUN_TEST(test_flooded_ack_over_a_known_route_resends_our_path);
+    RUN_TEST(test_six_byte_ack_settles_the_message);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);
     RUN_TEST(test_heard_routes_keep_the_shortest_per_text);

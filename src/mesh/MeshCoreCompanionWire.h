@@ -16,6 +16,12 @@ inline const uint8_t *pathOf(const uint8_t *raw, const MeshCoreRepeater::FrameIn
     return &raw[info.header_len - (size_t)info.path_hash_count * info.path_hash_size];
 }
 
+/// MeshCore's path_len byte for a parsed frame: hash size - 1 in the top two bits, hop count below.
+inline uint8_t pathLenByteOf(const MeshCoreRepeater::FrameInfo &info)
+{
+    return (uint8_t)(((info.path_hash_size - 1) << 6) | info.path_hash_count);
+}
+
 inline uint32_t readLe32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);

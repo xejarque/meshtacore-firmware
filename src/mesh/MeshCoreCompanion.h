@@ -9,11 +9,13 @@
 #include "Channels.h"
 #include "MeshCoreDedup.h"
 #include "MeshCoreDeferredAdverts.h"
+#include "MeshCoreDmRetry.h"
 #include "MeshCoreMacFailThrottle.h"
 #include "MeshCoreNodeFile.h"
 #include "MeshCoreNodeStore.h"
 #include "MeshCoreRepeater.h"
 #include "MeshCoreRepeaterNames.h"
+#include "MeshCoreRouteHold.h"
 #include "MeshCoreSecretCache.h"
 #include "MeshTypes.h"
 #include "concurrency/RecursiveLock.h"
@@ -101,13 +103,20 @@ class MeshCoreCompanion
     /// TXT_MSG flood flags byte: text type in bits 2-7 (0 = plain), send attempt in bits 0-1.
     static constexpr uint8_t TXT_FLAGS_PLAIN = 0;
 
+    /// A route to send over directly (MeshCore's out_path): its path_len byte and the hashes to walk. Null means flood.
+    struct DirectRoute {
+        uint8_t pathLenByte;
+        const uint8_t *path;
+    };
+
     /**
      * Encode a TXT_MSG flood frame for a peer: dest_hash | src_hash | MAC | AES(timestamp, flags, text). hashes are the
      * first byte of each public key. text is truncated to MAX_TEXT_LEN on a UTF-8 boundary. Returns the frame length,
      * or 0 if it does not fit.
      */
     static size_t encodeDirectText(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t timestamp, uint8_t flags,
-                                   const char *text, uint8_t *out, size_t outCap, bool *truncated = nullptr);
+                                   const char *text, uint8_t *out, size_t outCap, bool *truncated = nullptr,
+                                   const DirectRoute *route = nullptr);
 
     /**
      * Verify and decrypt a TXT_MSG for secret. textOut gets the NUL-terminated, sanitised text; the timestamp and flags
@@ -121,15 +130,40 @@ class MeshCoreCompanion
     /// senderPub belongs to whoever wrote the text (BaseChatMesh::onPeerDataRecv).
     static uint32_t ackHash(uint32_t timestamp, uint8_t flags, const char *text, const uint8_t senderPub[32]);
 
-    /// MeshCore answers a flooded TXT_MSG with a PATH frame that carries the ACK inside (Mesh::createPathReturn): path_len,
-    /// path, extra type (ACK), hash, all encrypted with the shared secret. These two build and read that frame.
-    static size_t encodePathAck(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t hash, uint8_t *out,
-                                size_t outCap);
-    static bool decodePathAck(const uint8_t secret[32], const uint8_t *frame, size_t len, const MeshCoreRepeater::FrameInfo &info,
-                              uint32_t *hashOut);
+    /// The longest path plus extra a path return carries (Mesh.cpp MAX_COMBINED_PATH), and the filler extra type of one that
+    /// carries nothing.
+    static constexpr size_t MAX_PATH_RETURN_LEN = 184 - 2 - 16;
+    static constexpr uint8_t PATH_EXTRA_NONE = 0xFF;
 
-    /// Encode an ACK flood frame carrying hash. Returns the frame length, or 0 if it does not fit.
-    static size_t encodeAck(uint32_t hash, uint8_t *out, size_t outCap);
+    /// A decoded path return (MeshCore PATH): the route from its sender to us, which is our route to it, and an extra block.
+    struct PathReturn {
+        uint8_t pathLenByte = 0;
+        uint8_t path[64] = {}; // MeshCore's MAX_PATH_SIZE
+        uint8_t extraType = PATH_EXTRA_NONE;
+        uint8_t extraLen = 0;
+        uint8_t extra[16] = {};
+        /// The ACK hash it carries, if its extra is an ACK.
+        bool ackHash(uint32_t *hash) const;
+    };
+
+    /// Mesh::createPathReturn: tell a contact the route a flood of theirs took to reach us, optionally with an extra block (an
+    /// ACK). route is how this frame travels: null floods it. Returns the frame length, or 0 if it does not fit.
+    static size_t encodePathReturn(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, const uint8_t *path,
+                                   uint8_t pathLenByte, uint8_t extraType, const uint8_t *extra, size_t extraLen,
+                                   const DirectRoute *route, uint8_t *out, size_t outCap);
+    /// Read a path return sealed with secret. False on a bad MAC, a malformed path, or an extra other than RESPONSE, ACK or
+    /// the filler.
+    static bool decodePathReturn(const uint8_t secret[32], const uint8_t *frame, size_t len,
+                                 const MeshCoreRepeater::FrameInfo &info, PathReturn *out);
+
+    /// An ACK's payload: the hash, an attempt tail byte and a random byte (BaseChatMesh's 6-byte ACK of a plain text).
+    static constexpr size_t ACK_LEN = 6;
+    /// BaseChatMesh's TXT_ACK_DELAY, and the delays of Mesh's reciprocal path and of handleReturnPathRetry().
+    static constexpr uint32_t TXT_ACK_DELAY_MS = 200;
+    static constexpr uint32_t RECIPROCAL_PATH_DELAY_MS = 500;
+    static constexpr uint32_t RETURN_PATH_RETRY_DELAY_MS = 3000;
+    /// Encode an ACK frame carrying hash, flooded or (route) direct. Returns the frame length, or 0 if it does not fit.
+    static size_t encodeAck(uint32_t hash, uint8_t *out, size_t outCap, const DirectRoute *route = nullptr);
 
     /// Meshtastic hop fields for a frame that crossed pathHashCount repeaters. Clients show hops as
     /// hop_start - hop_limit, so 0 hops stays "direct" and anything beyond HOP_START is capped there.
@@ -396,15 +430,17 @@ class MeshCoreCompanion
         return repeaters.fingerprint();
     }
 
-    /// Queue a TXT_MSG for the contact behind nodeNum and wait for a repeater to re-flood it, then for its ACK, answering
-    /// packetId to the client. text is cut to MAX_TEXT_LEN on a UTF-8 boundary. False if not queued.
+    /// Queue a TXT_MSG for the contact behind nodeNum, over its learnt route if it has one, and wait for its ACK, answering
+    /// packetId to the client. Unanswered, it is sent again (MeshCoreDmRetry) before the client is told it failed. text is
+    /// cut to MAX_TEXT_LEN on a UTF-8 boundary. False if not queued.
     bool sendDirectText(uint32_t nodeNum, uint32_t packetId, const char *text, uint32_t now, RadioInterface *iface);
 
-    /// How long a direct message waits for its ACK before the client is told it failed.
+    /// How long a channel text waits for a repeater to echo it before the client is told it failed.
     static constexpr uint32_t ACK_TIMEOUT_MS = 30000;
 
-    /// Run periodically: report direct messages whose ACK never came, and check one deferred ADVERT's signature.
-    void service();
+    /// Run periodically: send again or report the direct messages whose ACK never came, and check one deferred ADVERT's
+    /// signature. Returns the milliseconds until a direct message is next due, at most ACK_TIMEOUT_MS.
+    uint32_t service();
 
     /// Check the signature of the oldest ADVERT waiting for one and, if it holds, take the advert in. The receive path never
     /// runs Ed25519 (the radio would be deaf meanwhile): an advert the signature caches do not know yet waits for this.
@@ -477,16 +513,22 @@ class MeshCoreCompanion
     uint8_t aliasPub[32] = {};
     bool aliasReady = false;
 
-    /// A direct message on air whose ACK we are waiting for.
+    /// A direct message on air whose ACK we are waiting for, or a channel text waiting to be heard back.
     struct PendingAck {
-        uint32_t ackHash = 0;
-        uint32_t frameHash = 0; // the TXT_MSG as sent: a repeater re-flooding it is the relay echo
+        uint32_t ackHashes[MeshCoreDmRetry::MAX_ATTEMPTS] = {}; // per attempt sent; a channel text: its frame hash
+        uint32_t frameHash = 0; // the TXT_MSG as last sent: a repeater re-flooding it is the relay echo
         uint32_t packetId = 0;
         uint32_t contactNum = 0;
         uint32_t sentMs = 0;
+        uint32_t waitMs = ACK_TIMEOUT_MS; // the answer's wait for this attempt
+        uint32_t timestamp = 0;           // a direct text's, the same on every attempt
+        uint32_t routeFp = 0;             // the route the attempt went over, when direct
+        uint8_t attempt = 0;
         bool used = false;
         bool group = false;   // a channel text waiting to be heard back, not a direct message waiting for an ACK
         bool relayed = false; // a repeater re-flooded it: the client has been told, the ACK is still awaited
+        bool direct = false;  // this attempt went over the contact's route
+        char text[MAX_TEXT_LEN + 1] = {}; // a direct text, cut as sent, for the next attempt
     };
     static constexpr size_t PENDING_ACKS = 8;
     PendingAck pending[PENDING_ACKS];
@@ -503,9 +545,23 @@ class MeshCoreCompanion
     void handleDirectText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi,
                           float freqErr);
     void handleAck(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info);
-    void handlePathAck(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info);
-    /// An ACK with this hash arrived (plain or inside a PATH): report the matching direct message delivered.
-    void settleAck(uint32_t hash);
+    void handlePathReturn(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info);
+    /// BaseChatMesh::onContactPathRecv: take the route a path return brings, unless the stored one has delivered (RouteHold).
+    void learnRoute(MeshCoreNode &c, const PathReturn &pr);
+    /// Answer a text: a flooded one with a path return carrying the ACK, a repeat with a flooded ACK, else the ACK over our
+    /// route to the sender (BaseChatMesh::onPeerDataRecv).
+    void acknowledgeText(MeshCoreNode &c, uint32_t ackHash, const uint8_t *raw, const MeshCoreRepeater::FrameInfo &info,
+                         bool repeated);
+    /// Send c a path return carrying the route in path, over route (null floods it), after delayMs.
+    void queuePathReturn(const MeshCoreNode &c, const uint8_t *path, uint8_t pathLenByte, const DirectRoute *route,
+                         uint32_t delayMs);
+    /// Send one attempt of a direct message: over the contact's route while attempts remain, else by flood.
+    bool sendAttempt(PendingAck &e, RadioInterface *iface);
+    /// An attempt went unanswered: send the next one, or tell the client it failed.
+    void retryOrGiveUp(PendingAck &e, RadioInterface *iface);
+    /// An ACK with this hash arrived (plain or inside a PATH): report the matching direct message delivered. Returns the
+    /// contact it came from, null when it was none of ours.
+    MeshCoreNode *settleAck(uint32_t hash);
     /// A repeater re-flooded the direct message with this frame hash: report it relayed, through the hop with this hash byte.
     void settleRelay(uint32_t hash, uint8_t relayHop);
 
@@ -579,7 +635,15 @@ class MeshCoreCompanion
     static void injectReportChunk(void *ctx, const char *text, size_t len);
     DropEntry drops[MAX_MC_DROPS] = {};
 #endif
-    void queueAck(uint32_t hash);
+    void queueAck(uint32_t hash, const DirectRoute *route = nullptr);
+    /// The contacts whose route delivered, and the texts already received (ZephCore 1.19.0 RouteHold, TextRepeats).
+    MeshCoreRouteHold routeHold;
+    MeshCoreTextRepeats textRepeats;
+    static DirectRoute routeOf(const MeshCoreNode &c) { return {c.outPathLen, c.outPath}; }
+    static uint32_t routeFingerprint(const MeshCoreNode &c)
+    {
+        return meshCoreRouteFingerprint(c.outPath, c.outPathLen, MeshCoreNode::MAX_PATH_HOPS);
+    }
     /// Tell the client how a direct message ended, as if the contact itself had answered. relayNode >= 0 marks a relay.
     void reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode = -1);
     PendingAck *addPending(uint32_t ackHash, uint32_t packetId, uint32_t contactNum, bool group = false);

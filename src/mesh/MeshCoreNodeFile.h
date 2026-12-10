@@ -133,7 +133,7 @@ inline void readRecord(const uint8_t *p, MeshCoreNode *n)
     n->type = *p++;
     n->flags = *p++ & MeshCoreNode::KNOWN_FLAGS & ~MeshCoreNode::HAS_OUT_PATH;
     n->outPathLen = *p++;
-    if (n->outPathLen <= MeshCoreNode::MAX_PATH_HOPS)
+    if (n->outPathLen != MeshCoreNode::PATH_UNKNOWN && MeshCoreNode::storableOutPath(n->outPathLen))
         n->flags |= MeshCoreNode::HAS_OUT_PATH;
     else
         n->outPathLen = 0;

@@ -236,29 +236,40 @@ bool MeshCoreCompanion::sharedSecret(const uint8_t seed[32], const uint8_t peerP
 #endif
 }
 
+// The route header of a frame of ours: a flood starts with no hops; a direct frame carries the whole route to walk.
+static size_t writeRouteHeader(uint8_t payloadType, const MeshCoreCompanion::DirectRoute *route, uint8_t *out, size_t outCap)
+{
+    const size_t pathBytes = route ? MeshCoreNode::outPathBytes(route->pathLenByte) : 0;
+    if (2 + pathBytes > outCap)
+        return 0;
+    out[0] = MC_HEADER(payloadType, route ? MC_ROUTE_DIRECT : MC_ROUTE_FLOOD);
+    out[1] = route ? route->pathLenByte : MeshCoreRepeater::ownFloodPathLenByte(); // a flood: zero hops, our hash size
+    if (pathBytes)
+        memcpy(&out[2], route->path, pathBytes);
+    return 2 + pathBytes;
+}
+
 // MeshCore datagram (TXT_MSG, PATH): dest hash | src hash | MAC(2) | AES-128 blocks, MAC = HMAC-SHA256 over the cipher.
 static size_t sealDatagram(const uint8_t secret[32], uint8_t payloadType, uint8_t destHash, uint8_t srcHash, const uint8_t *plain,
-                           size_t plainLen, uint8_t *out, size_t outCap)
+                           size_t plainLen, uint8_t *out, size_t outCap, const MeshCoreCompanion::DirectRoute *route = nullptr)
 {
     uint8_t cipher[MeshCoreCompanion::MAX_CIPHER_LEN];
     if (plainLen > sizeof(cipher))
         return 0;
     const size_t cipherLen = aesEncrypt(secret, plain, plainLen, cipher);
-    if (cipherLen == 0 || 6 + cipherLen > outCap)
+    const size_t head = writeRouteHeader(payloadType, route, out, outCap);
+    if (cipherLen == 0 || head == 0 || head + 4 + cipherLen > outCap)
         return 0;
 
-    out[0] = MC_HEADER(payloadType, MC_ROUTE_FLOOD);
-    out[1] = MeshCoreRepeater::ownFloodPathLenByte(); // zero hops, hashes of the configured size
-    out[2] = destHash;
-    out[3] = srcHash;
-
+    uint8_t *payload = &out[head];
+    payload[0] = destHash;
+    payload[1] = srcHash;
     SHA256 hmac;
     hmac.resetHMAC(secret, 32);
     hmac.update(cipher, cipherLen);
-    hmac.finalizeHMAC(secret, 32, &out[4], 2);
-
-    memcpy(&out[6], cipher, cipherLen);
-    return 6 + cipherLen;
+    hmac.finalizeHMAC(secret, 32, &payload[2], 2);
+    memcpy(&payload[4], cipher, cipherLen);
+    return head + 4 + cipherLen;
 }
 
 /// Verify the MAC of a datagram payload and decrypt it into plain (MAX_CIPHER_LEN bytes). False on any mismatch.
@@ -288,7 +299,8 @@ static bool openDatagram(const uint8_t secret[32], uint8_t payloadType, const ui
 }
 
 size_t MeshCoreCompanion::encodeDirectText(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t timestamp,
-                                           uint8_t flags, const char *text, uint8_t *out, size_t outCap, bool *truncated)
+                                           uint8_t flags, const char *text, uint8_t *out, size_t outCap, bool *truncated,
+                                           const DirectRoute *route)
 {
     if (!secret || !out)
         return 0;
@@ -303,7 +315,7 @@ size_t MeshCoreCompanion::encodeDirectText(const uint8_t secret[32], uint8_t des
     if (textLen)
         memcpy(&plain[5], text, textLen);
 
-    return sealDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, destHash, srcHash, plain, 5 + textLen, out, outCap);
+    return sealDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, destHash, srcHash, plain, 5 + textLen, out, outCap, route);
 }
 
 bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t *frame, size_t len,
@@ -331,34 +343,63 @@ bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t
     return true;
 }
 
-size_t MeshCoreCompanion::encodePathAck(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, uint32_t hash, uint8_t *out,
-                                        size_t outCap)
+size_t MeshCoreCompanion::encodePathReturn(const uint8_t secret[32], uint8_t destHash, uint8_t srcHash, const uint8_t *path,
+                                           uint8_t pathLenByte, uint8_t extraType, const uint8_t *extra, size_t extraLen,
+                                           const DirectRoute *route, uint8_t *out, size_t outCap)
 {
-    if (!secret || !out)
+    // Mesh::createPathReturn: path_len, the path, then an extra block (its type and bytes), or the 0xFF filler and four random
+    // bytes that keep the frame's hash unique.
+    const size_t pathBytes = MeshCoreNode::outPathBytes(pathLenByte);
+    if (!secret || !out || (pathBytes && !path) || (extraLen && !extra) || pathBytes + extraLen + 5 > MAX_PATH_RETURN_LEN)
         return 0;
-    // Mesh::createPathReturn: the path walked so far (none), then an extra block: its type and the ACK hash.
-    uint8_t plain[6];
-    plain[0] = 0x00; // path_len: 1-byte hashes, no hops
-    plain[1] = MC_PATH_EXTRA_ACK;
-    writeLe32(&plain[2], hash);
-    return sealDatagram(secret, MC_PAYLOAD_TYPE_PATH, destHash, srcHash, plain, sizeof(plain), out, outCap);
+    uint8_t plain[1 + MAX_PATH_RETURN_LEN];
+    size_t n = 0;
+    plain[n++] = pathLenByte;
+    if (pathBytes)
+        memcpy(&plain[n], path, pathBytes);
+    n += pathBytes;
+    if (extraLen) {
+        plain[n++] = extraType;
+        memcpy(&plain[n], extra, extraLen);
+        n += extraLen;
+    } else {
+        plain[n++] = PATH_EXTRA_NONE;
+        writeLe32(&plain[n], (uint32_t)random() ^ ((uint32_t)random() << 16));
+        n += 4;
+    }
+    return sealDatagram(secret, MC_PAYLOAD_TYPE_PATH, destHash, srcHash, plain, n, out, outCap, route);
 }
 
-bool MeshCoreCompanion::decodePathAck(const uint8_t secret[32], const uint8_t *frame, size_t len,
-                                      const MeshCoreRepeater::FrameInfo &info, uint32_t *hashOut)
+bool MeshCoreCompanion::decodePathReturn(const uint8_t secret[32], const uint8_t *frame, size_t len,
+                                         const MeshCoreRepeater::FrameInfo &info, PathReturn *out)
 {
     uint8_t plain[MAX_CIPHER_LEN];
     size_t plainLen = 0;
-    if (!hashOut || !openDatagram(secret, MC_PAYLOAD_TYPE_PATH, frame, len, info, plain, &plainLen))
+    if (!out || !openDatagram(secret, MC_PAYLOAD_TYPE_PATH, frame, len, info, plain, &plainLen))
         return false;
 
-    // path_len (hash size in the top two bits, hop count in the rest), the path, then the extra block.
     size_t at = 0;
-    const uint8_t pathLenByte = plain[at++];
-    at += (size_t)((pathLenByte >> 6) + 1) * (pathLenByte & 0x3F);
-    if (at >= plainLen || (plain[at++] & 0x0F) != MC_PATH_EXTRA_ACK || plainLen - at < 4) // the extra must be an ACK
+    out->pathLenByte = plain[at++];
+    const size_t pathBytes = MeshCoreNode::outPathBytes(out->pathLenByte);
+    if ((out->pathLenByte >> 6) == 3 || at + pathBytes >= plainLen || pathBytes > sizeof(out->path))
         return false;
-    *hashOut = readLe32(&plain[at]);
+    memcpy(out->path, &plain[at], pathBytes);
+    at += pathBytes;
+    // The extra is a RESPONSE, an ACK or the 0xFF filler; a text or request relabelled as a path return has another byte
+    // here (ZephCore 1.19.0, Mesh::onRecvPacket).
+    out->extraType = plain[at++];
+    if (out->extraType != MC_PAYLOAD_TYPE_RESPONSE && out->extraType != MC_PATH_EXTRA_ACK && out->extraType != PATH_EXTRA_NONE)
+        return false;
+    out->extraLen = (uint8_t)std::min(plainLen - at, sizeof(out->extra)); // may run on into zero padding
+    memcpy(out->extra, &plain[at], out->extraLen);
+    return true;
+}
+
+bool MeshCoreCompanion::PathReturn::ackHash(uint32_t *hash) const
+{
+    if (extraType != MC_PATH_EXTRA_ACK || extraLen < 4)
+        return false;
+    *hash = readLe32(extra);
     return true;
 }
 
@@ -379,14 +420,17 @@ uint32_t MeshCoreCompanion::ackHash(uint32_t timestamp, uint8_t flags, const cha
     return readLe32(digest);
 }
 
-size_t MeshCoreCompanion::encodeAck(uint32_t hash, uint8_t *out, size_t outCap)
+size_t MeshCoreCompanion::encodeAck(uint32_t hash, uint8_t *out, size_t outCap, const DirectRoute *route)
 {
-    if (!out || outCap < 6)
+    // BaseChatMesh: the hash, the attempt tail byte (none here) and a random byte, so the ACK of a repeated text is a frame
+    // of its own and not a duplicate the repeaters drop.
+    const size_t head = out ? writeRouteHeader(MC_PAYLOAD_TYPE_ACK, route, out, outCap) : 0;
+    if (head == 0 || head + ACK_LEN > outCap)
         return 0;
-    out[0] = MC_HEADER(MC_PAYLOAD_TYPE_ACK, MC_ROUTE_FLOOD);
-    out[1] = MeshCoreRepeater::ownFloodPathLenByte();
-    writeLe32(&out[2], hash);
-    return 6;
+    writeLe32(&out[head], hash);
+    out[head + 4] = 0;
+    out[head + 5] = (uint8_t)random(0, 256);
+    return head + ACK_LEN;
 }
 
 #endif // MESHTASTIC_ENABLE_MESHCORE_COMPANION

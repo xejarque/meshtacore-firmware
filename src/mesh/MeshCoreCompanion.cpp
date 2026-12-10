@@ -117,8 +117,8 @@ void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, i
     case MC_PAYLOAD_TYPE_ACK:
         handleAck(raw, len, info);
         break;
-    case MC_PAYLOAD_TYPE_PATH: // how MeshCore answers a flood, with the ACK inside
-        handlePathAck(raw, len, info);
+    case MC_PAYLOAD_TYPE_PATH: // how MeshCore answers a flood: the route back, often with the ACK inside
+        handlePathReturn(raw, len, info);
         break;
     case MC_PAYLOAD_TYPE_TRACE:
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -135,7 +135,7 @@ MeshCoreRx MeshCoreCompanion::storedRoute(const MeshCoreNode &n)
     if (n.hops() != MeshCoreNode::HOPS_UNKNOWN)
         return MeshCoreRx(n.hops(), n.snr, n.rssi);
     if (n.hasOutPath())
-        return MeshCoreRx::unmeasured(n.outPathLen);
+        return MeshCoreRx::unmeasured(n.outPathHops());
     return MeshCoreRx::unmeasured(MeshCoreRx().pathHashCount);
 }
 
@@ -508,29 +508,46 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
             noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
                            info.path_hash_count, info.route_type, snr, rssi);
 #endif
-        queueAck(ackHash(timestamp, flags, text, c->pub));
+        // A repeat of a text already received: the sender missed our ACK, so the route that carried it lets go.
+        const bool repeated = textRepeats.repeat(c->pub, timestamp);
+        if (repeated)
+            routeHold.release(c->pub);
+        acknowledgeText(*c, ackHash(timestamp, flags, text, c->pub), raw, info, repeated);
         return;
     }
     if (n > 0)
         macFails.fail(payload[1], now); // peers with this hash exist, and none wrote it
 }
 
-void MeshCoreCompanion::service()
+uint32_t MeshCoreCompanion::service()
 {
     concurrency::RecursiveLockGuard guard(lock);
     verifyDeferredAdvert();
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     checkTraceTimeout();
 #endif
+    RadioInterface *iface = router ? router->getRadioIface() : nullptr;
+    uint32_t nextDueMs = ACK_TIMEOUT_MS;
     for (auto &e : pending) {
-        if (e.used && !Throttle::isWithinTimespanMs(e.sentMs, ACK_TIMEOUT_MS)) {
-            e.used = false;
-            (e.group ? groupTimedOut : dmTimedOut)++;
-            // A relayed message stops here without a failure, as a Meshtastic one does once its relay has ACKed it.
-            if (!e.relayed)
-                reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
+        if (!e.used)
+            continue;
+        if (Throttle::isWithinTimespanMs(e.sentMs, e.waitMs)) {
+            const uint32_t left = e.waitMs - (millis() - e.sentMs);
+            nextDueMs = left < nextDueMs ? left : nextDueMs;
+            continue;
         }
+        if (!e.group) {
+            retryOrGiveUp(e, iface);
+            if (e.used && e.waitMs < nextDueMs)
+                nextDueMs = e.waitMs;
+            continue;
+        }
+        e.used = false;
+        groupTimedOut++;
+        if (!e.relayed)
+            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
     }
+    return nextDueMs;
 }
 
 void MeshCoreCompanion::noteTransmitted(const uint8_t *raw, size_t len)

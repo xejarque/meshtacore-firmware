@@ -95,7 +95,7 @@ bool RadioLibInterface::meshCoreTxAllowed()
     return meshCoreTxPossible() && meshCoreWithinDutyCycle();
 }
 
-bool RadioLibInterface::queueMeshCoreFrame(const uint8_t *bytes, size_t len)
+bool RadioLibInterface::queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs)
 {
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
     if (!bytes || len == 0 || len > MeshCoreRepeater::MAX_FRAME_LEN)
@@ -108,7 +108,7 @@ bool RadioLibInterface::queueMeshCoreFrame(const uint8_t *bytes, size_t len)
 
     // Our own text outranks every queued flood (it evicts the worst one when the queue is full) but never evicts
     // another frame of ours (advert, discover reply) or routed traffic.
-    if (!meshCoreRepeater.queueOwnFrame(bytes, len)) {
+    if (!meshCoreRepeater.queueOwnFrame(bytes, len, delayMs)) {
         LOG_WARN("MeshCore TX refused: the relay queue holds only own and routed frames");
         return false;
     }
@@ -120,6 +120,7 @@ bool RadioLibInterface::queueMeshCoreFrame(const uint8_t *bytes, size_t len)
 #else
     (void)bytes;
     (void)len;
+    (void)delayMs;
     return false;
 #endif
 }
@@ -449,7 +450,9 @@ uint32_t RadioLibInterface::meshCoreServiceTick()
         lastMeshCoreContactsSaveMs = millis();
     }
 
-    meshCoreCompanion.service();
+    const uint32_t dmNext = meshCoreCompanion.service();
+    if (dmNext < next)
+        next = dmNext;
 
     if (meshCoreContactsLoaded && Throttle::hasElapsed(lastMeshCoreNodeDbSyncMs, MESHCORE_NODEDB_SYNC_MS)) {
         meshCoreCompanion.syncWithNodeDB();
