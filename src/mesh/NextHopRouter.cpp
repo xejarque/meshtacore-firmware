@@ -12,6 +12,7 @@
 #include "modules/TrafficManagementModule.h"
 #endif
 #include "NodeDB.h"
+#include "modules/RepeatScalingModule.h"
 
 // Nexus: unified input-firewall gate for the shouldFilterReceived() retransmit
 // paths. These paths run BEFORE handleReceived()/dispatchReceived() so the
@@ -173,6 +174,8 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
             LOG_INFO("Fallback to flooding from relay_node=0x%x", p->relay_node);
             // Check if it's still in the Tx queue, if not, we have to relay it again
             if (!findInTxQueue(p->from, p->id)) {
+                ReceivedFrameScope frame(*this, p, true); // reprocessPacket() decodes p in place
+                // MESHTACORE: the Nexus firewall also applies to a reprocessed packet.
                 if (reprocessPacket(p) && !nexusFirewallDrops(*p))
                     perhapsRebroadcast(p);
             }
@@ -181,9 +184,12 @@ bool NextHopRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)
             // If repeated and not in Tx queue anymore, try relaying again, or if we are the destination, send the ACK again
             if (isRepeated) {
                 if (!findInTxQueue(p->from, p->id)) {
+                    ReceivedFrameScope frame(*this, p, true); // reprocessPacket() decodes p in place
+                    // MESHTACORE: the Nexus firewall also applies to a reprocessed packet.
                     if (reprocessPacket(p) && !isBlockedEventCoordinatePacket(p) && !nexusFirewallDrops(*p) &&
                         !perhapsRebroadcast(p) && isToUs(p) && p->want_ack) {
-                        sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, p->channel, 0);
+                        // A duplicate gets the answer the original got: the NAK if we refused it, else the ACK
+                        sendAckNak(refusalFor(getFrom(p), p->id), getFrom(p), p->id, p->channel, 0);
                     }
                 }
             } else if (!weWereNextHop) {
@@ -291,6 +297,7 @@ bool NextHopRouter::perhapsRebroadcast(const meshtastic_MeshPacket *p)
                     meshtastic_MeshPacket *tosend = packetPool.allocCopy(*p); // keep a copy because we will be sending it
                     if (!tosend)
                         return true;
+                    useReceivedPayload(tosend); // forward the ciphertext as received, without re-encoding it
                     LOG_INFO("Rebroadcast msg from %x", p->relay_node);
 
                     // If exhausting hops, force hop_limit = 0 regardless of other logic
@@ -311,6 +318,9 @@ bool NextHopRouter::perhapsRebroadcast(const meshtastic_MeshPacket *p)
                         (p->next_hop == NO_NEXT_HOP_PREFERENCE) ? FloodingRouter::send(tosend) : NextHopRouter::send(tosend);
                     if (res == ERRNO_SHOULD_RELEASE)
                         packetPool.release(tosend);
+                    // Duplicates arrive encrypted; keep the portnum, but only for a copy the queue took
+                    else if (res == ERRNO_OK && repeatScalingModule)
+                        repeatScalingModule->noteScheduled(p);
 
                     return true;
                 }
@@ -487,7 +497,11 @@ int32_t NextHopRouter::doRetransmissions()
         // Judged against the snapshot above, so one pass sees one instant and the 49.7 day wrap
         // can't stall retransmission.
         if (Throttle::deadlinePassedAt(now, p.nextTxMsec)) {
-            if (p.numRetransmissions == 0) {
+            if (iface && iface->findInTxQueue(getFrom(p.packet), p.packet->id)) {
+                // Previous attempt is still waiting in the radio TX queue; defer retry timer
+                // without enqueuing a duplicate copy, burning a retry attempt, or penalizing route health.
+                setNextTx(&p);
+            } else if (p.numRetransmissions == 0) {
                 if (isFromUs(p.packet)) {
                     LOG_DEBUG("Reliable send failed, return nak fr=0x%08x,to=0x%08x,id=0x%08x", p.packet->from, p.packet->to,
                               p.packet->id);
