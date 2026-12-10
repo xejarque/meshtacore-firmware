@@ -95,11 +95,12 @@ void test_full_hold_table_drops_the_least_recently_proven(void)
 void test_text_repeat_counts_once(void)
 {
     MeshCoreTextRepeats repeats;
-    TEST_ASSERT_FALSE(repeats.repeat(kBob, 100));
-    TEST_ASSERT_TRUE(repeats.repeat(kBob, 100));
-    TEST_ASSERT_FALSE(repeats.repeat(kBob, 100));
-    TEST_ASSERT_FALSE(repeats.repeat(kBob, 101));
-    TEST_ASSERT_FALSE(repeats.repeat(kAlice, 100));
+    using Copy = MeshCoreTextRepeats::Copy;
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::FirstRepeat);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::LaterRepeat);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 101) == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kAlice, 100) == Copy::New);
 }
 
 // Every attempt but the last goes over a known route; with none, all flood.

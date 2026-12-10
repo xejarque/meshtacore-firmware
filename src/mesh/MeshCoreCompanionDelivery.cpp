@@ -82,7 +82,7 @@ void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, mesh
     router->enqueueReceivedMessage(p);
 }
 
-MeshCoreCompanion::PendingAck *MeshCoreCompanion::addPending(uint32_t ackHash, uint32_t packetId, uint32_t contactNum, bool group)
+MeshCoreCompanion::PendingAck &MeshCoreCompanion::claimPendingSlot()
 {
     PendingAck *slot = nullptr;
     for (auto &e : pending) {
@@ -90,20 +90,14 @@ MeshCoreCompanion::PendingAck *MeshCoreCompanion::addPending(uint32_t ackHash, u
             slot = &e;
             break;
         }
-        if (!slot || (uint32_t)(millis() - e.sentMs) > (uint32_t)(millis() - slot->sentMs))
+        if (!slot || (uint32_t)(Time::getMillis() - e.sentMs) > (uint32_t)(Time::getMillis() - slot->sentMs))
             slot = &e; // the oldest one gives way
     }
     if (slot->used && !slot->relayed)
         reportDelivery(slot->contactNum, slot->packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
 
     *slot = PendingAck();
-    slot->ackHashes[0] = ackHash;
-    slot->packetId = packetId;
-    slot->contactNum = contactNum;
-    slot->sentMs = millis();
-    slot->group = group;
-    slot->used = true;
-    return slot;
+    return *slot;
 }
 
 bool MeshCoreCompanion::trackGroupText(const uint8_t *frame, size_t len, uint32_t packetId, uint8_t channel)
@@ -113,7 +107,13 @@ bool MeshCoreCompanion::trackGroupText(const uint8_t *frame, size_t len, uint32_
     if (!frame || !MeshCoreRepeater::parse(frame, len, &info))
         return false;
     const uint32_t hash = MeshCoreRepeater::hashFrame(frame, len, info);
-    addPending(hash, packetId, PSEUDO_NODE_NUM, true);
+    PendingAck &e = claimPendingSlot();
+    e.ackHashes[0] = hash;
+    e.packetId = packetId;
+    e.contactNum = PSEUDO_NODE_NUM;
+    e.sentMs = Time::getMillis();
+    e.group = true;
+    e.used = true;
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     noteSentText(packetId, hash, nodeDB->getNodeNum(), channel);
 #endif
@@ -140,18 +140,21 @@ bool MeshCoreCompanion::sendDirectText(uint32_t nodeNum, uint32_t packetId, cons
     if (!c || !iface || now == 0 || !text || !secretFor(*c))
         return false;
 
-    PendingAck *slot = addPending(0, packetId, nodeNum);
+    // Queued before a slot is claimed: a message that cannot be sent must not push an older one out.
+    PendingAck draft;
+    draft.packetId = packetId;
+    draft.contactNum = nodeNum;
+    draft.used = true;
     // The ACK hashes the text as the peer will read it, so cut it the way encodeDirectText does.
     const size_t cutLen = utf8PrefixLen(text, MAX_TEXT_LEN);
-    memcpy(slot->text, text, cutLen);
-    slot->text[cutLen] = 0;
-    slot->timestamp = nextTxTimestamp(now);
-    if (!sendAttempt(*slot, iface)) {
-        slot->used = false;
+    memcpy(draft.text, text, cutLen);
+    draft.text[cutLen] = 0;
+    draft.timestamp = nextTxTimestamp(now);
+    if (!sendAttempt(draft, iface))
         return false;
-    }
+    claimPendingSlot() = draft;
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
-    noteSentText(packetId, slot->frameHash, nodeDB->getNodeNum(), HeardPath::DIRECT_CHANNEL);
+    noteSentText(packetId, draft.frameHash, nodeDB->getNodeNum(), HeardPath::DIRECT_CHANNEL);
 #endif
     nodes.touch(c);
     nodes.noteDirectMessage(c);
@@ -186,7 +189,8 @@ bool MeshCoreCompanion::sendAttempt(PendingAck &e, RadioInterface *iface)
     e.frameHash = MeshCoreRepeater::hashFrame(frame, frameLen, info);
     e.routeFp = e.direct ? routeFingerprint(*c) : 0;
     e.waitMs = e.direct ? MeshCoreDmRetry::directTimeoutMs(airtimeMs, c->outPathLen) : MeshCoreDmRetry::floodTimeoutMs(airtimeMs);
-    e.sentMs = millis();
+    e.sentMs = Time::getMillis();
+    e.queued = true;
     LOG_DEBUG("MeshCore DM to %s, attempt %u %s, wait %u ms", c->name, (unsigned)e.attempt + 1, e.direct ? "direct" : "flood",
               (unsigned)e.waitMs);
     return true;
@@ -265,16 +269,27 @@ void MeshCoreCompanion::handlePathReturn(const uint8_t *raw, size_t len, const M
     if (payload[0] != identityPub[0])
         return;
 
+    const uint32_t frameHash = MeshCoreRepeater::hashFrame(raw, len, info);
+    if (wasRecentlySeen(frameHash)) {
+        rxDup++; // a later flood copy: the first one's route stands, and it has been answered
+        return;
+    }
+
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const uint32_t now = millis();
     const size_t n =
         macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    bool tried = false;
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode &c = *candidates[i];
         PathReturn pr;
         const uint8_t *secret = c.type == MeshCoreNode::CHAT ? secretFor(c) : nullptr;
-        if (!secret || !decodePathReturn(secret, raw, len, info, &pr))
+        if (!secret)
             continue;
+        tried = true;
+        if (!decodePathReturn(secret, raw, len, info, &pr))
+            continue;
+        rememberFrame(frameHash);
         learnRoute(c, pr);
         uint32_t hash = 0;
         if (pr.ackHash(&hash))
@@ -286,8 +301,8 @@ void MeshCoreCompanion::handlePathReturn(const uint8_t *raw, size_t len, const M
         }
         return;
     }
-    if (n > 0)
-        macFails.fail(payload[1], now);
+    if (tried)
+        noteUnreadableDatagram(payload[1], frameHash, now);
 }
 
 void MeshCoreCompanion::handleAck(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info)

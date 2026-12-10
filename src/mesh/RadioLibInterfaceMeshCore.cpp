@@ -185,6 +185,35 @@ class MeshCoreAdvertThread : public concurrency::OSThread
 // The settings file is the whole MeshCoreConfig image. A missing or unreadable file reads as false and changes nothing.
 static const char *meshCoreConfigPath = "/prefs/meshcore_config.bin";
 
+/// The MeshCore settings a build bakes in, over whatever c holds. A value outside the range the commands accept is
+/// ignored (0 = built-in).
+static void applyFactoryUserPrefs(MeshCoreConfig &c)
+{
+    (void)c; // a build without USERPREFS bakes nothing in
+#ifdef USERPREFS_MESHCORE_RELAY_MODE
+    c.relay = (MeshCoreConfig::RelayMode)USERPREFS_MESHCORE_RELAY_MODE;
+#endif
+#ifdef USERPREFS_MESHCORE_ADVERT_HOURS
+    c.advertHours = USERPREFS_MESHCORE_ADVERT_HOURS;
+#endif
+#ifdef USERPREFS_MESHCORE_PATH_HASH_SIZE
+    if (MeshCoreConfig::validPathHashSize(USERPREFS_MESHCORE_PATH_HASH_SIZE))
+        c.pathHashSize = USERPREFS_MESHCORE_PATH_HASH_SIZE;
+#endif
+#ifdef USERPREFS_MESHCORE_FLOOD_MAX
+    if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX))
+        c.floodMax = USERPREFS_MESHCORE_FLOOD_MAX;
+#endif
+#ifdef USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED
+    if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED))
+        c.floodMaxUnscoped = USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED;
+#endif
+#ifdef USERPREFS_MESHCORE_FLOOD_MAX_ADVERT
+    if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX_ADVERT))
+        c.floodMaxAdvert = USERPREFS_MESHCORE_FLOOD_MAX_ADVERT;
+#endif
+}
+
 static bool loadMeshCoreConfigImage(MeshCoreConfig *out)
 {
 #ifdef FSCom
@@ -528,29 +557,9 @@ void RadioLibInterface::reloadMeshCoreConfig()
     reloadMeshCoreRegions();
     MeshCoreConfig loaded;
     if (!loadMeshCoreConfigImage(&loaded)) {
+        applyFactoryUserPrefs(meshCoreConfig);
 #ifdef USERPREFS_MESHCORE_RELAY_MODE
-        meshCoreConfig.relay = (MeshCoreConfig::RelayMode)USERPREFS_MESHCORE_RELAY_MODE;
         meshCoreRepeater.setRelayMode(meshCoreConfig.relay);
-#endif
-#ifdef USERPREFS_MESHCORE_ADVERT_HOURS
-        meshCoreConfig.advertHours = USERPREFS_MESHCORE_ADVERT_HOURS;
-#endif
-        // Path hash size and flood depth limits: a value outside the range the commands accept is ignored (0 = built-in).
-#ifdef USERPREFS_MESHCORE_PATH_HASH_SIZE
-        if (MeshCoreConfig::validPathHashSize(USERPREFS_MESHCORE_PATH_HASH_SIZE))
-            meshCoreConfig.pathHashSize = USERPREFS_MESHCORE_PATH_HASH_SIZE;
-#endif
-#ifdef USERPREFS_MESHCORE_FLOOD_MAX
-        if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX))
-            meshCoreConfig.floodMax = USERPREFS_MESHCORE_FLOOD_MAX;
-#endif
-#ifdef USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED
-        if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED))
-            meshCoreConfig.floodMaxUnscoped = USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED;
-#endif
-#ifdef USERPREFS_MESHCORE_FLOOD_MAX_ADVERT
-        if (MeshCoreConfig::validFloodMax(USERPREFS_MESHCORE_FLOOD_MAX_ADVERT))
-            meshCoreConfig.floodMaxAdvert = USERPREFS_MESHCORE_FLOOD_MAX_ADVERT;
 #endif
 #if defined(USERPREFS_MESHCORE_PATH_HASH_SIZE) || defined(USERPREFS_MESHCORE_FLOOD_MAX) ||                                      \
     defined(USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED) || defined(USERPREFS_MESHCORE_FLOOD_MAX_ADVERT)
@@ -731,8 +740,14 @@ size_t RadioLibInterface::formatMeshCoreCadStatus(char *buf, size_t len)
     return meshCoreCad.formatStatus(buf, len);
 }
 
+/// How often the adaptive CAD looks whether LoRa is back while the alternate modem is on.
+static constexpr uint32_t MESHCORE_CAD_ALT_MODEM_RECHECK_MS = 60000;
+
 uint32_t RadioLibInterface::meshCoreCadTick()
 {
+    // On FSK/FLRC a LoRa CAD verdict means nothing: nothing is sampled or learnt until LoRa is back.
+    if (altModemActive())
+        return MESHCORE_CAD_ALT_MODEM_RECHECK_MS;
     const uint8_t base = meshCoreCadBasePeak();
     if (base != meshCoreCadBaseSeen) {
         const uint8_t previous = meshCoreCadBaseSeen;
@@ -761,9 +776,11 @@ void RadioLibInterface::persistMeshCoreCadOffset(int8_t offset, uint8_t base)
 {
     meshCoreConfig.cadOffset = offset;
     meshCoreConfig.cadBase = base;
-    // Only the learnt values go to flash: settings changed without SAVE stay unsaved.
+    // Only the learnt values go to flash: settings changed without SAVE stay unsaved. With no file yet, the one created
+    // must hold the factory settings, or it would hide them from the next boot.
     MeshCoreConfig stored;
-    (void)loadMeshCoreConfigImage(&stored);
+    if (!loadMeshCoreConfigImage(&stored))
+        applyFactoryUserPrefs(stored);
     stored.cadOffset = offset;
     stored.cadBase = base;
     if (!saveMeshCoreConfigImage(stored))
@@ -1177,13 +1194,23 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
             startReceive(); // the failed scan left the radio in standby
         return;
     }
-    // The scan can dispatch a pending radio event (setStandby) that starts a Meshtastic TX: leave that one alone.
+    // A clear scan leaves the radio in standby, ready to transmit. A forced send skips the scan, so it leaves RX here.
+    if (forced)
+        setStandby();
+    // The scan or the standby can dispatch a pending radio event that starts a Meshtastic TX: leave that one alone.
     if (isSending())
         return;
     if (!sendRawFrame(frame, len)) {
-        startReceive(); // the channel scan left the radio in standby
+        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        startReceive(); // the radio is in standby
         return;
     }
+#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    if (own) {
+        meshCoreCompanion.noteOnAir(frame, len);
+        wakeMeshCoreRelay(); // its ACK wait may be shorter than the thread's current sleep
+    }
+#endif
     channel.onSent(now, forced);
     if (forced)
         LOG_WARN("MeshCore TX without listen-before-talk: cad.ceiling after %us held back", (unsigned)channel.getCeilingSecs());

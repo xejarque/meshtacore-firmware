@@ -798,6 +798,15 @@ void MeshCoreRepeater::discardUnsent(int index)
     txDropped++;
 }
 
+uint32_t MeshCoreRepeater::relayLifetimeMs(const QueuedFrame &f) const
+{
+    const uint32_t ceilingMs = (uint32_t)channel.getCeilingSecs() * 1000U;
+    if (f.lbtSinceMs == 0 || ceilingMs == 0)
+        return DUPE_WINDOW_MS;
+    const uint32_t forcedSendByMs = (f.lbtSinceMs - f.firstSeenMs) + ceilingMs + CEILING_SEND_GRACE_MS;
+    return forcedSendByMs > DUPE_WINDOW_MS ? forcedSendByMs : DUPE_WINDOW_MS;
+}
+
 void MeshCoreRepeater::expireStale()
 {
     for (size_t i = 0; i < QUEUE_SIZE; i++) {
@@ -805,7 +814,7 @@ void MeshCoreRepeater::expireStale()
         if (f.len == 0)
             continue;
         if (!f.own) {
-            if (!Throttle::isWithinTimespanMs(f.firstSeenMs, DUPE_WINDOW_MS))
+            if (!Throttle::isWithinTimespanMs(f.firstSeenMs, relayLifetimeMs(f)))
                 discardUnsent((int)i);
             continue;
         }

@@ -884,6 +884,31 @@ void test_expired_relay_is_forgotten()
     TEST_ASSERT_EQUAL_UINT32(dupBefore, repeater.rxDup);
 }
 
+// cad.ceiling (15 s by default) is longer than the dupe window: a flood a busy channel refused must still be queued when
+// the ceiling lets it out.
+void test_refused_relay_outlives_the_dupe_window_until_its_ceiling()
+{
+    MeshCoreRepeater repeater;
+    uint8_t refused[64];
+    const size_t refusedLen = makeFloodFrame(refused, kTxtMsg, 2, 1, 0x10, 0x10);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    Time::advanceTestMillis(1000);
+    uint8_t out[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(repeater.takePendingFrame(out, sizeof(out)) > 0);
+    repeater.notePendingRefused(Time::getMillis());
+
+    Time::advanceTestMillis(15000); // the ceiling is reached
+    uint8_t other[64];
+    const size_t otherLen = makeFloodFrame(other, kTxtMsg, 2, 1, 0x10, 0x20);
+    repeater.handleReceivedFrame(other, otherLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
+
+    Time::advanceTestMillis(MeshCoreRepeater::CEILING_SEND_GRACE_MS + 1000);
+    const size_t thirdLen = makeFloodFrame(other, kTxtMsg, 2, 1, 0x10, 0x30);
+    repeater.handleReceivedFrame(other, thirdLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.txDropped); // only the refused one: the second is inside its own window
+}
+
 // An own frame held back past its due time (duty cycle, busy channel) is not kept for ever: a queue full of them would leave
 // no slot to relay in. It goes after OWN_EXPIRY_MS, the next time a frame is heard; before that it stays.
 void test_stale_own_frame_is_dropped_after_the_own_expiry()
@@ -2289,6 +2314,7 @@ void setup()
     RUN_TEST(test_relay_deadline_survives_millis_wrap);
     RUN_TEST(test_stale_pending_relay_is_dropped_for_new_frame);
     RUN_TEST(test_expired_relay_is_forgotten);
+    RUN_TEST(test_refused_relay_outlives_the_dupe_window_until_its_ceiling);
     RUN_TEST(test_stale_own_frame_is_dropped_after_the_own_expiry);
     RUN_TEST(test_dropped_pending_frame_is_forgotten_and_not_a_contention_sample);
     RUN_TEST(test_take_pending_frame_copies_without_clearing);

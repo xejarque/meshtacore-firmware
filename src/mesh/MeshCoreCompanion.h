@@ -477,6 +477,8 @@ class MeshCoreCompanion
 
     /// Mark one of our own transmitted frames seen, so hearing it back does not inject it.
     void noteTransmitted(const uint8_t *raw, size_t len);
+    /// The radio started sending this frame: a direct message's wait for its ACK starts here.
+    void noteOnAir(const uint8_t *raw, size_t len);
 
     uint32_t rxSeen = 0, rxDecoded = 0, rxDup = 0, rxIgnored = 0, txSent = 0;
     uint32_t contactsLearned = 0, dmRx = 0, dmTx = 0, dmAcked = 0, dmTimedOut = 0, groupEchoed = 0, groupTimedOut = 0;
@@ -528,6 +530,7 @@ class MeshCoreCompanion
         bool group = false;   // a channel text waiting to be heard back, not a direct message waiting for an ACK
         bool relayed = false; // a repeater re-flooded it: the client has been told, the ACK is still awaited
         bool direct = false;  // this attempt went over the contact's route
+        bool queued = false;  // this attempt has not gone on air yet, so its wait has not started
         char text[MAX_TEXT_LEN + 1] = {}; // a direct text, cut as sent, for the next attempt
     };
     static constexpr size_t PENDING_ACKS = 8;
@@ -546,6 +549,8 @@ class MeshCoreCompanion
                           float freqErr);
     void handleAck(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info);
     void handlePathReturn(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info);
+    /// A datagram for us that no contact with its source hash could read: it counts once against that hash.
+    void noteUnreadableDatagram(uint8_t srcHash, uint32_t frameHash, uint32_t nowMs);
     /// BaseChatMesh::onContactPathRecv: take the route a path return brings, unless the stored one has delivered (RouteHold).
     void learnRoute(MeshCoreNode &c, const PathReturn &pr);
     /// Answer a text: a flooded one with a path return carrying the ACK, a repeat with a flooded ACK, else the ACK over our
@@ -646,7 +651,8 @@ class MeshCoreCompanion
     }
     /// Tell the client how a direct message ended, as if the contact itself had answered. relayNode >= 0 marks a relay.
     void reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode = -1);
-    PendingAck *addPending(uint32_t ackHash, uint32_t packetId, uint32_t contactNum, bool group = false);
+    /// An empty slot to wait in; when all are taken the oldest one gives way and is reported failed.
+    PendingAck &claimPendingSlot();
     /// A repeater re-flooded the channel text with this frame hash: report it delivered.
     void settleEcho(uint32_t hash);
     void announcePosition(uint32_t nodeNum, int32_t latitudeI, int32_t longitudeI, const MeshCoreRx &rx);

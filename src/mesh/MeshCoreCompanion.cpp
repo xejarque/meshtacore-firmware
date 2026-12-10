@@ -485,13 +485,17 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     const uint32_t now = millis();
     const size_t n =
         macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    bool tried = false;
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode *c = candidates[i];
         char text[MAX_TEXT_LEN + 1];
         uint32_t timestamp = 0;
         uint8_t flags = 0;
         const uint8_t *secret = c->type == MeshCoreNode::CHAT ? secretFor(*c) : nullptr;
-        if (!secret || !decodeDirectText(secret, raw, len, info, text, sizeof(text), &timestamp, &flags))
+        if (!secret)
+            continue;
+        tried = true;
+        if (!decodeDirectText(secret, raw, len, info, text, sizeof(text), &timestamp, &flags))
             continue;
 
         rememberFrame(hash);
@@ -501,23 +505,34 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         c->lastHeard = getTime(false);
         nodes.touch(c);
         nodes.noteDirectMessage(c);
-        dmRx++;
-        LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
-        const uint32_t packetId = injectDirectText(*c, text, info, snr, rssi, freqErr);
+        // Another attempt at a text already received: the client has it, so it is only acknowledged again.
+        const MeshCoreTextRepeats::Copy copy = textRepeats.note(c->pub, timestamp);
+        if (copy == MeshCoreTextRepeats::Copy::New) {
+            dmRx++;
+            LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
+            const uint32_t packetId = injectDirectText(*c, text, info, snr, rssi, freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
-        if (packetId)
-            noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
-                           info.path_hash_count, info.route_type, snr, rssi);
+            if (packetId)
+                noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
+                               info.path_hash_count, info.route_type, snr, rssi);
 #endif
-        // A repeat of a text already received: the sender missed our ACK, so the route that carried it lets go.
-        const bool repeated = textRepeats.repeat(c->pub, timestamp);
-        if (repeated)
+        }
+        // The first repeat means the sender missed our ACK, so the route that carried it lets go.
+        const bool ackWasLost = copy == MeshCoreTextRepeats::Copy::FirstRepeat;
+        if (ackWasLost)
             routeHold.release(c->pub);
-        acknowledgeText(*c, ackHash(timestamp, flags, text, c->pub), raw, info, repeated);
+        acknowledgeText(*c, ackHash(timestamp, flags, text, c->pub), raw, info, ackWasLost);
         return;
     }
-    if (n > 0)
-        macFails.fail(payload[1], now); // peers with this hash exist, and none wrote it
+    if (tried)
+        noteUnreadableDatagram(payload[1], hash, now);
+}
+
+void MeshCoreCompanion::noteUnreadableDatagram(uint8_t srcHash, uint32_t frameHash, uint32_t nowMs)
+{
+    // Remembered, so the other flood copies of this one datagram do not spend the source hash's budget too.
+    rememberFrame(frameHash);
+    macFails.fail(srcHash, nowMs);
 }
 
 uint32_t MeshCoreCompanion::service()
@@ -532,8 +547,9 @@ uint32_t MeshCoreCompanion::service()
     for (auto &e : pending) {
         if (!e.used)
             continue;
-        if (Throttle::isWithinTimespanMs(e.sentMs, e.waitMs)) {
-            const uint32_t left = e.waitMs - (millis() - e.sentMs);
+        const uint32_t waitMs = e.queued ? MeshCoreRepeater::OWN_EXPIRY_MS : e.waitMs;
+        if (Throttle::isWithinTimespanMs(e.sentMs, waitMs)) {
+            const uint32_t left = waitMs - (Time::getMillis() - e.sentMs);
             nextDueMs = left < nextDueMs ? left : nextDueMs;
             continue;
         }
@@ -549,6 +565,21 @@ uint32_t MeshCoreCompanion::service()
             reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
     }
     return nextDueMs;
+}
+
+void MeshCoreCompanion::noteOnAir(const uint8_t *raw, size_t len)
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    MeshCoreRepeater::FrameInfo info;
+    if (!raw || !MeshCoreRepeater::parse(raw, len, &info))
+        return;
+    const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
+    for (auto &e : pending) {
+        if (e.used && e.queued && e.frameHash == hash) {
+            e.queued = false;
+            e.sentMs = Time::getMillis(); // the wait for the ACK starts now, not when the frame was queued
+        }
+    }
 }
 
 void MeshCoreCompanion::noteTransmitted(const uint8_t *raw, size_t len)

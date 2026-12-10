@@ -143,6 +143,26 @@ reintentos y los ACK de 6 bytes hacen que la entrega con un contacto MeshCore re
 | Forwarder de dos radios, OTA, placas, multicliente, e-paper | No forman parte de este firmware |
 | Clock slew (ADR 0013) | Decisión: MeshCore y Meshtastic comparten un solo reloj, el de Meshtastic. Ver _Límites_ |
 
+### 8. Arreglos tras el code review de la PR
+
+El code review (nivel alto) encontró 10 fallos. Todos están corregidos:
+
+| Fallo | Arreglo |
+| --- | --- |
+| Un envío forzado por `cad.ceiling` transmitía con la radio en RX | Se pasa a standby antes de transmitir |
+| El CAD adaptativo, sin config guardada, creaba una que tapaba los `USERPREFS` | La config nueva parte de los valores de fábrica |
+| Cada copia por flood de un path return se aprendía y respondía otra vez | Solo cuenta la primera |
+| Un DM reintentado aparecía 2-3 veces en la app | Los reintentos solo se vuelven a confirmar con ACK |
+| Si fallaba el arranque del TX, el relé reintentaba cada milisegundo | Espera un slot |
+| Un flood retenido caducaba a los 10 s, antes que el `cad.ceiling` de 15 s | Se conserva hasta que el techo ha podido sacarlo |
+| Las copias de un solo mensaje ilegible bloqueaban a un contacto 5 minutos | Cada mensaje cuenta una vez |
+| El CAD adaptativo seguía aprendiendo en FSK/FLRC | Se detiene mientras el modem alternativo está activo |
+| Un DM que no se podía encolar hacía fallar a otro más antiguo | El hueco se ocupa solo si se encola |
+| La espera del ACK empezaba al encolar, no al transmitir | Empieza cuando el frame sale al aire |
+
+Los arreglos de companion y repetidor tienen test. Los tres que dependen de la radio real (standby en el envío
+forzado, espera tras un TX fallido y pausa del CAD en FSK/FLRC) y el de `USERPREFS` no tienen test nativo.
+
 ## Por qué no rompe nada
 
 ### El tráfico Meshtastic no cambia

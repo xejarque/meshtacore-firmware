@@ -163,6 +163,13 @@ class MeshCoreRepeater
     /** The relay's listen-before-talk state: hold, reception ends, streak and counters. */
     MeshCoreChannelAccess &channelAccess() { return channel; }
 
+    // How long past its cad.ceiling a refused flood is still kept, so the forced send gets its turn.
+    static constexpr uint32_t CEILING_SEND_GRACE_MS = 2000;
+
+    // An own frame (advert, reply) that has waited this long past its due time, held back by the duty cycle or a busy channel,
+    // is dropped: it is stale by then, and a queue full of them would leave no slot for relaying.
+    static constexpr uint32_t OWN_EXPIRY_MS = 10UL * 60 * 1000;
+
     /** twin.guard: damaged copies of a flood already forwarded are not flooded again (default on). */
     void setTwinGuard(bool on) { twinGuardOn = on; }
     bool getTwinGuard() const { return twinGuardOn; }
@@ -445,9 +452,6 @@ class MeshCoreRepeater
 
     // A flood that has waited this long for its turn is dropped: its copies have long reached everyone who forwards it.
     static constexpr uint32_t DUPE_WINDOW_MS = 10000;
-    // An own frame (advert, reply) that has waited this long past its due time, held back by the duty cycle or a busy channel,
-    // is dropped: it is stale by then, and a queue full of them would leave no slot for relaying.
-    static constexpr uint32_t OWN_EXPIRY_MS = 10UL * 60 * 1000;
 
     // Queue order: routed traffic first, then our own frames, then floods by hop count (fewest first, as ZephCore).
     static constexpr uint8_t PRIORITY_DIRECT = 0;
@@ -566,6 +570,8 @@ class MeshCoreRepeater
     void discardUnsent(int index);
     /** Index of the frame takePendingFrame() picked (or would pick), -1 if it is gone from the queue. */
     int selectedIndex() const;
+    /** How long a queued relay may wait: the dupe window, stretched for one cad.ceiling is about to force out. */
+    uint32_t relayLifetimeMs(const QueuedFrame &f) const;
     /** Drop floods that waited longer than a copy of them could still matter (they were never forwarded). */
     void expireStale();
 };

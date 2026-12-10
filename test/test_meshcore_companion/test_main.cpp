@@ -999,13 +999,14 @@ class CaptureRadio : public RadioInterface
         frameLen = len;
         lastDelayMs = delayMs;
         framesQueued++;
-        return true;
+        return !refuses;
     }
 
     uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
     size_t frameLen = 0;
     uint32_t lastDelayMs = 0;
     size_t framesQueued = 0;
+    bool refuses = false; // as over the duty cycle
 };
 
 // Our identity (kSeedA) with one contact, Bob (kSeedB), who has a key. Swaps in a node DB and a capturing router for the test.
@@ -1091,8 +1092,9 @@ void test_direct_relay_echo_reports_relayed_then_delivered(void)
 // Lets the wait of the attempt on air run out, and the companion act on it.
 static void letAttemptExpire(DirectSetup &s)
 {
+    s.c.noteOnAir(s.radio.frame, s.radio.frameLen);
     // CaptureRadio: 100 ms of airtime. Past the longest wait any route of 63 hops could have: one attempt at a time ends.
-    Time::setTestMillis(millis() + MeshCoreDmRetry::directTimeoutMs(100, 63) + 1);
+    Time::setTestMillis(Time::getMillis() + MeshCoreDmRetry::directTimeoutMs(100, 63) + 1);
     s.c.service();
 }
 
@@ -1364,6 +1366,92 @@ void test_six_byte_ack_settles_the_message(void)
     hear(s.c, ack, sizeof(ack), 0, 0);
     TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
     TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
+}
+
+// Bob's second and third attempts at one text only need our ACK again: the client has the message already.
+void test_retried_direct_text_reaches_the_client_once(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    for (uint8_t attempt = 0; attempt < 3; attempt++) {
+        const size_t queued = s.radio.framesQueued;
+        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola",
+                                                               frame, sizeof(frame), nullptr, nullptr);
+        hear(s.c, frame, len, 0, 0);
+        TEST_ASSERT_EQUAL_UINT(queued + 1, s.radio.framesQueued); // every attempt is acknowledged
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, s.c.dmRx);
+    size_t texts = 0;
+    for (const meshtastic_MeshPacket &p : s.capture.received)
+        texts += p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
+    TEST_ASSERT_EQUAL_UINT(1, texts);
+}
+
+// One flooded path return arrives once per repeater: only the first copy is learnt and answered.
+void test_copies_of_a_path_return_are_answered_once(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const uint8_t hops[] = {0x11};
+    const size_t len =
+        MeshCoreCompanion::encodePathReturn(secret, s.pubA[0], s.pubB[0], hops, 1, 0, nullptr, 0, nullptr, frame, sizeof(frame));
+    hear(s.c, frame, len, 0, 0);
+    hear(s.c, frame, len, 0, 0);
+    TEST_ASSERT_EQUAL_UINT(1, s.radio.framesQueued);
+}
+
+// The flood copies of one datagram we cannot read cost its source hash one failure, so Bob, who shares that hash, is
+// still heard.
+void test_copies_of_one_unreadable_datagram_do_not_block_its_source_hash(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    uint8_t wrong[32] = {1};
+    const size_t foreignLen = MeshCoreCompanion::encodeDirectText(wrong, s.pubA[0], s.pubB[0], 1700000001, 0, "ajeno", frame,
+                                                                  sizeof(frame), nullptr, nullptr);
+    for (uint8_t copy = 0; copy < MeshCoreMacFailThrottle::BUDGET; copy++)
+        hear(s.c, frame, foreignLen, 0, 0);
+
+    const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000002, 0, "hola", frame,
+                                                           sizeof(frame), nullptr, nullptr);
+    hear(s.c, frame, len, 0, 0);
+    TEST_ASSERT_EQUAL_UINT32(1, s.c.dmRx);
+}
+
+// A message the radio refuses must not cost an older one its place: with every slot taken, nothing is reported failed.
+void test_refused_direct_message_evicts_no_pending_one(void)
+{
+    DirectSetup s;
+    for (uint32_t id = 1; id <= 8; id++)
+        TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, id, "hola", 1700000000, &s.radio));
+    s.radio.refuses = true;
+    TEST_ASSERT_FALSE(s.c.sendDirectText(s.bobNum, 9, "hola", 1700000000, &s.radio));
+    TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+}
+
+// The wait for an ACK starts when the frame goes on air: while listen-before-talk holds it, no retry is queued.
+void test_direct_message_waits_for_its_ack_from_when_it_is_on_air(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    const uint32_t longPastTheWait = MeshCoreDmRetry::directTimeoutMs(100, 63) + 1;
+    Time::setTestMillis(Time::getMillis() + longPastTheWait);
+    s.c.service();
+    TEST_ASSERT_EQUAL_UINT(1, s.radio.framesQueued);
+
+    s.c.noteOnAir(s.radio.frame, s.radio.frameLen);
+    s.c.service();
+    TEST_ASSERT_EQUAL_UINT(1, s.radio.framesQueued);
+    Time::setTestMillis(Time::getMillis() + longPastTheWait);
+    s.c.service();
+    TEST_ASSERT_EQUAL_UINT(2, s.radio.framesQueued);
 }
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -3286,6 +3374,11 @@ void setup()
     RUN_TEST(test_repeated_direct_text_floods_its_ack);
     RUN_TEST(test_flooded_ack_over_a_known_route_resends_our_path);
     RUN_TEST(test_six_byte_ack_settles_the_message);
+    RUN_TEST(test_retried_direct_text_reaches_the_client_once);
+    RUN_TEST(test_copies_of_a_path_return_are_answered_once);
+    RUN_TEST(test_copies_of_one_unreadable_datagram_do_not_block_its_source_hash);
+    RUN_TEST(test_refused_direct_message_evicts_no_pending_one);
+    RUN_TEST(test_direct_message_waits_for_its_ack_from_when_it_is_on_air);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);
     RUN_TEST(test_heard_routes_keep_the_shortest_per_text);

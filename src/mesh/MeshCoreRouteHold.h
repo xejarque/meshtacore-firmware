@@ -107,15 +107,18 @@ class MeshCoreTextRepeats
     static constexpr int SLOTS = 8;
     static constexpr int KEY_LEN = 6;
 
-    /// Records a received text; true for the first repeat of a text already received, false otherwise.
-    bool repeat(const uint8_t *key, uint32_t timestamp)
+    /// What a received text is: a new one, the first time it comes again, or any time after that.
+    enum class Copy : uint8_t { New, FirstRepeat, LaterRepeat };
+
+    /// Records a received text and says which copy of it this is.
+    Copy note(const uint8_t *key, uint32_t timestamp)
     {
         for (auto &s : slots) {
             if (s.state != FREE && s.timestamp == timestamp && memcmp(s.key, key, KEY_LEN) == 0) {
                 if (s.state != SEEN)
-                    return false;
+                    return Copy::LaterRepeat;
                 s.state = REPEATED;
-                return true;
+                return Copy::FirstRepeat;
             }
         }
         Slot &s = slots[next];
@@ -123,7 +126,7 @@ class MeshCoreTextRepeats
         memcpy(s.key, key, KEY_LEN);
         s.timestamp = timestamp;
         s.state = SEEN;
-        return false;
+        return Copy::New;
     }
 
   private:

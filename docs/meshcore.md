@@ -148,7 +148,7 @@ The queue holds 8 frames. Priority order:
 2. our own frames (ADVERT, discovery reply, client text, ACK, path return);
 3. other floods, ordered by hop count, fewest hops first.
 
-When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten.
+When the queue is full, a new frame may evict the worst queued flood if it ranks above it. Routed traffic and our own frames are never evicted; a new own frame can evict a flood, but never another own frame. A flood that has waited longer than 10 s without going out is dropped and its hash forgotten; one a busy channel has refused is kept until `cad.ceiling` has had its chance to force it out.
 
 Channel access is ZephCore's dispatcher (`MeshCoreChannelAccess`):
 
@@ -348,15 +348,15 @@ text
 
 The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags || text || sender public key)`. A MeshCore peer answers a flood with a `PATH` frame that carries the route back and the ACK, and a direct message with a plain `ACK` frame. MeshCore's ACK is 6 bytes (the hash, an attempt byte and a random byte); any ACK of at least 4 bytes is read.
 
-**Attempts.** In MeshCore the app sends a message again; the Meshtastic app does not, so the companion does it the way the MeshCore app does (`MeshCoreDmRetry`): up to 3 attempts with the same timestamp and the attempt number in the flags. While a route is known, the first two go over it and the last floods, after the route is forgotten. With no route, all three flood. Each attempt waits `500 + 24 x airtime` ms for a flood (ZephCore 1.19.0; MeshCore waits 16 airtimes) or `500 + (6 x airtime + 250) x (hops + 1)` ms over a route. An ACK of any attempt reports `Routing` success. A message a repeater was heard relaying stops quietly after the last attempt; any other reports `MAX_RETRANSMIT`. If the pending table is full, the oldest entry is resolved the same way.
+**Attempts.** In MeshCore the app sends a message again; the Meshtastic app does not, so the companion does it the way the MeshCore app does (`MeshCoreDmRetry`): up to 3 attempts with the same timestamp and the attempt number in the flags. While a route is known, the first two go over it and the last floods, after the route is forgotten. With no route, all three flood. Each attempt waits, counted from when its frame goes on air, `500 + 24 x airtime` ms for a flood (ZephCore 1.19.0; MeshCore waits 16 airtimes) or `500 + (6 x airtime + 250) x (hops + 1)` ms over a route. An ACK of any attempt reports `Routing` success. A message a repeater was heard relaying stops quietly after the last attempt; any other reports `MAX_RETRANSMIT`. If the pending table is full, the oldest entry is resolved the same way.
 
 **Routes.** A path return from a contact teaches the route to it (`outPath`, saved with the contact). As in ZephCore 1.19.0, a route that carried an acknowledged message is kept when a later path return brings another one (`MeshCoreRouteHold`, 8 contacts). It lets the route go after two direct messages in a row get no ACK, when the last attempt forgets it, or when the contact sends a text again because it missed our ACK. A path return carries a RESPONSE, an ACK or the 0xFF filler; anything else is refused. There is no manual reset: the route is released only by the rules above.
 
-**Path replies.** As in MeshCore, a flooded path return is answered with ours, sent directly over the route it brought. A flooded ACK from a contact we hold a route to means it may never have got our path: ours is sent again over our route, 3 s later.
+**Path replies.** As in MeshCore, a flooded path return is answered with ours, sent directly over the route it brought; the other flood copies of it are ignored. A flooded ACK from a contact we hold a route to means it may never have got our path: ours is sent again over our route, 3 s later.
 
 ### Inbound
 
-An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success the text is injected into the router as a direct text from that contact, its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
+An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success the text is injected into the router as a direct text from that contact (once: further attempts at it are only acknowledged again), its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
 
 - a flooded text gets a flooded path return carrying the route the text took and the ACK, so the sender learns the route back;
 - the first repeat of a text already received (same sender, same timestamp: the sender missed our ACK) gets a flooded ACK, and our route to the sender is no longer held (`MeshCoreTextRepeats`);
