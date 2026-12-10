@@ -19,9 +19,8 @@ inline uint32_t meshCoreRouteFingerprint(const uint8_t *path, uint8_t pathLenByt
 }
 
 /**
- * The contacts whose stored route carried a direct text that was acknowledged (ZephCore 1.19.0, LLD 06). A path return does
- * not replace such a route until it misses MAX_MISSES direct texts in a row, or is released: the route was reset, or the
- * contact sent a text again because our ACK over that route was lost. RAM only.
+ * Contacts whose stored route got a direct text ACKed (ZephCore 1.19.0): a path return does not replace such a route
+ * until it misses MAX_MISSES in a row or is released. RAM only.
  */
 class MeshCoreRouteHold
 {
@@ -100,7 +99,7 @@ class MeshCoreRouteHold
     }
 };
 
-/// Received texts, to tell a repeat of one already received (same sender, same timestamp): the sender never saw our ACK.
+/// Received texts, to tell a repeat of one already received: the sender never saw our ACK.
 class MeshCoreTextRepeats
 {
   public:
@@ -110,11 +109,13 @@ class MeshCoreTextRepeats
     /// What a received text is: a new one, the first time it comes again, or any time after that.
     enum class Copy : uint8_t { New, FirstRepeat, LaterRepeat };
 
-    /// Records a received text and says which copy of it this is.
-    Copy note(const uint8_t *key, uint32_t timestamp)
+    /// Records a received text and says which copy of it this is. The text counts too: a sender whose clock was reset
+    /// reuses timestamps.
+    Copy note(const uint8_t *key, uint32_t timestamp, const char *text)
     {
+        const uint32_t digest = textDigest(text);
         for (auto &s : slots) {
-            if (s.state != FREE && s.timestamp == timestamp && memcmp(s.key, key, KEY_LEN) == 0) {
+            if (s.state != FREE && s.timestamp == timestamp && s.digest == digest && memcmp(s.key, key, KEY_LEN) == 0) {
                 if (s.state != SEEN)
                     return Copy::LaterRepeat;
                 s.state = REPEATED;
@@ -125,6 +126,7 @@ class MeshCoreTextRepeats
         next = (uint8_t)((next + 1) % SLOTS);
         memcpy(s.key, key, KEY_LEN);
         s.timestamp = timestamp;
+        s.digest = digest;
         s.state = SEEN;
         return Copy::New;
     }
@@ -134,8 +136,18 @@ class MeshCoreTextRepeats
     struct Slot {
         uint8_t key[KEY_LEN];
         uint32_t timestamp;
+        uint32_t digest;
         uint8_t state;
     };
     Slot slots[SLOTS] = {};
     uint8_t next = 0;
+
+    /// FNV-1a of the text.
+    static uint32_t textDigest(const char *text)
+    {
+        uint32_t hash = 2166136261u;
+        for (; *text; text++)
+            hash = (hash ^ (uint8_t)*text) * 16777619u;
+        return hash;
+    }
 };

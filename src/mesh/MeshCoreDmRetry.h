@@ -5,9 +5,8 @@
 #include <cstdint>
 
 /**
- * How a direct message to a MeshCore contact is sent and sent again. In MeshCore the app drives the retries; the Meshtastic
- * app does not, so the companion does it the way the MeshCore app does: the same timestamp each time, the attempt number in
- * the flags' low two bits, over the learnt route while one is known and by flood on the last attempt.
+ * Retries of a MeshCore direct message, which the Meshtastic app does not drive: same timestamp, attempt number in the
+ * flags' low two bits, over the learnt route while one is known and by flood on the last attempt.
  */
 namespace MeshCoreDmRetry
 {

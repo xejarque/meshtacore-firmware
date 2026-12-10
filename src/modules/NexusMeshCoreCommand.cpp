@@ -1362,7 +1362,8 @@ static void handleMeshCoreSendCommand(const char *args, char *reply, size_t repl
     const MeshCoreNode *contact = meshCoreCompanion.findContact(target);
     if (contact) {
         RadioInterface *iface = router ? router->getRadioIface() : nullptr;
-        if (meshCoreCompanion.sendDirectText(contact->nodeNum, generatePacketId(), text, Time::getMillis(), iface))
+        // MeshCore timestamps are wall-clock, as on the path the phone app takes.
+        if (meshCoreCompanion.sendDirectText(contact->nodeNum, generatePacketId(), text, getValidTime(RTCQualityFromNet), iface))
             snprintf(reply, replyLen, "MESHTACORE: DM sent to %s", contact->name);
         else
             snprintf(reply, replyLen, "MESHTACORE: DM failed to %s", contact->name);

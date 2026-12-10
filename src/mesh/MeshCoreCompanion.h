@@ -20,6 +20,8 @@
 #include "MeshTypes.h"
 #include "concurrency/RecursiveLock.h"
 #include "memory/MemClass.h"
+#include <memory>
+#include <new>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -430,9 +432,8 @@ class MeshCoreCompanion
         return repeaters.fingerprint();
     }
 
-    /// Queue a TXT_MSG for the contact behind nodeNum, over its learnt route if it has one, and wait for its ACK, answering
-    /// packetId to the client. Unanswered, it is sent again (MeshCoreDmRetry) before the client is told it failed. text is
-    /// cut to MAX_TEXT_LEN on a UTF-8 boundary. False if not queued.
+    /// Queue a TXT_MSG to nodeNum (cut to MAX_TEXT_LEN on a UTF-8 boundary) and retry it per MeshCoreDmRetry until it is
+    /// ACKed or reported failed to packetId. False if not queued.
     bool sendDirectText(uint32_t nodeNum, uint32_t packetId, const char *text, uint32_t now, RadioInterface *iface);
 
     /// How long a channel text waits for a repeater to echo it before the client is told it failed.
@@ -479,13 +480,14 @@ class MeshCoreCompanion
     void noteTransmitted(const uint8_t *raw, size_t len);
     /// The radio started sending this frame: a direct message's wait for its ACK starts here.
     void noteOnAir(const uint8_t *raw, size_t len);
+    /// The radio dropped this frame unsent, for good: a direct message waiting in it has failed.
+    void noteDropped(const uint8_t *raw, size_t len);
 
     uint32_t rxSeen = 0, rxDecoded = 0, rxDup = 0, rxIgnored = 0, txSent = 0;
     uint32_t contactsLearned = 0, dmRx = 0, dmTx = 0, dmAcked = 0, dmTimedOut = 0, groupEchoed = 0, groupTimedOut = 0;
 
-    /// Every MeshCore node we know, kept apart from the Meshtastic node DB. Read and written from several tasks (the radio
-    /// thread, the Nexus CLI, and on nRF52 the BLE task through PhoneAPI): code outside this class holds storeLock() while it
-    /// touches it. The public members of this class take the lock themselves.
+    /// Every MeshCore node we know, kept apart from the Meshtastic node DB. Code outside this class holds storeLock() while
+    /// it touches it; the public members of this class take the lock themselves. Never taken inside a radio sequence.
     MeshCoreNodeStore<MESHCORE_NODES_MAX> nodes;
 
     /// Guards nodes, repeaters and the pending/heard tables. Recursive: the entry points call one another.
@@ -527,11 +529,17 @@ class MeshCoreCompanion
         uint32_t routeFp = 0;             // the route the attempt went over, when direct
         uint8_t attempt = 0;
         bool used = false;
-        bool group = false;               // a channel text waiting to be heard back, not a direct message waiting for an ACK
-        bool relayed = false;             // a repeater re-flooded it: the client has been told, the ACK is still awaited
-        bool direct = false;              // this attempt went over the contact's route
-        bool queued = false;              // this attempt has not gone on air yet, so its wait has not started
-        char text[MAX_TEXT_LEN + 1] = {}; // a direct text, cut as sent, for the next attempt
+        bool group = false;           // a channel text waiting to be heard back, not a direct message waiting for an ACK
+        bool relayed = false;         // a repeater re-flooded it: the client has been told, the ACK is still awaited
+        bool direct = false;          // this attempt went over the contact's route
+        bool queued = false;          // this attempt has not gone on air yet, so its wait has not started
+        std::unique_ptr<char[]> text; // a direct text, cut as sent, for the next attempt; null once settled
+
+        void release()
+        {
+            used = false;
+            text.reset();
+        }
     };
     static constexpr size_t PENDING_ACKS = 8;
     PendingAck pending[PENDING_ACKS];
@@ -539,6 +547,8 @@ class MeshCoreCompanion
     /// The route the store holds for n: its last measured hops and signal, else its learned out-path length, else one hop
     /// with no signal. What an unsigned frame naming n is shown with, so it cannot rewrite n's route.
     static MeshCoreRx storedRoute(const MeshCoreNode &n);
+    /// How far away the sender of a direct text is, as far as this reception can tell.
+    static MeshCoreRx directTextRoute(const MeshCoreNode &c, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi);
     void handleGroupText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi,
                          float freqErr);
     void handleAdvert(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr, int32_t rssi);
@@ -564,6 +574,8 @@ class MeshCoreCompanion
     bool sendAttempt(PendingAck &e, RadioInterface *iface);
     /// An attempt went unanswered: send the next one, or tell the client it failed.
     void retryOrGiveUp(PendingAck &e, RadioInterface *iface);
+    /// No attempt is left: free the slot and tell the client.
+    void giveUp(PendingAck &e);
     /// An ACK with this hash arrived (plain or inside a PATH): report the matching direct message delivered. Returns the
     /// contact it came from, null when it was none of ours.
     MeshCoreNode *settleAck(uint32_t hash);
@@ -597,8 +609,7 @@ class MeshCoreCompanion
     uint32_t injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId, bool direct,
                         const MeshCoreNode *contact, uint8_t pathHashCount, float snr, int32_t rssi, float freqErr = 0.0f);
     /// Inject a received direct text; returns the packet id the client sees, or 0 when it could not be injected.
-    uint32_t injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRepeater::FrameInfo &info, float snr,
-                              int32_t rssi, float freqErr);
+    uint32_t injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRx &rx, float freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     HeardPath heard[PATH_MEMORY];
     uint32_t heardIncoming[PATH_INCOMING_TEXTS] = {}; // frame hashes of the received texts kept, 0 = free; replaced in turn

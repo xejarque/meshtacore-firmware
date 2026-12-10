@@ -460,6 +460,17 @@ void test_ack_hash_depends_on_text_and_sender(void)
     TEST_ASSERT_NOT_EQUAL(h, MeshCoreCompanion::ackHash(7, 0, "hola", pubB));
 }
 
+// The sender matches an ACK by this value alone, so it has to be MeshCore's byte for byte: SHA-256 over the little-endian
+// timestamp, the flags (the attempt number), the text and the sender's key, first four bytes. Expected values from hashlib.
+void test_ack_hash_matches_a_known_answer(void)
+{
+    uint8_t pub[32];
+    for (uint8_t i = 0; i < sizeof(pub); i++)
+        pub[i] = i;
+    TEST_ASSERT_EQUAL_HEX32(0xa3eaa5ba, MeshCoreCompanion::ackHash(1700000000, 0, "hola", pub));
+    TEST_ASSERT_EQUAL_HEX32(0xfa28662a, MeshCoreCompanion::ackHash(1700000000, 1, "hola", pub));
+}
+
 void test_ack_frame_layout(void)
 {
     uint8_t frame[8];
@@ -1433,6 +1444,39 @@ void test_refused_direct_message_evicts_no_pending_one(void)
     s.radio.refuses = true;
     TEST_ASSERT_FALSE(s.c.sendDirectText(s.bobNum, 9, "hola", 1700000000, &s.radio));
     TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+}
+
+// A frame the radio can never send (TX disabled) fails its message at once, instead of leaving it on "Sending..." for ever.
+void test_a_direct_message_the_radio_drops_is_reported_failed(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    s.c.noteDropped(s.radio.frame, s.radio.frameLen);
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL_UINT32(42, s.capture.received[0].decoded.request_id);
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_MAX_RETRANSMIT, routingError(s.capture.received[0]));
+}
+
+// Each repeater takes itself off a direct frame's path, so one that arrives with an empty path says nothing about how far
+// its sender is: the distance a flood measured before stays.
+void test_a_routed_text_does_not_turn_its_sender_into_a_neighbour(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN], heard[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, 0, "lejos", frame, sizeof(frame));
+    hear(s.c, heard, repeaterEcho(frame, len, heard), 0, 0); // flooded, through one repeater
+
+    const MeshCoreCompanion::DirectRoute arrived = {0, nullptr};
+    len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000002, 0, "sigo lejos", frame, sizeof(frame),
+                                              nullptr, &arrived);
+    hear(s.c, frame, len, 0, 0);
+
+    const meshtastic_MeshPacket &routed = s.capture.received.back();
+    TEST_ASSERT_EQUAL(meshtastic_PortNum_TEXT_MESSAGE_APP, routed.decoded.portnum);
+    TEST_ASSERT_EQUAL_UINT8(1, routed.hop_start - routed.hop_limit);
 }
 
 // The wait for an ACK starts when the frame goes on air: while listen-before-talk holds it, no retry is queued.
@@ -3343,6 +3387,7 @@ void setup()
     RUN_TEST(test_direct_text_round_trip);
     RUN_TEST(test_direct_text_rejects_wrong_secret_and_tampering);
     RUN_TEST(test_ack_hash_depends_on_text_and_sender);
+    RUN_TEST(test_ack_hash_matches_a_known_answer);
     RUN_TEST(test_ack_frame_layout);
     RUN_TEST(test_direct_ack_frame_carries_its_route);
     RUN_TEST(test_contacts_keep_their_node_num_across_a_rename);
@@ -3381,6 +3426,8 @@ void setup()
     RUN_TEST(test_copies_of_a_path_return_are_answered_once);
     RUN_TEST(test_copies_of_one_unreadable_datagram_do_not_block_its_source_hash);
     RUN_TEST(test_refused_direct_message_evicts_no_pending_one);
+    RUN_TEST(test_a_direct_message_the_radio_drops_is_reported_failed);
+    RUN_TEST(test_a_routed_text_does_not_turn_its_sender_into_a_neighbour);
     RUN_TEST(test_direct_message_waits_for_its_ack_from_when_it_is_on_air);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);

@@ -438,13 +438,22 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     return id;
 }
 
-uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRepeater::FrameInfo &info,
-                                             float snr, int32_t rssi, float freqErr)
+MeshCoreRx MeshCoreCompanion::directTextRoute(const MeshCoreNode &c, const MeshCoreRepeater::FrameInfo &info, float snr,
+                                              int32_t rssi)
+{
+    // Each repeater takes itself off a direct frame's path, so only a flood, or a route with no hops, measures the sender.
+    if (isRouteFlood(info))
+        return MeshCoreRx(info.path_hash_count, snr, rssi);
+    if (c.hasOutPath() && c.outPathHops() == 0)
+        return MeshCoreRx(0, snr, rssi);
+    return storedRoute(c);
+}
+
+uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRx &rx, float freqErr)
 {
     // A node-DB reset or eviction may have removed it.
-    ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                     MeshCoreRx(info.path_hash_count, snr, rssi));
-    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, info.path_hash_count, snr, rssi, freqErr);
+    ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);
+    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx.pathHashCount, rx.snr, rx.rssi, freqErr);
 }
 
 void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,
@@ -496,18 +505,21 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
             continue;
 
         rememberFrame(hash);
-        c->setHops(info.path_hash_count);
-        c->snr = snr;
-        c->rssi = rssi;
+        const MeshCoreRx rx = directTextRoute(*c, info, snr, rssi);
+        if (rx.hasSignal) {
+            c->setHops(rx.pathHashCount);
+            c->snr = rx.snr;
+            c->rssi = rx.rssi;
+        }
         c->lastHeard = getTime(false);
         nodes.touch(c);
         nodes.noteDirectMessage(c);
         // Another attempt at a text already received: the client has it, so it is only acknowledged again.
-        const MeshCoreTextRepeats::Copy copy = textRepeats.note(c->pub, timestamp);
+        const MeshCoreTextRepeats::Copy copy = textRepeats.note(c->pub, timestamp, text);
         if (copy == MeshCoreTextRepeats::Copy::New) {
             dmRx++;
             LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
-            const uint32_t packetId = injectDirectText(*c, text, info, snr, rssi, freqErr);
+            const uint32_t packetId = injectDirectText(*c, text, rx, freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
             if (packetId)
                 noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
@@ -576,6 +588,19 @@ void MeshCoreCompanion::noteOnAir(const uint8_t *raw, size_t len)
             e.queued = false;
             e.sentMs = Time::getMillis(); // the wait for the ACK starts now, not when the frame was queued
         }
+    }
+}
+
+void MeshCoreCompanion::noteDropped(const uint8_t *raw, size_t len)
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    MeshCoreRepeater::FrameInfo info;
+    if (!raw || !MeshCoreRepeater::parse(raw, len, &info))
+        return;
+    const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
+    for (auto &e : pending) {
+        if (e.used && e.queued && e.frameHash == hash)
+            giveUp(e);
     }
 }
 

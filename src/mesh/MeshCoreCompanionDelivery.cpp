@@ -124,7 +124,7 @@ void MeshCoreCompanion::settleEcho(uint32_t hash)
 {
     for (auto &e : pending) {
         if (e.used && e.group && e.ackHashes[0] == hash) {
-            e.used = false;
+            e.release();
             groupEchoed++;
             reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE);
             return;
@@ -147,14 +147,18 @@ bool MeshCoreCompanion::sendDirectText(uint32_t nodeNum, uint32_t packetId, cons
     draft.used = true;
     // The ACK hashes the text as the peer will read it, so cut it the way encodeDirectText does.
     const size_t cutLen = utf8PrefixLen(text, MAX_TEXT_LEN);
-    memcpy(draft.text, text, cutLen);
+    draft.text.reset(new (std::nothrow) char[cutLen + 1]);
+    if (!draft.text)
+        return false;
+    memcpy(draft.text.get(), text, cutLen);
     draft.text[cutLen] = 0;
     draft.timestamp = nextTxTimestamp(now);
     if (!sendAttempt(draft, iface))
         return false;
-    claimPendingSlot() = draft;
+    PendingAck &slot = claimPendingSlot();
+    slot = std::move(draft);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
-    noteSentText(packetId, draft.frameHash, nodeDB->getNodeNum(), HeardPath::DIRECT_CHANNEL);
+    noteSentText(packetId, slot.frameHash, nodeDB->getNodeNum(), HeardPath::DIRECT_CHANNEL);
 #endif
     nodes.touch(c);
     nodes.noteDirectMessage(c);
@@ -168,24 +172,24 @@ bool MeshCoreCompanion::sendAttempt(PendingAck &e, RadioInterface *iface)
     const uint8_t *secret = c ? secretFor(*c) : nullptr;
     if (!secret || !iface)
         return false;
-    // The last attempt floods from scratch: the route is forgotten, as the MeshCore app resets the path before it.
     e.direct = MeshCoreDmRetry::goesDirect(e.attempt, c->hasOutPath());
+    const DirectRoute route = routeOf(*c);
+    const uint8_t flags = TXT_FLAGS_PLAIN | (e.attempt & 3);
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t frameLen = encodeDirectText(secret, c->pub[0], identityPub[0], e.timestamp, flags, e.text.get(), frame,
+                                             sizeof(frame), nullptr, e.direct ? &route : nullptr);
+    MeshCoreRepeater::FrameInfo info;
+    if (frameLen == 0 || !MeshCoreRepeater::parse(frame, frameLen, &info) || !iface->queueMeshCoreFrame(frame, frameLen))
+        return false;
+    // The last attempt floods from scratch: the route is forgotten, as the MeshCore app resets the path before it.
     if (!e.direct && c->hasOutPath()) {
         c->clearOutPath();
         routeHold.release(c->pub);
         storeChanges++;
     }
-    const DirectRoute route = routeOf(*c);
-    const uint8_t flags = TXT_FLAGS_PLAIN | (e.attempt & 3);
-    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
-    const size_t frameLen = encodeDirectText(secret, c->pub[0], identityPub[0], e.timestamp, flags, e.text, frame, sizeof(frame),
-                                             nullptr, e.direct ? &route : nullptr);
-    MeshCoreRepeater::FrameInfo info;
-    if (frameLen == 0 || !MeshCoreRepeater::parse(frame, frameLen, &info) || !iface->queueMeshCoreFrame(frame, frameLen))
-        return false;
 
     const uint32_t airtimeMs = iface->getPacketTime((uint32_t)frameLen);
-    e.ackHashes[e.attempt] = ackHash(e.timestamp, flags, e.text, identityPub);
+    e.ackHashes[e.attempt] = ackHash(e.timestamp, flags, e.text.get(), identityPub);
     e.frameHash = MeshCoreRepeater::hashFrame(frame, frameLen, info);
     e.routeFp = e.direct ? routeFingerprint(*c) : 0;
     e.waitMs = e.direct ? MeshCoreDmRetry::directTimeoutMs(airtimeMs, c->outPathLen) : MeshCoreDmRetry::floodTimeoutMs(airtimeMs);
@@ -206,7 +210,12 @@ void MeshCoreCompanion::retryOrGiveUp(PendingAck &e, RadioInterface *iface)
         if (sendAttempt(e, iface))
             return;
     }
-    e.used = false;
+    giveUp(e);
+}
+
+void MeshCoreCompanion::giveUp(PendingAck &e)
+{
+    e.release();
     dmTimedOut++;
     // A relayed message stops here without a failure, as a Meshtastic one does once its relay has ACKed it.
     if (!e.relayed)
@@ -221,7 +230,7 @@ MeshCoreNode *MeshCoreCompanion::settleAck(uint32_t hash)
         for (uint8_t a = 0; a <= e.attempt && a < MeshCoreDmRetry::MAX_ATTEMPTS; a++) {
             if (e.ackHashes[a] != hash)
                 continue;
-            e.used = false;
+            e.release();
             dmAcked++;
             reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE);
             MeshCoreNode *c = contactByNodeNum(e.contactNum);
@@ -294,7 +303,8 @@ void MeshCoreCompanion::handlePathReturn(const uint8_t *raw, size_t len, const M
         if (pr.ackHash(&hash))
             settleAck(hash);
         // Mesh::onRecvPacket: a flooded path return is answered with ours, sent over the route it just brought.
-        if (isRouteFlood(info) && MeshCoreNode::storableOutPath(pr.pathLenByte)) {
+        // Sent over any valid route, longer ones than we would keep included.
+        if (isRouteFlood(info)) {
             const DirectRoute back = {pr.pathLenByte, pr.path};
             queuePathReturn(c, pathOf(raw, info), pathLenByteOf(info), &back, RECIPROCAL_PATH_DELAY_MS);
         }

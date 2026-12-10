@@ -96,11 +96,21 @@ void test_text_repeat_counts_once(void)
 {
     MeshCoreTextRepeats repeats;
     using Copy = MeshCoreTextRepeats::Copy;
-    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::New);
-    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::FirstRepeat);
-    TEST_ASSERT_TRUE(repeats.note(kBob, 100) == Copy::LaterRepeat);
-    TEST_ASSERT_TRUE(repeats.note(kBob, 101) == Copy::New);
-    TEST_ASSERT_TRUE(repeats.note(kAlice, 100) == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "hi") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "hi") == Copy::FirstRepeat);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "hi") == Copy::LaterRepeat);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 101, "hi") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kAlice, 100, "hi") == Copy::New);
+}
+
+// Timestamps are whole seconds: two messages typed within one second are two messages, not a repeat.
+void test_another_text_in_the_same_second_is_new(void)
+{
+    MeshCoreTextRepeats repeats;
+    using Copy = MeshCoreTextRepeats::Copy;
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "yes") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "no") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "yes") == Copy::FirstRepeat);
 }
 
 // Every attempt but the last goes over a known route; with none, all flood.
@@ -133,6 +143,7 @@ void setup()
     RUN_TEST(test_release_lets_the_route_go);
     RUN_TEST(test_full_hold_table_drops_the_least_recently_proven);
     RUN_TEST(test_text_repeat_counts_once);
+    RUN_TEST(test_another_text_in_the_same_second_is_new);
     RUN_TEST(test_last_attempt_floods);
     RUN_TEST(test_answer_waits_follow_zephcore);
     exit(UNITY_END());
