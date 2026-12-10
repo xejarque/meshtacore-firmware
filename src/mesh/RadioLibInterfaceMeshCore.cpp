@@ -4,7 +4,6 @@
 // companion bridge. Kept out of RadioLibInterface.cpp so that file stays close to the jentastic upstream and a merge of
 // origin/main does not collide with this code. The hooks that call into it remain in RadioLibInterface.cpp.
 #include "ContentionStats.h"
-#include <math.h>
 #include "MeshCoreProtocol.h"
 #include "MeshTypes.h"
 #include "NodeDB.h"
@@ -19,6 +18,7 @@
 #include "main.h"
 #include "mesh-pb-constants.h"
 #include "modules/NexusModule.h"
+#include <math.h>
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
 #include "FSCommon.h"
 #include "HardwareRNG.h"
@@ -165,7 +165,7 @@ static constexpr uint32_t MESHCORE_REPEATERS_SAVE_MIN_MS = 3 * 60 * 60 * 1000; /
 // Marks and favourite stars need not follow the node DB within seconds; the sync costs a lookup per stored node.
 static constexpr uint32_t MESHCORE_NODEDB_SYNC_MS = 60 * 1000;
 static_assert(MESHCORE_CONTACTS_SAVE_MIN_MS <= MESHCORE_REPEATERS_SAVE_MIN_MS, "the save gate waits for the shorter");
-static constexpr uint32_t MESHCORE_TX_POLL_MS = 100;                      // a raw frame is on air: look again for a lost TX-done
+static constexpr uint32_t MESHCORE_TX_POLL_MS = 100; // a raw frame is on air: look again for a lost TX-done
 
 /** Runs RadioLibInterface::meshCoreAdvertTick() on its own schedule. */
 class MeshCoreAdvertThread : public concurrency::OSThread
@@ -401,14 +401,15 @@ static bool saveMeshCoreContacts()
     uint8_t image[MeshCoreNodeFile::IMAGE_MAX];
     const size_t n = meshCoreCompanion.exportContacts(image, sizeof(image));
     if (n == 0)
-        return true; // nothing worth keeping, nothing to retry
+        return true;                          // nothing worth keeping, nothing to retry
     SafeFile out(meshCoreContactsPath, true); // atomic replace
     out.write(image, n);
 
     // The repeater names, oldest first so that reading them back in order leaves the newest the most recent, a few records
     // at a time.
     const MeshCoreCompanion::RepeaterTable &names = meshCoreCompanion.repeaterNames();
-    const size_t total = names.count() < MeshCoreNodeFile::REPEATERS_SAVED_MAX ? names.count() : MeshCoreNodeFile::REPEATERS_SAVED_MAX;
+    const size_t total =
+        names.count() < MeshCoreNodeFile::REPEATERS_SAVED_MAX ? names.count() : MeshCoreNodeFile::REPEATERS_SAVED_MAX;
     const uint8_t head[2] = {(uint8_t)total, (uint8_t)MeshCoreNodeFile::TAIL_CURRENT.nameLen};
     out.write(head, sizeof(head));
     constexpr size_t RECORD_LEN = MeshCoreNodeFile::TAIL_CURRENT.recordLen();
@@ -508,8 +509,9 @@ void RadioLibInterface::saveMeshCoreContactsIfChanged()
         meshCoreRepeatersChanged = meshCoreCompanion.repeatersFingerprint() != meshCoreRepeatersFingerprint;
     }
     // A change to the contacts waits for its window; one to the repeater names alone waits for the longer one.
-    const bool due = meshCoreContactsChanged ||
-                     (meshCoreRepeatersChanged && Throttle::hasElapsed(lastMeshCoreContactsSaveMs, MESHCORE_REPEATERS_SAVE_MIN_MS));
+    const bool due =
+        meshCoreContactsChanged ||
+        (meshCoreRepeatersChanged && Throttle::hasElapsed(lastMeshCoreContactsSaveMs, MESHCORE_REPEATERS_SAVE_MIN_MS));
     if (!due)
         return;
     // Fingerprinted again at save time: the store may have moved on since, and what is written is what is on flash.
@@ -561,7 +563,7 @@ void RadioLibInterface::reloadMeshCoreConfig()
 #ifdef USERPREFS_MESHCORE_RELAY_MODE
         meshCoreRepeater.setRelayMode(meshCoreConfig.relay);
 #endif
-#if defined(USERPREFS_MESHCORE_PATH_HASH_SIZE) || defined(USERPREFS_MESHCORE_FLOOD_MAX) ||                                      \
+#if defined(USERPREFS_MESHCORE_PATH_HASH_SIZE) || defined(USERPREFS_MESHCORE_FLOOD_MAX) ||                                       \
     defined(USERPREFS_MESHCORE_FLOOD_MAX_UNSCOPED) || defined(USERPREFS_MESHCORE_FLOOD_MAX_ADVERT)
         applyMeshCoreConfig();
         LOG_INFO("MeshCore config: no valid %s, factory USERPREFS limits applied", meshCoreConfigPath);
@@ -1157,7 +1159,7 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     // cad.ceiling: a frame a busy channel has held back that long goes out without listening. The gate above still held it
     // while a reception was in progress.
     const bool forced = channel.ceilingReached(now, meshCoreRepeater.pendingLbtSinceMs());
-    (void)takeCadScanFailure(); // a Meshtastic scan's failure is not ours to act on
+    (void)takeCadScanFailure();              // a Meshtastic scan's failure is not ours to act on
     cadPeakOverride = meshCoreCad.lbtPeak(); // the adaptive CAD's detPeak, for this scan only
     const bool channelBusy = !forced && isChannelActive();
     cadPeakOverride = 0;

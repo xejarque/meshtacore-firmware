@@ -51,7 +51,7 @@ void test_draw_is_whole_slots_from_one_to_the_window()
     TEST_ASSERT_EQUAL_UINT32(12, MeshCoreLbtBackoff::delayMs(120, 12, 0));
     TEST_ASSERT_EQUAL_UINT32(120, MeshCoreLbtBackoff::delayMs(120, 12, 9));
     TEST_ASSERT_EQUAL_UINT32(12, MeshCoreLbtBackoff::delayMs(120, 12, 10));
-    TEST_ASSERT_EQUAL_UINT32(20, MeshCoreLbtBackoff::delayMs(5, 10, 1)); // a window under 2 slots still offers 2
+    TEST_ASSERT_EQUAL_UINT32(20, MeshCoreLbtBackoff::delayMs(5, 10, 1));  // a window under 2 slots still offers 2
     TEST_ASSERT_EQUAL_UINT32(10, MeshCoreLbtBackoff::delayMs(100, 0, 0)); // no slot known: the 10 ms fallback
 }
 

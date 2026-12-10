@@ -40,21 +40,21 @@ struct MeshCoreConfig {
 
     // Firewall rules, set with /mtc DROP <tag> like Nexus's. A set bit drops that kind of frame before the relay or the
     // companion sees it. Tags in kDropRules (below).
-    static constexpr uint8_t DROP_ADVERT = 1 << 0;   // MCAD
-    static constexpr uint8_t DROP_REQUEST = 1 << 1;  // MCRQ  requests, responses and anonymous requests
-    static constexpr uint8_t DROP_TEXT = 1 << 2;     // MCTX  direct text messages
-    static constexpr uint8_t DROP_GROUP = 1 << 3;    // MCGR  group text and data
-    static constexpr uint8_t DROP_ACK = 1 << 4;      // MCAK  acknowledgements
-    static constexpr uint8_t DROP_PATH = 1 << 5;     // MCPA  returned paths
-    static constexpr uint8_t DROP_TRACE = 1 << 6;    // MCTR  traces
-    static constexpr uint8_t DROP_SOURCE = 1 << 7;   // MCSRC also cut an ignored node's direct messages by its 1-byte source hash
+    static constexpr uint8_t DROP_ADVERT = 1 << 0;  // MCAD
+    static constexpr uint8_t DROP_REQUEST = 1 << 1; // MCRQ  requests, responses and anonymous requests
+    static constexpr uint8_t DROP_TEXT = 1 << 2;    // MCTX  direct text messages
+    static constexpr uint8_t DROP_GROUP = 1 << 3;   // MCGR  group text and data
+    static constexpr uint8_t DROP_ACK = 1 << 4;     // MCAK  acknowledgements
+    static constexpr uint8_t DROP_PATH = 1 << 5;    // MCPA  returned paths
+    static constexpr uint8_t DROP_TRACE = 1 << 6;   // MCTR  traces
+    static constexpr uint8_t DROP_SOURCE = 1 << 7;  // MCSRC also cut an ignored node's direct messages by its 1-byte source hash
     static constexpr size_t DROP_RULE_COUNT = 8;
     struct DropRule {
         const char *tag;
         uint8_t bit;
     };
     static constexpr DropRule DROP_RULES[DROP_RULE_COUNT] = {
-        {"MCAD", DROP_ADVERT}, {"MCRQ", DROP_REQUEST}, {"MCTX", DROP_TEXT}, {"MCGR", DROP_GROUP},
+        {"MCAD", DROP_ADVERT}, {"MCRQ", DROP_REQUEST}, {"MCTX", DROP_TEXT},  {"MCGR", DROP_GROUP},
         {"MCAK", DROP_ACK},    {"MCPA", DROP_PATH},    {"MCTR", DROP_TRACE}, {"MCSRC", DROP_SOURCE},
     };
 
@@ -131,8 +131,8 @@ struct MeshCoreConfig {
 
     // Image layout: magic, version, relay, advert hours, path hash size, flood max, unscoped, advert, then a CRC-32
     // (little-endian) over the first BODY_LEN bytes. Version 3 adds the drop mask, the advert gap and the hop rate;
-    // version 4 the cad.ceiling, the flags and the adaptive CAD's offset, probe interval, busy cap and base. Version 1 stopped after the advert hours, 2 after the flood limits and 3
-    // after the hop rate; all are still read.
+    // version 4 the cad.ceiling, the flags and the adaptive CAD's offset, probe interval, busy cap and base. Version 1 stopped
+    // after the advert hours, 2 after the flood limits and 3 after the hop rate; all are still read.
     static constexpr uint8_t MAGIC[3] = {'M', 'C', 'F'};
     static constexpr uint8_t VERSION = 4;
     static constexpr size_t BODY_LEN_V1 = 6;

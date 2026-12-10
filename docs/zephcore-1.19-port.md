@@ -20,13 +20,13 @@ driver, que mejoran la radio para los dos protocolos.
 
 ## Commits
 
-| Commit | Qué |
-| --- | --- |
-| `3965db443` | Acceso al canal del relé (1.18.3), `cad.ceiling`, contadores LBT y guardas del relé |
-| `5d181af26` | Arreglos de driver SX126x, LR11x0 y LR2021 |
-| `5ca15599b` | CAD adaptativo para el LBT de MeshCore |
-| `3961a52c7` | Companion: rutas, 3 intentos y RouteHold |
-| `bc1e39d9b` | Documentación (`meshcore.md`, README, licencias) |
+| Commit      | Qué                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| `3965db443` | Acceso al canal del relé (1.18.3), `cad.ceiling`, contadores LBT y guardas del relé        |
+| `5d181af26` | Arreglos de driver SX126x, LR11x0 y LR2021                                                 |
+| `5ca15599b` | CAD adaptativo para el LBT de MeshCore                                                     |
+| `3961a52c7` | Companion: rutas, 3 intentos y RouteHold                                                   |
+| `bc1e39d9b` | Documentación (`meshcore.md`, README, licencias)                                           |
 | `3e82d5914` | Arreglos tras la revisión: anclaje del CAD en el arranque y casos flood/relé del companion |
 
 ## Qué ha cambiado y por qué
@@ -67,13 +67,13 @@ realmente ocupado o el CAD está dando falsos positivos.
 
 ### 3. Guardas del relé
 
-| Guarda | Qué hace | Por qué |
-| --- | --- | --- |
-| Twin guard | No vuelve a hacer flood de una copia dañada (unos bits distintos) de un flood ya reenviado | Una copia corrupta tiene otro hash y el dedupe no la para: se reenviaba dos veces |
-| ACK y PATH primero | Los ACK y PATH por flood salen con prioridad de directo | Son los que cierran una entrega; retrasarlos provoca reintentos y más tráfico |
-| TRACE | Se para tras 4 visitas y comprueba la entrada de hash completa | Evita bucles de TRACE |
-| Fallos de MAC | 4 fallos en 5 minutos bloquean un hash de origen | Corta el coste de descifrar tráfico basura repetido |
-| Claves de orden pequeño | Se rechazan en adverts y en el secreto compartido | Una clave Ed25519 débil da un secreto predecible |
+| Guarda                  | Qué hace                                                                                   | Por qué                                                                           |
+| ----------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Twin guard              | No vuelve a hacer flood de una copia dañada (unos bits distintos) de un flood ya reenviado | Una copia corrupta tiene otro hash y el dedupe no la para: se reenviaba dos veces |
+| ACK y PATH primero      | Los ACK y PATH por flood salen con prioridad de directo                                    | Son los que cierran una entrega; retrasarlos provoca reintentos y más tráfico     |
+| TRACE                   | Se para tras 4 visitas y comprueba la entrada de hash completa                             | Evita bucles de TRACE                                                             |
+| Fallos de MAC           | 4 fallos en 5 minutos bloquean un hash de origen                                           | Corta el coste de descifrar tráfico basura repetido                               |
+| Claves de orden pequeño | Se rechazan en adverts y en el secreto compartido                                          | Una clave Ed25519 débil da un secreto predecible                                  |
 
 ### 4. Drivers de radio
 
@@ -134,31 +134,31 @@ reintentos y los ACK de 6 bytes hacen que la entrega con un contacto MeshCore re
 
 ### 7. Lo que no se ha portado
 
-| Pieza de ZephCore | Motivo |
-| --- | --- |
-| Ciclo de trabajo en RX y DIO en sueño (SX126x, LR11xx) | Este firmware escucha de forma continua |
-| Validación de ancho de banda por radio | `/mtc LORA` acepta una lista fija y RadioLib rechaza el resto |
-| Limpiar `HF_XOSC_START_ERR` y SNR en cuartos de dB (LR11x0) | RadioLib ya hace las dos cosas |
-| Presupuesto de duty cycle, factor de airtime, `tempradio` | MeshCore usa aquí el `airTime` de Meshtastic; no hay factor ni radio temporal |
-| Forwarder de dos radios, OTA, placas, multicliente, e-paper | No forman parte de este firmware |
-| Clock slew (ADR 0013) | Decisión: MeshCore y Meshtastic comparten un solo reloj, el de Meshtastic. Ver _Límites_ |
+| Pieza de ZephCore                                           | Motivo                                                                                   |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Ciclo de trabajo en RX y DIO en sueño (SX126x, LR11xx)      | Este firmware escucha de forma continua                                                  |
+| Validación de ancho de banda por radio                      | `/mtc LORA` acepta una lista fija y RadioLib rechaza el resto                            |
+| Limpiar `HF_XOSC_START_ERR` y SNR en cuartos de dB (LR11x0) | RadioLib ya hace las dos cosas                                                           |
+| Presupuesto de duty cycle, factor de airtime, `tempradio`   | MeshCore usa aquí el `airTime` de Meshtastic; no hay factor ni radio temporal            |
+| Forwarder de dos radios, OTA, placas, multicliente, e-paper | No forman parte de este firmware                                                         |
+| Clock slew (ADR 0013)                                       | Decisión: MeshCore y Meshtastic comparten un solo reloj, el de Meshtastic. Ver _Límites_ |
 
 ### 8. Arreglos tras el code review de la PR
 
 El code review (nivel alto) encontró 10 fallos. Todos están corregidos:
 
-| Fallo | Arreglo |
-| --- | --- |
-| Un envío forzado por `cad.ceiling` transmitía con la radio en RX | Se pasa a standby antes de transmitir |
-| El CAD adaptativo, sin config guardada, creaba una que tapaba los `USERPREFS` | La config nueva parte de los valores de fábrica |
-| Cada copia por flood de un path return se aprendía y respondía otra vez | Solo cuenta la primera |
-| Un DM reintentado aparecía 2-3 veces en la app | Los reintentos solo se vuelven a confirmar con ACK |
-| Si fallaba el arranque del TX, el relé reintentaba cada milisegundo | Espera un slot |
-| Un flood retenido caducaba a los 10 s, antes que el `cad.ceiling` de 15 s | Se conserva hasta que el techo ha podido sacarlo |
-| Las copias de un solo mensaje ilegible bloqueaban a un contacto 5 minutos | Cada mensaje cuenta una vez |
-| El CAD adaptativo seguía aprendiendo en FSK/FLRC | Se detiene mientras el modem alternativo está activo |
-| Un DM que no se podía encolar hacía fallar a otro más antiguo | El hueco se ocupa solo si se encola |
-| La espera del ACK empezaba al encolar, no al transmitir | Empieza cuando el frame sale al aire |
+| Fallo                                                                         | Arreglo                                              |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Un envío forzado por `cad.ceiling` transmitía con la radio en RX              | Se pasa a standby antes de transmitir                |
+| El CAD adaptativo, sin config guardada, creaba una que tapaba los `USERPREFS` | La config nueva parte de los valores de fábrica      |
+| Cada copia por flood de un path return se aprendía y respondía otra vez       | Solo cuenta la primera                               |
+| Un DM reintentado aparecía 2-3 veces en la app                                | Los reintentos solo se vuelven a confirmar con ACK   |
+| Si fallaba el arranque del TX, el relé reintentaba cada milisegundo           | Espera un slot                                       |
+| Un flood retenido caducaba a los 10 s, antes que el `cad.ceiling` de 15 s     | Se conserva hasta que el techo ha podido sacarlo     |
+| Las copias de un solo mensaje ilegible bloqueaban a un contacto 5 minutos     | Cada mensaje cuenta una vez                          |
+| El CAD adaptativo seguía aprendiendo en FSK/FLRC                              | Se detiene mientras el modem alternativo está activo |
+| Un DM que no se podía encolar hacía fallar a otro más antiguo                 | El hueco se ocupa solo si se encola                  |
+| La espera del ACK empezaba al encolar, no al transmitir                       | Empieza cuando el frame sale al aire                 |
 
 Los arreglos de companion y repetidor tienen test. Los tres que dependen de la radio real (standby en el envío
 forzado, espera tras un TX fallido y pausa del CAD en FSK/FLRC) y el de `USERPREFS` no tienen test nativo.
@@ -197,16 +197,16 @@ comentario de su `pa_table.h`.
 
 Tests nativos (Docker), todos en verde:
 
-| Suite | Tests | Qué cubre |
-| --- | --- | --- |
-| `test_meshcore_channel_access` (nueva) | 18 | Slots, ventana, fin de RX, espera global, techo, contadores |
-| `test_meshcore_relay_guards` (nueva) | 8 | Twin guard, fallos de MAC, claves de orden pequeño |
-| `test_meshcore_cad` (nueva) | 35 | Ruido de fondo, sondas, escalera, base y persistencia del desplazamiento |
-| `test_meshcore_route_hold` (nueva) | 10 | RouteHold, TextRepeats, huella de ruta |
-| `test_meshcore_companion` | 124 | Codec, rutas, 3 intentos, ACK de 6 bytes, path returns, repeticiones |
-| `test_meshcore_repeater` | 99 | Relé completo con el modelo nuevo |
-| `test_meshcore_config` | 23 | Config v4 y lectura de v1-v3 |
-| `test_radiolib_drivers` | 33 | Tablas de PA de LR2021 y bandas |
+| Suite                                  | Tests | Qué cubre                                                                |
+| -------------------------------------- | ----- | ------------------------------------------------------------------------ |
+| `test_meshcore_channel_access` (nueva) | 18    | Slots, ventana, fin de RX, espera global, techo, contadores              |
+| `test_meshcore_relay_guards` (nueva)   | 8     | Twin guard, fallos de MAC, claves de orden pequeño                       |
+| `test_meshcore_cad` (nueva)            | 35    | Ruido de fondo, sondas, escalera, base y persistencia del desplazamiento |
+| `test_meshcore_route_hold` (nueva)     | 10    | RouteHold, TextRepeats, huella de ruta                                   |
+| `test_meshcore_companion`              | 124   | Codec, rutas, 3 intentos, ACK de 6 bytes, path returns, repeticiones     |
+| `test_meshcore_repeater`               | 99    | Relé completo con el modelo nuevo                                        |
+| `test_meshcore_config`                 | 23    | Config v4 y lectura de v1-v3                                             |
+| `test_radiolib_drivers`                | 33    | Tablas de PA de LR2021 y bandas                                          |
 
 También pasan `node_store`, `node_file`, `repeater_names` y `nodedb_blocked`: 183/183 junto con `route_hold`.
 
@@ -215,16 +215,16 @@ creaba un `NodeDB` que añadía otra copia del nodo propio hasta llenar la base.
 
 ### Builds limpios
 
-| Placa | Radio | RAM | Flash |
-| --- | --- | --- | --- |
-| GAT562 (`gat562_mesh_trial_tracker`) | SX1262 | 40,2 % | 89,7 % |
-| ThinkNode M1 (`thinknode_m1_meshcore_slim`) | SX1262 | 39,1 % | 90,4 % |
-| T1000-E (`tracker-t1000-e`) | LR1110 | 41,9 % | 80,2 % |
-| RAK3401 LR2021 (`rak3401-lr2021`) | LR2021 | 40,3 % | 92,6 % |
-| ProMicro DIY TCXO (`nrf52_promicro_diy_tcxo`) | LR2021 | 39,5 % | 86,2 % |
-| Heltec V3 (`heltec-v3`) | SX1262 (ESP32-S3) | 55,6 % | 67,3 % |
-| CutreTech (`cutretech-esp32s3-lr2021`) | LR2021 (ESP32-S3) | 2,2 % | 65,0 % |
-| Meshnology W12 (`meshnology_w12`) | ESP32-S3 | 59,0 % | 36,5 % |
+| Placa                                         | Radio             | RAM    | Flash  |
+| --------------------------------------------- | ----------------- | ------ | ------ |
+| GAT562 (`gat562_mesh_trial_tracker`)          | SX1262            | 40,2 % | 89,7 % |
+| ThinkNode M1 (`thinknode_m1_meshcore_slim`)   | SX1262            | 39,1 % | 90,4 % |
+| T1000-E (`tracker-t1000-e`)                   | LR1110            | 41,9 % | 80,2 % |
+| RAK3401 LR2021 (`rak3401-lr2021`)             | LR2021            | 40,3 % | 92,6 % |
+| ProMicro DIY TCXO (`nrf52_promicro_diy_tcxo`) | LR2021            | 39,5 % | 86,2 % |
+| Heltec V3 (`heltec-v3`)                       | SX1262 (ESP32-S3) | 55,6 % | 67,3 % |
+| CutreTech (`cutretech-esp32s3-lr2021`)        | LR2021 (ESP32-S3) | 2,2 %  | 65,0 % |
+| Meshnology W12 (`meshnology_w12`)             | ESP32-S3          | 59,0 % | 36,5 % |
 
 ## Por qué funciona mejor que antes
 

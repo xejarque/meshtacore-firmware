@@ -527,10 +527,10 @@ class MeshCoreCompanion
         uint32_t routeFp = 0;             // the route the attempt went over, when direct
         uint8_t attempt = 0;
         bool used = false;
-        bool group = false;   // a channel text waiting to be heard back, not a direct message waiting for an ACK
-        bool relayed = false; // a repeater re-flooded it: the client has been told, the ACK is still awaited
-        bool direct = false;  // this attempt went over the contact's route
-        bool queued = false;  // this attempt has not gone on air yet, so its wait has not started
+        bool group = false;               // a channel text waiting to be heard back, not a direct message waiting for an ACK
+        bool relayed = false;             // a repeater re-flooded it: the client has been told, the ACK is still awaited
+        bool direct = false;              // this attempt went over the contact's route
+        bool queued = false;              // this attempt has not gone on air yet, so its wait has not started
         char text[MAX_TEXT_LEN + 1] = {}; // a direct text, cut as sent, for the next attempt
     };
     static constexpr size_t PENDING_ACKS = 8;

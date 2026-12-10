@@ -119,13 +119,13 @@ size_t MeshCoreChannelAccess::formatStatus(char *buf, size_t len, uint32_t nowMs
     const uint32_t streak = inStreak ? elapsed(streakStartMs, nowMs) : 0;
     const uint32_t tries = clear + busy;
     const unsigned busyPct = tries ? (unsigned)(((uint64_t)busy * 100U + tries / 2U) / tries) : 0;
-    const int n = snprintf(buf, len,
-                           "streak:%lums max:%lums ref:%lu ceil:%lu clr:%lu busy:%lu(%u%%) rx:%lu err:%lu gate:%lu slot:%lums "
-                           "cad:%us",
-                           (unsigned long)streak, (unsigned long)(streak > streakMaxMs ? streak : streakMaxMs),
-                           (unsigned long)refusals, (unsigned long)forced, (unsigned long)clear, (unsigned long)busy, busyPct,
-                           (unsigned long)rxAfterBusy, (unsigned long)cadErrors, (unsigned long)gateHeld,
-                           (unsigned long)slotMs, (unsigned)cadSymbols);
+    const int n =
+        snprintf(buf, len,
+                 "streak:%lums max:%lums ref:%lu ceil:%lu clr:%lu busy:%lu(%u%%) rx:%lu err:%lu gate:%lu slot:%lums "
+                 "cad:%us",
+                 (unsigned long)streak, (unsigned long)(streak > streakMaxMs ? streak : streakMaxMs), (unsigned long)refusals,
+                 (unsigned long)forced, (unsigned long)clear, (unsigned long)busy, busyPct, (unsigned long)rxAfterBusy,
+                 (unsigned long)cadErrors, (unsigned long)gateHeld, (unsigned long)slotMs, (unsigned)cadSymbols);
     if (n < 0)
         return 0;
     return (size_t)n < len ? (size_t)n : len - 1;

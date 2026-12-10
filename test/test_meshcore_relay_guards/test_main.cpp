@@ -7,8 +7,8 @@
 #include "mesh/MeshCoreSmallOrder.h"
 #include "mesh/MeshCoreTwinGuard.h"
 
-#include "Ed25519.h"
 #include "Arduino.h"
+#include "Ed25519.h"
 #include "TestUtil.h"
 #include <string.h>
 #include <unity.h>

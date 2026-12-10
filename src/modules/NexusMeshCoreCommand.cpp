@@ -22,8 +22,8 @@
 #include "modules/NexusMeshCoreFirewall.h"
 #include "modules/NexusMeshCoreKey.h"
 
+#include "mesh/MeshCoreNodeStore.h"     // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #include "mesh/MeshCoreRepeaterNames.h" // the compact entries the neighbour listings read
-#include "mesh/MeshCoreNodeStore.h" // MeshCoreNode, which the NODES/CONTACTS/REPEATERS commands name even without a companion
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 #include "mesh/MeshCoreCompanion.h"
 #endif
@@ -105,8 +105,8 @@ static void formatAgo(uint32_t secs, char *out, size_t len)
 
 static bool isDirectNeighbor(const meshtastic_NodeInfoLite *n, uint32_t myNum)
 {
-    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) &&
-           n->has_hops_away && n->hops_away == 0 && n->last_heard != 0;
+    return n && n->num != 0 && n->num != myNum && !nodeInfoLiteIsMeshCorePeer(n) && n->has_hops_away && n->hops_away == 0 &&
+           n->last_heard != 0;
 }
 
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -129,7 +129,8 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
 }
 
 /// A neighbour listed from a compact table entry: its short name, or its key prefix when it announced none.
-[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs, uint32_t now)
+[[maybe_unused]] static NexusModule::DirectNeighborEntry neighborFromEntry(const MeshCoreRepeaterName &e, uint32_t ageSecs,
+                                                                           uint32_t now)
 {
     NexusModule::DirectNeighborEntry entry = {};
     char name[MeshCoreRepeaterName::NAME_LEN + 1];
@@ -144,10 +145,12 @@ static void formatHexPrefix(const uint8_t prefix[MeshCoreRepeaterName::PREFIX_LE
     return entry;
 }
 
-[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum, const char *name)
+[[maybe_unused]] static bool listsNeighbor(const NexusModule::DirectNeighborEntry *entries, size_t count, uint32_t nodeNum,
+                                           const char *name)
 {
     for (size_t j = 0; j < count; j++)
-        if (entries[j].nodeNum == nodeNum || (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
+        if (entries[j].nodeNum == nodeNum ||
+            (name && name[0] && strncmp(entries[j].name, name, sizeof(entries[j].name) - 1) == 0))
             return true;
     return false;
 }
@@ -442,8 +445,8 @@ static void addNodeDbNeighbors(NexusModule::DirectNeighborEntry *entries, size_t
     const uint32_t myNum = myNodeInfo.my_node_num != 0 ? myNodeInfo.my_node_num : nodeDB->getNodeNum();
     for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
         const meshtastic_NodeInfoLite *n = nodeDB->getMeshNodeByIndex(i);
-        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) ||
-            !n->has_hops_away || n->hops_away != 0 || n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
+        if (!n || n->num == 0 || n->num == myNum || !nodeInfoLiteIsMeshCorePeer(n) || !n->has_hops_away || n->hops_away != 0 ||
+            n->last_heard == 0 || listsNeighbor(entries, *count, n->num, n->long_name))
             continue;
         const char *srcName = n->long_name[0] ? n->long_name : (n->short_name[0] ? n->short_name : "???");
         NexusModule::DirectNeighborEntry entry = {};
@@ -754,8 +757,7 @@ void NexusModule::finishMeshCoreDiscover()
 
     char body[NEXUS_MAX_REPLY_BODY];
     if (listed == 0) {
-        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)",
-                 (unsigned)(meshCoreDiscoverWindowMs / 1000));
+        snprintf(body, sizeof(body), "Vecinos MeshCore: nadie respondió (%us)", (unsigned)(meshCoreDiscoverWindowMs / 1000));
     } else {
         snprintf(body, sizeof(body), "Vecinos MeshCore (%u, %u nuevos):\n", (unsigned)listed, (unsigned)added);
         // One line per peer, built with the same renderer as VECINOS so both listings read alike.
@@ -1598,7 +1600,8 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
                  "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
                  "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
                  "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
-                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...], HYBRID [ON|OFF], PPING [...], PING <target>, RESET. SAVE keeps them.");
+                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...], HYBRID [ON|OFF], PPING [...], PING <target>, "
+                 "RESET. SAVE keeps them.");
     } else if (strcasecmp(word, "INFO") == 0) {
         formatInfo(*radio, reply, replyLen);
     } else if (strcasecmp(word, "STATS") == 0) {
@@ -1677,11 +1680,12 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         radio->setMeshCoreCadProbeSecs(0, true);
         radio->setMeshCoreCadBusycap(0, true);
         radio->resetMeshCoreCad();
-        snprintf(reply, replyLen,
-                 "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
-                 "adaptive CAD reset",
-                 (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
-                 (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
+        snprintf(
+            reply, replyLen,
+            "MESHTACORE: relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
+            "adaptive CAD reset",
+            (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
+            (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
         warnIfUnsigned(signatureRequired, reply, replyLen);
     } else {
         snprintf(reply, replyLen, "MESHTACORE: unknown '%s', try HELP", word);
@@ -1701,7 +1705,8 @@ bool NexusModule::isMeshCorePing(const meshtastic_MeshPacket &mp, bool isPingDM)
     if (channels.isMeshCoreChannel((ChannelIndex)mp.channel))
         return true;
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
-    if (isPingDM && (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
+    if (isPingDM &&
+        (meshCoreCompanion.hasContact(mp.from) || (nodeDB && nodeInfoLiteIsMeshCorePeer(nodeDB->getMeshNode(mp.from)))))
         return true;
 #endif
     return false;
@@ -1780,8 +1785,7 @@ void NexusModule::handleMeshCorePpingCommand(const char *args, char *reply, size
     } else if (applyPpingSetting(args, true, "MESHTACORE", reply, replyLen)) {
         // Shared reporting settings: see NexusCommands.cpp.
     } else {
-        snprintf(reply, replyLen,
-                 "MESHTACORE: PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
+        snprintf(reply, replyLen, "MESHTACORE: PPING ON|OFF|CMD <cmd>|RSSI|SNR|FREQERR|EMOJI|ALLOWDM|CHAN|FLAGS|SETHEX|GETHEX");
     }
 }
 
@@ -1800,8 +1804,8 @@ void NexusModule::handleMeshCorePingSend(const char *target, char *reply, size_t
         return strncasecmp(target, word, n) == 0 && (target[n] == '\0' || target[n] == ' ');
     };
     static const char *const ppingWords[] = {"STATUS", "ON",     "OFF",     "CMD",     "TRIGGER", "EMOJI",
-                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",  "OM",
-                                             "SETHEX", "GETHEX", "DIRECT",  "IGNORE",  "REMOTE"};
+                                             "RSSI",   "SNR",    "FREQERR", "ALLOWDM", "CHAN",    "FLAGS",
+                                             "OM",     "SETHEX", "GETHEX",  "DIRECT",  "IGNORE",  "REMOTE"};
     bool isPpingSetting = *target == '\0';
     for (const char *word : ppingWords)
         isPpingSetting = isPpingSetting || isPpingWord(word);

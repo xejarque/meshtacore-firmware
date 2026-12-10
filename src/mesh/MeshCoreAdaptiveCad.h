@@ -80,8 +80,8 @@ class MeshCoreAdaptiveCad : private MeshCoreCadHw
     size_t formatStatus(char *buf, size_t len);
 
   private:
-    static constexpr uint32_t RETRY_MS = 5000;  // a due sample that found the radio busy
-    static constexpr uint8_t MAX_RETRIES = 2;    // then wait for the next full interval
+    static constexpr uint32_t RETRY_MS = 5000; // a due sample that found the radio busy
+    static constexpr uint8_t MAX_RETRIES = 2;  // then wait for the next full interval
     static constexpr uint32_t PROBE_SLACK_MS = 100;
     static constexpr uint32_t IDLE_TICK_MS = 60000;
 

@@ -19,7 +19,7 @@ namespace MeshCoreNodeFile
 static constexpr size_t SAVED_MAX = 16;
 
 static constexpr uint8_t MAGIC[3] = {'M', 'C', 'N'};
-static constexpr uint8_t VERSION = 4; // 4: repeater records keep type and node number; the contacts are laid out as in 2
+static constexpr uint8_t VERSION = 4;         // 4: repeater records keep type and node number; the contacts are laid out as in 2
 static constexpr uint8_t TAIL_V3_VERSION = 3; // the first version with repeater names after the contacts
 static constexpr uint8_t PREVIOUS_VERSION = 2;
 static constexpr size_t HEADER_LEN = 5;

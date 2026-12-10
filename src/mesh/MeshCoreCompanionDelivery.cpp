@@ -8,6 +8,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -29,7 +30,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 void MeshCoreCompanion::queueAck(uint32_t hash, const DirectRoute *route)
 {
@@ -178,8 +178,8 @@ bool MeshCoreCompanion::sendAttempt(PendingAck &e, RadioInterface *iface)
     const DirectRoute route = routeOf(*c);
     const uint8_t flags = TXT_FLAGS_PLAIN | (e.attempt & 3);
     uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
-    const size_t frameLen = encodeDirectText(secret, c->pub[0], identityPub[0], e.timestamp, flags, e.text, frame,
-                                             sizeof(frame), nullptr, e.direct ? &route : nullptr);
+    const size_t frameLen = encodeDirectText(secret, c->pub[0], identityPub[0], e.timestamp, flags, e.text, frame, sizeof(frame),
+                                             nullptr, e.direct ? &route : nullptr);
     MeshCoreRepeater::FrameInfo info;
     if (frameLen == 0 || !MeshCoreRepeater::parse(frame, frameLen, &info) || !iface->queueMeshCoreFrame(frame, frameLen))
         return false;
@@ -277,8 +277,7 @@ void MeshCoreCompanion::handlePathReturn(const uint8_t *raw, size_t len, const M
 
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const uint32_t now = millis();
-    const size_t n =
-        macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    const size_t n = macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
     bool tried = false;
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode &c = *candidates[i];

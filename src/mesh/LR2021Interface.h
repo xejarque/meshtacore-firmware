@@ -1,7 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR2021 != 1
-#include "LR20x0Interface.h"
 #include "LR2021Radio.h"
+#include "LR20x0Interface.h"
 
 /**
  * Our adapter for LR2021 radios

@@ -28,13 +28,13 @@ class MeshCoreContentionTracker
     float getContentionEstimate() const { return (float)emaX256 / 256.0f; }
     bool isWarmedUp() const { return finalizedCount >= WARMUP_PACKETS; }
 
-    static constexpr int RING_SIZE = 24;          // forwards tracked at once
-    static constexpr uint32_t WINDOW_MS = 10000;  // duplicate observation window; covers SF12 over 2 hops
-    static constexpr int EMA_SHIFT = 3;           // alpha = 1/8
-    static constexpr int WARMUP_PACKETS = 4;      // samples before the estimate is trusted
-    static constexpr uint32_t STALE_MS = 300000;  // 5 min without a forward: the estimate starts to decay
+    static constexpr int RING_SIZE = 24;              // forwards tracked at once
+    static constexpr uint32_t WINDOW_MS = 10000;      // duplicate observation window; covers SF12 over 2 hops
+    static constexpr int EMA_SHIFT = 3;               // alpha = 1/8
+    static constexpr int WARMUP_PACKETS = 4;          // samples before the estimate is trusted
+    static constexpr uint32_t STALE_MS = 300000;      // 5 min without a forward: the estimate starts to decay
     static constexpr uint32_t DECAY_PERIOD_MS = 5000; // one 1/8 decay step per period
-    static constexpr int MAX_DECAY_CATCHUP = 8;   // steps one late tick() may apply
+    static constexpr int MAX_DECAY_CATCHUP = 8;       // steps one late tick() may apply
 
   private:
     struct Entry {

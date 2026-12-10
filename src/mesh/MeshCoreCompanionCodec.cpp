@@ -12,7 +12,9 @@
 #endif
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
+#include "MeshCoreSmallOrder.h"
 #include "NodeDB.h"
 #include "PathReport.h"
 #include "PingReport.h"
@@ -24,7 +26,6 @@
 #include "mesh-pb-constants.h"
 #include "meshUtils.h"
 #include <AES.h>
-#include "MeshCoreSmallOrder.h"
 #include <Curve25519.h>
 #include <SHA256.h>
 #include <SHA512.h>
@@ -34,7 +35,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 #if !(MESHTASTIC_EXCLUDE_XEDDSA)
 #include "XEdDSA.h" // fe_* field arithmetic for the Ed25519 -> X25519 public key map
@@ -324,7 +324,8 @@ bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t
 {
     uint8_t plain[MAX_DIRECT_CIPHER_LEN];
     size_t plainLen = 0;
-    if (!openDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, frame, len, info, plain, &plainLen) || plainLen < 5 || (plain[4] >> 2) != TXT_FLAGS_PLAIN)
+    if (!openDatagram(secret, MC_PAYLOAD_TYPE_TXT_MSG, frame, len, info, plain, &plainLen) || plainLen < 5 ||
+        (plain[4] >> 2) != TXT_FLAGS_PLAIN)
         return false;
 
     if (textOut && textOutCap) {

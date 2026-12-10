@@ -5,6 +5,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -15,7 +16,6 @@
 #include "UptimeClock.h"
 #include "gps/RTC.h"
 #include "mesh-pb-constants.h"
-#include "MeshCoreCompanionWire.h"
 #include "meshUtils.h"
 #include <AES.h>
 #include <Curve25519.h>
@@ -195,8 +195,7 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
                 // packet carries that stored route instead of this frame's.
                 fromNum = contact->nodeNum;
                 textRx = storedRoute(*contact);
-                ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                                 textRx);
+                ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, textRx);
             } else {
                 fromNum = senderNodeNum(sender);
                 // Two contacts sharing this name leave it ambiguous: the number may belong to one of them, who stays as is.
@@ -209,9 +208,8 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
 
         // Looked up before this text is noted, so a text can never quote itself.
         const uint32_t replyId = replyTarget(body, nullptr);
-        const uint32_t packetId =
-            injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx.pathHashCount,
-                       textRx.hasSignal ? textRx.snr : 0.0f, textRx.hasSignal ? textRx.rssi : 0, freqErr);
+        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx.pathHashCount,
+                                             textRx.hasSignal ? textRx.snr : 0.0f, textRx.hasSignal ? textRx.rssi : 0, freqErr);
         if (!packetId)
             return;
 
@@ -483,8 +481,7 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     // spent its budget of failed datagrams is not tried at all.
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const uint32_t now = millis();
-    const size_t n =
-        macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    const size_t n = macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
     bool tried = false;
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode *c = candidates[i];

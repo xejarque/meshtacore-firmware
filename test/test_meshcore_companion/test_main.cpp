@@ -1117,8 +1117,8 @@ static BobReads bobReads(DirectSetup &s)
     uint8_t secret[32];
     TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
     TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &r.info));
-    TEST_ASSERT_TRUE(MeshCoreCompanion::decodeDirectText(secret, s.radio.frame, s.radio.frameLen, r.info, r.text,
-                                                         sizeof(r.text), &r.timestamp, &r.flags));
+    TEST_ASSERT_TRUE(MeshCoreCompanion::decodeDirectText(secret, s.radio.frame, s.radio.frameLen, r.info, r.text, sizeof(r.text),
+                                                         &r.timestamp, &r.flags));
     return r;
 }
 
@@ -1135,8 +1135,8 @@ static void bobSendsRoute(DirectSetup &s, const uint8_t *hops, uint8_t pathLenBy
 static void bobAcks(DirectSetup &s, const BobReads &r)
 {
     uint8_t ack[8];
-    const size_t len = MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack,
-                                                    sizeof(ack));
+    const size_t len =
+        MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack, sizeof(ack));
     hear(s.c, ack, len, 0, 0);
 }
 
@@ -1323,8 +1323,8 @@ void test_repeated_direct_text_floods_its_ack(void)
     const MeshCoreCompanion::DirectRoute arrived = {0, nullptr}; // a direct frame reaches us with its route walked
 
     for (uint8_t attempt = 0; attempt < 2; attempt++) {
-        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola",
-                                                               frame, sizeof(frame), nullptr, &arrived);
+        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola", frame,
+                                                               sizeof(frame), nullptr, &arrived);
         hear(s.c, frame, len, 0, 0);
         MeshCoreRepeater::FrameInfo info;
         TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &info));
@@ -1361,8 +1361,8 @@ void test_six_byte_ack_settles_the_message(void)
     TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
     const BobReads r = bobReads(s);
     uint8_t ack[8];
-    TEST_ASSERT_EQUAL(8, MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack,
-                                                      sizeof(ack)));
+    TEST_ASSERT_EQUAL(
+        8, MeshCoreCompanion::encodeAck(MeshCoreCompanion::ackHash(r.timestamp, r.flags, r.text, s.pubA), ack, sizeof(ack)));
     hear(s.c, ack, sizeof(ack), 0, 0);
     TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
     TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
@@ -1377,8 +1377,8 @@ void test_retried_direct_text_reaches_the_client_once(void)
     TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
     for (uint8_t attempt = 0; attempt < 3; attempt++) {
         const size_t queued = s.radio.framesQueued;
-        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola",
-                                                               frame, sizeof(frame), nullptr, nullptr);
+        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, "hola", frame,
+                                                               sizeof(frame), nullptr, nullptr);
         hear(s.c, frame, len, 0, 0);
         TEST_ASSERT_EQUAL_UINT(queued + 1, s.radio.framesQueued); // every attempt is acknowledged
     }
@@ -2005,7 +2005,7 @@ void test_path_command_lists_every_route(void)
     const meshtastic_MeshPacket original = s.capture.received.back();
     const size_t injected = s.capture.received.size();
 
-    hear(s.c, shortPath, shortLen, -4.0f, -70);            // same text, one repeater
+    hear(s.c, shortPath, shortLen, -4.0f, -70);                  // same text, one repeater
     TEST_ASSERT_EQUAL_UINT(injected, s.capture.received.size()); // a route, not a second message
 
     meshtastic_MeshPacket command = textPacket(0, original.id, ".path");
@@ -2202,7 +2202,8 @@ void test_a_fresh_node_db_copy_gets_the_star_back()
 }
 
 // Once the node DB copy has been seen, the client is the one that stars: an unstar there is followed by the store, and a
-// node DB that lost the node (a reboot, an eviction) makes the next copy a fresh one again. Regression guard: the store re-starring a node the user just unstarred.
+// node DB that lost the node (a reboot, an eviction) makes the next copy a fresh one again. Regression guard: the store
+// re-starring a node the user just unstarred.
 void test_the_client_star_wins_after_the_first_sight()
 {
     GroupSetup s;
@@ -3078,7 +3079,8 @@ void test_meshcore_ping_formatting(void)
     char out[160];
     TEST_ASSERT_TRUE(s.c.formatPingLine(direct, out, sizeof(out), "Ana", MeshCoreCompanion::SIGNAL_SNR));
     TEST_ASSERT_EQUAL_STRING("@[Ana] direct (+7.5)", out);
-    TEST_ASSERT_TRUE(s.c.formatPingLine(direct, out, sizeof(out), "Ana", MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI));
+    TEST_ASSERT_TRUE(
+        s.c.formatPingLine(direct, out, sizeof(out), "Ana", MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI));
     TEST_ASSERT_EQUAL_STRING("@[Ana] direct (-92/+7.5)", out);
     TEST_ASSERT_TRUE(s.c.formatPingLine(direct, out, sizeof(out), nullptr, MeshCoreCompanion::SIGNAL_RSSI));
     TEST_ASSERT_EQUAL_STRING("direct (-92)", out);
@@ -3095,7 +3097,8 @@ void test_meshcore_ping_formatting(void)
     hops.rssi = -88;
     char expected[160];
     snprintf(expected, sizeof(expected), "@[Ana] 3 hops\n%sMontjuic\n%s77\n%s3f(-88/-2.5)", arrow, arrow, arrow);
-    TEST_ASSERT_TRUE(s.c.formatPingLine(hops, out, sizeof(out), "Ana", MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI));
+    TEST_ASSERT_TRUE(
+        s.c.formatPingLine(hops, out, sizeof(out), "Ana", MeshCoreCompanion::SIGNAL_SNR | MeshCoreCompanion::SIGNAL_RSSI));
     TEST_ASSERT_EQUAL_STRING(expected, out);
 
     // A single hop is singular, and a route the packet did not carry (no hashes) is the count and the signal.

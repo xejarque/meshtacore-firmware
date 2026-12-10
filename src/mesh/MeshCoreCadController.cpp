@@ -41,8 +41,8 @@ void MeshCoreCadController::configure(bool autoEnabled, int8_t offset, uint8_t b
     // peak. A peak the new window cannot reach is clamped below.
     if (storedBase != 0 && base != 0 && storedBase != base) {
         const int adj = (int)offset + (int)storedBase - (int)base;
-        LOG_INFO("MeshCore CAD: base %u -> %u, offset %d -> %d (peak %d held)", (unsigned)storedBase, (unsigned)base,
-                 (int)offset, adj, (int)storedBase + (int)offset);
+        LOG_INFO("MeshCore CAD: base %u -> %u, offset %d -> %d (peak %d held)", (unsigned)storedBase, (unsigned)base, (int)offset,
+                 adj, (int)storedBase + (int)offset);
         offset = (int8_t)(adj < -128 ? -128 : (adj > 127 ? 127 : adj));
     }
     if (offset < lo)
@@ -173,7 +173,7 @@ void MeshCoreCadController::staircaseStep()
     const int oi = operatingOffset - CAD_LEVEL_MIN;
     const int rOp = fpRate(oi);
     if (rOp < 0)
-        return; // operating level not warm yet
+        return;                     // operating level not warm yet
     const int rUp = fpRate(oi + 1); // one step less sensitive
     const int rDn = fpRate(oi - 1); // the frontier, one step more sensitive
     const int capPermille = (int)busycap * 10;
@@ -189,8 +189,8 @@ void MeshCoreCadController::staircaseStep()
     // straight back up).
     const int bDn = busyRate(oi - 1);
     const bool busyOk = capPermille == 0 || bDn <= capPermille - (capPermille * CAD_BUSY_DEFER_HYST_PCT) / 100;
-    if (operatingOffset > levelMinEff() && rDn >= 0 && rDn - rOp < CAD_KNEE_SLOPE_PERMILLE &&
-        rOp <= CAD_PLATEAU_CLEAN_PERMILLE && busyOk) {
+    if (operatingOffset > levelMinEff() && rDn >= 0 && rDn - rOp < CAD_KNEE_SLOPE_PERMILLE && rOp <= CAD_PLATEAU_CLEAN_PERMILLE &&
+        busyOk) {
         stepOffset((int8_t)(operatingOffset - 1));
         LOG_INFO("MeshCore CAD: step down -> offset %d (fp %d, below %d, busy %d)", (int)operatingOffset, rOp, rDn, bDn);
     }
