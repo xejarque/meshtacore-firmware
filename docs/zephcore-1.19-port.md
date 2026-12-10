@@ -227,7 +227,9 @@ Faltan por confirmar `cutretech-esp32s3-lr2021` y `meshnology_w12`, que se está
 - **Reloj atrasado.** MeshCore usa el reloj de Meshtastic tal cual. Si una fuente mejor corrige un reloj que iba
   adelantado, los nodos MeshCore ignoran nuestros adverts (y los logins a repetidores) como repeticiones durante el
   tiempo que el reloj iba adelantado. ZephCore desliza el reloj; aquí se descartó a propósito para tener un solo
-  reloj.
+  reloj. **Este límite ya existía antes del port y no cambia con él**: en la base `885a55d02` el advert ya tomaba la
+  hora de `getValidTime(RTCQualityDevice)` y el companion ya descartaba los adverts con una hora anterior a la
+  última aceptada. El diff de la rama no toca nada de la hora.
 - **Margen de flash**: la RAK3401 LR2021 queda al 92,6 % y la M1 al 90,4 %.
 - **LR11x0 y LR2021 solo probados con tests de host y build**, sin placa.
 - La tabla de PA de Semtech cambia la potencia real del LR2021 fuera de las bandas con tabla propia: es más
