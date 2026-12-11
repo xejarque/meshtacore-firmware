@@ -215,3 +215,12 @@ Sequence these; don't parallelize on the same port.
 | `MESHTASTIC_UI_CAMERA_DEVICE_<ROLE>` | Per-role camera pinning (e.g. `MESHTASTIC_UI_CAMERA_DEVICE_ESP32S3=0` for the OLED-bearing heltec-v3).                                                                                                     |
 | `MESHTASTIC_UI_OCR_BACKEND`          | OCR engine selection: `easyocr` / `pytesseract` / `null` / `auto` (default).                                                                                                                               |
 | `MESHTASTIC_UI_TUI_CAMERA`           | Set to `1` to mount the live camera-feed panel in `meshtastic-mcp-test-tui`.                                                                                                                               |
+
+## Worktrees (keep disk usage down)
+
+- Run `git worktree list` first and reuse an existing worktree for the same task or branch.
+- Create one with `orca worktree create --repo path:$HOME/git/meshtacore-firmware --name <name> --setup run`.
+- PlatformIO toolchains are shared in `~/.platformio`; do not install or copy them per worktree.
+- Each worktree builds its own `.pio/` (500-800 MB). Delete it when the task is done.
+- Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
+  otherwise ask.
