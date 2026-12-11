@@ -31,6 +31,8 @@ This file (`CLAUDE.md`) is a short pointer for Claude Code sessions. Slash comma
 
 Prefer the `mcp__meshtastic__*` tools over raw `pio`, `esptool`, `nrfutil` or ad-hoc Python scripts: build (`build`, `build_start`, `build_poll`), flash (`flash_start`, `pio_flash`, `update_flash`, `erase_and_flash`), serial and logs (`serial_*`, `logs_window`), device info and config (`device_info`, `get_config`, `set_config`), reboot, `send_text`, packets and events windows. Their replies and errors come back structured and compact, which is cheaper to read than shell output. Fall back to the shell only when no MCP tool covers the task (for example `./bin/run-tests.sh`, Docker tests, or sending `/mtcl` commands to the node itself).
 
+The MCP `build`, `flash_start` and `erase_and_flash` compile from `MESHTASTIC_FIRMWARE_ROOT`, the main checkout, not from the worktree you are working in. From a worktree, build, test and flash through the project agents, which work in the checkout they start in: `meshtacore-build` (pio builds), `meshtacore-test` (native tests in Docker) and `meshtacore-flash` (flashing a built firmware). Asking for them by name counts as the user asking for an agent. Never copy the tree to a temporary folder to build it.
+
 ## Build toolchain (pio and Python)
 
 ESP32 and nRF52 both build from the **single shared venv at `~/.platformio/penv`**, pinned to **exactly `6.2.0`** for both `pioarduino` and `platformio`. This is what every workflow and `bin/build-esp32.sh` install, so a local build matches CI.
