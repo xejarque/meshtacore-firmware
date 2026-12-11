@@ -2,14 +2,14 @@
 
 > **TL;DR**
 >
-> |                |                                                                                                                                         |
-> | -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first               |
-> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                  |
-> | Format         | `trunk fmt`                                                                                                                             |
+> |                |                                                                                                                                                          |
+> | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first                                |
+> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                                   |
+> | Format         | `trunk fmt`                                                                                                                                              |
 > | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python) |
-> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `AGENTS.md`                                                                             |
-> | Upstream sync  | `docs/upstream/UPSTREAM_SYNC.md`                                                                                                        |
+> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `AGENTS.md`                                                                                              |
+> | Upstream sync  | `docs/upstream/UPSTREAM_SYNC.md`                                                                                                                         |
 >
 > **Need this? It's here.**
 >
