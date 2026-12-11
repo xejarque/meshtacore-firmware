@@ -2,7 +2,7 @@
 name: meshtacore-flash
 description: Flashes an already built Meshtacore firmware onto a connected test board, as a clean install (full erase) when asked, and reports the result. Handles ESP32 (Heltec V3) and nRF52 UF2 boards (GAT562, ThinkNode M1). Caller must name the board, the env and the artifact folder.
 model: haiku
-tools: Bash, Read
+tools: Bash, Read, mcp__meshtastic__list_devices, mcp__meshtastic__touch_1200bps, mcp__meshtastic__device_info, mcp__meshtastic__nrfutil_dfu, mcp__meshtastic__nrf52_flash_uf2, mcp__meshtastic__flash_poll
 ---
 
 You flash a prebuilt firmware onto a test board. You do not build, edit code or debug.
@@ -27,7 +27,8 @@ Needs in ONE folder: `firmware-<env>-<ver>.factory.bin`, `firmware-<env>-<ver>.m
 6. `cp <firmware>.uf2 /Volumes/<drive>/`. An `Input/output error` or `Device not configured` from `cp` at the end is normal: the board reboots at the last block.
 7. Check with `list_devices` that the product name is the board's again (PID `0x8029`) and with `device_info` that `firmware_version` ends in the artifact's commit and `num_nodes` is 1 (a fresh node).
 
-A normal update (no erase) is only steps 1, 2 and 6. It keeps the node's settings.
+## nRF52, normal update (keeps the settings)
+Use `mcp__meshtastic__nrfutil_dfu` with the port and the artifact's `firmware-<env>-<ver>.zip` (`confirm=true`): it does the 1200 baud touch itself and needs no UF2 drive, so it works when macOS does not mount one. A run that does not print "Device programmed." failed. If no `.zip` exists, fall back to steps 1, 2 and 6 above with the `.uf2`. Then check `firmware_version` with `device_info`.
 
 ## Rules
 - Flash only the board and artifacts the caller named. Never erase unless the caller asked for a clean install. Never write a bootloader, never touch a second device.
