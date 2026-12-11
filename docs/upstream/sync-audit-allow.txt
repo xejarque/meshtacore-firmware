@@ -1,0 +1,7 @@
+# Exceptions of the current upstream sync, read by scripts/sync_audit.py. Empty it before the next one.
+# See docs/upstream/UPSTREAM_SYNC.md.
+#
+#   file   | <path glob> | -           | <reason>   a fork file that is gone
+#   line   | <path glob> | <substring> | <reason>   a fork line that is gone (- = any)
+#   upline | <path glob> | <substring> | <reason>   an upstream line the fork replaces
+#   test   | -           | <substring> | <reason>   a test case that is gone

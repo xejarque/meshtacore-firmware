@@ -9,6 +9,7 @@
 > | Format         | `trunk fmt`                                                                                                                             |
 > | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python) |
 > | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `AGENTS.md`                                                                             |
+> | Upstream sync  | `docs/upstream/UPSTREAM_SYNC.md`                                                                                                        |
 >
 > **Need this? It's here.**
 >
