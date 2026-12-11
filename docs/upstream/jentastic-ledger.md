@@ -88,6 +88,6 @@ Revisado hasta: **v2.8.301**.
 | 2026-11-14 | `4fbbc834f723` | DIY Variant, and reorganized license files. | pendiente | bloque 3d: variantes |
 | 2026-12-01 | `32c73d100a85` | Nexus 2.8.301 | pendiente | bloques 3a y 3c: arreglos /nexus y CLIENT_BASE |
 | 2026-12-01 | `ea324c072a11` | Nexus 2.8.301: CI build fixes, LR2021 frequency error | pendiente | bloque 3b: error de frecuencia en LR2021 |
-| 2026-12-02 | `73ae97a5b1a8` | Nexus 2.8.301: promicro PositionDB, OxiOTA ext flash partition | pendiente | bloques 3e y 3f: Oxi Backup y flash externa |
+| 2026-12-02 | `73ae97a5b1a8` | Nexus 2.8.301: promicro PositionDB, OxiOTA ext flash partition | en parte | 3e Oxi Backup traído (sin restaurar vaults ajenos, comando en `NexusOxiBackupCommand.cpp`); 3f flash externa pendiente |
 | 2026-12-03 | `483fb8abb912` | LR2021: /nexus CONVOLUTIONAL, TX with LI + convolutional coding | pendiente | bloque 3g: LR2021 CONVOLUTIONAL |
 | 2026-12-04 | `5421b57ce69f` | /nexus RSSI, RT, SR: stay silent on the node's own commands | pendiente | bloque 3a: arreglos /nexus |

@@ -26,6 +26,7 @@
 #include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusOxiBackupCommand.h"
 // Decaf-split (Nexus-28006): NexusModule_private.h is only present
 // in private builds. Gate the include so public builds compile cleanly
 // when the header is absent (the public tree strips it via
@@ -2762,17 +2763,18 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // nRF52 / Adafruit_LittleFS: use the abstracted fsTotalBytes() /
         // fsUsedBytes() helpers from FSCommon.cpp so we get the same semantics
         // as the rest of the firmware (lfs_traverse-based used count, fail-safe
-        // "full" on error). The 12 KB warm-store ring at 0xEA000-0xED000 is
-        // outside LittleFS and reported separately so operators see the total
-        // reserved flash budget for the node.
+        // "full" on error). The Oxi Backup page sits outside LittleFS and is
+        // reported on its own line.
         uint32_t total = (uint32_t)fsTotalBytes();
         uint32_t used  = (uint32_t)fsUsedBytes();
         uint32_t free  = (total >= used) ? (total - used) : 0;
+        char oxi[48];
+        nexus::describeOxiBackup(oxi, sizeof(oxi));
         snprintf(replyMsg, sizeof(replyMsg),
                  "MESHTACORE FS (nRF52):\n"
                  "  LittleFS: %uB / %uB (%uB free)\n"
-                 "  Warm ring: 12288B reserved (raw flash, 0xEA000-0xED000)",
-                 used, total, free);
+                 "  %s",
+                 used, total, free, oxi);
 #else
         snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FS: N/A");
 #endif

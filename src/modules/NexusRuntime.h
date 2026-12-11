@@ -22,6 +22,9 @@ inline uint32_t crc32(const void *data, size_t size)
     return ~crc;
 }
 
+/// Whether `image` is a /nexus.bin this firmware reads: magic, a known version, its size and CRC (NexusModule.cpp).
+bool isOurVault(const uint8_t *image, size_t size);
+
 template <typename Vault> bool decodeVault(Vault &out, size_t fileSize, size_t bytesRead, const char **reason)
 {
     auto reject = [reason](const char *why) {
