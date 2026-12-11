@@ -12,6 +12,7 @@
 #include "MeshService.h"
 #include "MessageStore.h"
 #include "NodeDB.h"
+#include "OxiBackupStore.h"
 #include "PacketHistory.h"
 #include "PowerFSM.h"
 #include "RadioInterface.h"
@@ -3039,7 +3040,8 @@ void NodeDB::loadFromDisk()
     // if (state != LoadFileResult::LOAD_SUCCESS) {
     //    installDefaultDeviceState(); // Our in RAM copy might now be corrupt
     //} else {
-    if ((state != LoadFileResult::LOAD_SUCCESS) || (devicestate.version < DEVICESTATE_MIN_VER)) {
+    const bool oxiDeviceBroken = (state != LoadFileResult::LOAD_SUCCESS) || (devicestate.version < DEVICESTATE_MIN_VER);
+    if (oxiDeviceBroken) {
         LOG_WARN("Devicestate %d is old or invalid, discard", devicestate.version);
         installDefaultDeviceState();
 
@@ -3114,6 +3116,7 @@ void NodeDB::loadFromDisk()
         }
     }
 #endif
+    const bool oxiConfigBroken = state != LoadFileResult::LOAD_SUCCESS;
     if (state == LoadFileResult::DECODE_FAILED) {
         // Config file present but undecodable this boot (corruption / torn write / transient decrypt fail).
         // loadProto() already zeroed `config`, so the keypair is gone from RAM; minting a new one would change
@@ -3275,6 +3278,7 @@ void NodeDB::loadFromDisk()
 
     state = loadProto(channelFileName, meshtastic_ChannelFile_size, sizeof(meshtastic_ChannelFile), &meshtastic_ChannelFile_msg,
                       &channelFile);
+    const bool oxiChannelsBroken = state != LoadFileResult::LOAD_SUCCESS;
     if (state != LoadFileResult::LOAD_SUCCESS) {
         installDefaultChannels(); // Our in RAM copy might now be corrupt
     } else {
@@ -3285,6 +3289,27 @@ void NodeDB::loadFromDisk()
             LOG_INFO("Loaded saved channelFile v%d", channelFile.version);
         }
     }
+
+#if HAS_OXI_BACKUP
+    // A settings file that is missing (fresh or formatted filesystem) or does not decode takes its part of the Oxi
+    // Backup, each on its own: a broken channels.proto takes the backup's channels, not its LoRa over a good config.
+    {
+        oxibackup::Parts broken;
+        broken.config = oxiConfigBroken;
+        broken.channels = oxiChannelsBroken;
+        broken.device = oxiDeviceBroken;
+        if (oxibackup::restoreOnBoot(broken)) {
+            if (broken.config)
+                configDecodeFailed = false; // the identity is back: no longer degraded
+            saveToDisk((broken.config ? SEGMENT_CONFIG : 0) | (broken.channels ? SEGMENT_CHANNELS : 0) |
+                       (broken.device ? SEGMENT_DEVICESTATE : 0));
+        }
+    }
+#else
+    (void)oxiDeviceBroken;
+    (void)oxiConfigBroken;
+    (void)oxiChannelsBroken;
+#endif
 
     clampLoadedLoraConfig();
 

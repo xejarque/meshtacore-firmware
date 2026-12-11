@@ -17,8 +17,10 @@
 #include "main.h"
 #include "memGet.h"
 #include "mesh/generated/meshtastic/apponly.pb.h"
+#include "modules/AdminModule.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusOxiBackupCommand.h"
 #include "modules/NexusRescue.h"
 #include "sleep.h"
 #include <pb_decode.h>
@@ -44,6 +46,13 @@ bool NexusModule::handleMeshtacoreCommand(const meshtastic_MeshPacket &mp, uint3
                strncasecmp(cmd, "VOLTAGE ", 8) == 0) {
         // /mtc VOLT [LIST|WAKE|<1..4> [...]]: voltage threshold rules (NexusMeshtacoreVolt.cpp).
         handleVoltCommand(mp, replyId, cmd);
+    } else if (isCommandWord(cmd, "OXIBACKUP")) {
+        // /mtc OXIBACKUP [NOW|RESTORE [CONFIRM]]: identity and settings in their own flash page (NexusOxiBackupCommand.cpp).
+        const char *args = strchr(cmd, ' ');
+        bool rebootNeeded = false;
+        nexus::runOxiBackupCommand(args ? args + 1 : "", replyMsg, sizeof(replyMsg), &rebootNeeded);
+        if (rebootNeeded && adminModule)
+            adminModule->reboot(5);
     } else if (strcasecmp(cmd, "RESCUE") == 0 || strcasecmp(cmd, "RESCUE SHOW") == 0) {
         // /mtc RESCUE [SHOW]: the copy restored after a factory reset or a wiped /prefs.
         NexusRescue::describe(replyMsg, sizeof(replyMsg));
