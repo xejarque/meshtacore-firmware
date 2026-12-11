@@ -67,3 +67,7 @@ pio run -e heltec-v3          # expect SUCCESS, ~66% flash
 With 6.2.0 + 312-1 a clean `heltec-v3` build ends in SUCCESS (about 8 min on a cold cache). A run that dies in ~30 s at link with the FortranCommon error means the venv is mixed or on `6.2.0.post1`.
 
 **Never let two cores share one checkout.** `.pio/build/` is a single directory for all envs, and `clean_build_dir()` deletes the whole thing whenever `compute_project_checksum()` changes - and that checksum includes the core version string. Two cores therefore wipe each other's artifacts on every alternation, leaving `release/` empty with no build error to point at.
+
+## Worktrees
+
+Before creating or removing a worktree, follow the "Worktrees" section of `AGENTS.md`.
