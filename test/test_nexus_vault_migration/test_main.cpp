@@ -175,23 +175,26 @@ void test_no_vault_applies_defaults_in_ram_without_saving()
 // Unit test for matchTargetedCmd() prefix dispatch.
 //
 // What is under test:
-//   - matchTargetedCmd() recognizes `/mt`, `/mc` and `/mtc` as valid prefix roots (case-insensitively).
-//   - matchTargetedCmd() rejects the retired `/nexus` and `/mcore` roots and the legacy `/jt`, `/jent`, `/jentastic` ones.
+//   - matchTargetedCmd() recognizes `/mt`, `/mc` and `/mtc` as valid prefix roots (case-insensitively), and Jentastic's
+//     `/nexus`, `/jt`, `/jent` and `/jentastic`, which the Nexus Android app sends.
+//   - matchTargetedCmd() rejects the retired `/mcore` root and any root with letters glued to it.
 //
 // Why that behavior is required:
-//   - The CLI standardizes on `/mt`, `/mc` and `/mtc`; every older prefix must be ignored to prevent unintended execution or
-//     ambiguous alias routing. `/mt` and `/mtc` share a first letter pair, so each must match only its own suffix.
+//   - The CLI standardizes on `/mt`, `/mc` and `/mtc`; the Jentastic roots stay so the Nexus app works against this
+//     firmware. `/mt` and `/mtc` (and `/jent` and `/jentastic`) share a start, so each must match only its own suffix.
 //
 // The regression guarded:
 //   - If a root is missing or case-sensitivity breaks, nodes ignore targeted commands on that root.
-//   - If an old root stays active, obsolete callers keep executing against it.
-void test_nexus_prefix_roots_mt_mc_and_mtc()
+//   - If a retired root stays active, obsolete callers keep executing against it.
+void test_nexus_prefix_roots_mt_mc_mtc_and_jentastic()
 {
     TestNexusModule module;
     strncpy(owner.short_name, "TEST", sizeof(owner.short_name));
 
     size_t kind = 0;
-    const char *roots[] = {"/mt-node TEST INFO", "/mc-node TEST INFO", "/mtc-node TEST INFO", "/MTC-NODE TEST INFO"};
+    const char *roots[] = {"/mt-node TEST INFO",    "/mc-node TEST INFO",   "/mtc-node TEST INFO",
+                           "/MTC-NODE TEST INFO",  "/nexus-node TEST INFO", "/jt-node TEST INFO",
+                           "/jent-node TEST INFO", "/jentastic-node TEST INFO", "/JENTASTIC-NODE TEST INFO"};
     for (const char *line : roots) {
         const char *cmd = module.matchTargetedCmd(line, &kind);
         TEST_ASSERT_NOT_NULL_MESSAGE(cmd, line);
@@ -199,8 +202,8 @@ void test_nexus_prefix_roots_mt_mc_and_mtc()
         TEST_ASSERT_EQUAL_size_t(TestNexusModule::TARGET_NAME, kind);
     }
 
-    const char *retired[] = {"/nexus-node TEST INFO", "/mcore-node TEST INFO", "/jt-node TEST INFO",
-                             "/jent-node TEST INFO",  "/jentastic-node TEST INFO", "/mtcx-node TEST INFO"};
+    const char *retired[] = {"/mcore-node TEST INFO", "/mtcx-node TEST INFO", "/nexusx-node TEST INFO",
+                             "/jtx-node TEST INFO", "/jentx-node TEST INFO"};
     for (const char *line : retired)
         TEST_ASSERT_NULL_MESSAGE(module.matchTargetedCmd(line, &kind), line);
 }
@@ -219,7 +222,7 @@ void setup()
     RUN_TEST(test_v68_vault_on_router_preserves_operator_choice);
     RUN_TEST(test_v67_vault_on_client_role_does_not_migrate);
     RUN_TEST(test_no_vault_applies_defaults_in_ram_without_saving);
-    RUN_TEST(test_nexus_prefix_roots_mt_mc_and_mtc);
+    RUN_TEST(test_nexus_prefix_roots_mt_mc_mtc_and_jentastic);
     exit(UNITY_END());
 }
 

@@ -221,6 +221,9 @@ Sequence these; don't parallelize on the same port.
 - Run `git worktree list` first and reuse an existing worktree for the same task or branch.
 - Create one with `orca worktree create --repo path:$HOME/git/meshtacore-firmware --name <name> --setup run`.
 - PlatformIO toolchains are shared in `~/.platformio`; do not install or copy them per worktree.
-- Each worktree builds its own `.pio/` (500-800 MB). Delete it when the task is done.
+- Each worktree builds its own `.pio/` (500-800 MB). Build only the envs the task needs, delete the board builds you no longer
+  need as you go, and delete `.pio/` when the task is done.
+- Build, test and flash from a worktree with the `meshtacore-build`, `meshtacore-test` and `meshtacore-flash` agents: the
+  MCP build and flash tools compile the main checkout instead.
 - Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
   otherwise ask.
