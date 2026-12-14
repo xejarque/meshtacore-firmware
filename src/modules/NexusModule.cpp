@@ -4711,6 +4711,18 @@ bool NexusModule::readVaultForDisplay(NexusVault *out, const char **reason) {
     return nexus::decodeVault(*out, size, read, reason);
 }
 
+bool meshtastic::nexus::isOurVault(const uint8_t *image, size_t size)
+{
+    auto *v = new (std::nothrow) NexusModule::NexusVault();
+    if (!v)
+        return false;
+    const size_t copied = std::min(size, sizeof(*v));
+    memcpy(v, image, copied);
+    const bool ours = nexus::decodeVault(*v, size, copied, nullptr);
+    delete v;
+    return ours;
+}
+
 bool NexusModule::loadVault()
 {
     NexusVault *v = new (std::nothrow) NexusVault();
