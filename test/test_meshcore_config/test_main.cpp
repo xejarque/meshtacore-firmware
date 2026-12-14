@@ -293,6 +293,26 @@ static void test_cad_ceiling_and_flags_round_trip()
     TEST_ASSERT_TRUE(defaults.twinGuardEnabled());
 }
 
+// The LR11x0/LR20x0 hybrid RX priority shares the flags byte: it defaults to Meshtastic first, so a node never changes
+// which network it loses without being told to, and it must survive SAVE without disturbing the other flags.
+static void test_sync_priority_defaults_to_meshtastic_and_round_trips()
+{
+    MeshCoreConfig in;
+    TEST_ASSERT_FALSE(in.meshCoreSyncFirst());
+    in.flags = MeshCoreConfig::FLAG_TWIN_GUARD_OFF;
+    in.setMeshCoreSyncFirst(true);
+    uint8_t image[MeshCoreConfig::IMAGE_LEN];
+    TEST_ASSERT_EQUAL_size_t(MeshCoreConfig::IMAGE_LEN, MeshCoreConfig::encode(in, image, sizeof(image)));
+    MeshCoreConfig out;
+    TEST_ASSERT_TRUE(MeshCoreConfig::decode(image, sizeof(image), &out));
+    TEST_ASSERT_TRUE(out.meshCoreSyncFirst());
+    TEST_ASSERT_FALSE(out.twinGuardEnabled());
+
+    out.setMeshCoreSyncFirst(false);
+    TEST_ASSERT_FALSE(out.meshCoreSyncFirst());
+    TEST_ASSERT_FALSE(out.twinGuardEnabled());
+}
+
 // Downgrade safety: firmware from before version 4 rejects an image it does not know and falls back to the defaults, which
 // switches a relay set to OFF back on. So version 4 is written only when one of its own settings is in use, which includes
 // the offset the adaptive CAD saves by itself: from then on a downgrade starts from the defaults.
@@ -396,6 +416,7 @@ void setup()
     initializeTestEnvironment();
     UNITY_BEGIN();
     RUN_TEST(test_round_trip_keeps_relay_and_period);
+    RUN_TEST(test_sync_priority_defaults_to_meshtastic_and_round_trips);
     RUN_TEST(test_default_config_is_the_built_in_behaviour);
     RUN_TEST(test_zero_period_means_the_twelve_hour_default);
     RUN_TEST(test_period_bounds_are_one_to_one_hundred_sixty_eight_hours);

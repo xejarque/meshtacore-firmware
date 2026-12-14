@@ -43,6 +43,11 @@ template <class T> class LR11x0Interface : public RadioLibInterface
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     bool meshCoreTxSupported() const override { return true; }
+    bool hasMeshCoreSyncPriority() const override { return true; }
+    uint16_t meshCoreHybridRxWord() const override
+    {
+        return isMeshCoreSyncFirst() ? MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD : MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD;
+    }
 #endif
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER

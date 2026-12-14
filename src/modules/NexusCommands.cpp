@@ -719,6 +719,15 @@ static bool isChecksigReplyText(const char *text) {
            strncmp(text, "📄 MESHTACORE CHECKSIG", sizeof("📄 MESHTACORE CHECKSIG") - 1) == 0;
 }
 
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+// The word differs per radio family and, on LR11x0/LR20x0, with /mtc MESHCORE HYBRID MC|MT.
+static unsigned hybridRxWordInUse()
+{
+    const RadioLibInterface *radio = RadioLibInterface::instance;
+    return radio ? radio->meshCoreHybridRxWord() : MESHTASTIC_MESHCORE_RX_SYNCWORD;
+}
+#endif
+
 void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly, int redirect_depth) {
     if (!cmd) return;
     if (redirect_depth > NEXUS_MAX_REDIRECT_DEPTH || commandDepth > NEXUS_MAX_REDIRECT_DEPTH) {
@@ -1644,15 +1653,15 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 setIntervalFromNow(50);
             } else {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
-                // MeshCore hybrid build: RX is pinned to MESHTASTIC_MESHCORE_RX_SYNCWORD by
-                // SX126xInterface::startReceive(), which does not consult syncword_override at all.
+                // MeshCore hybrid build: the driver pins RX to its hybrid word
+                // and does not consult syncword_override at all.
                 // Setting an override would therefore change TX only: the node would transmit on a
                 // sync word its own receiver does not listen for, every reply would be lost, and the
                 // operator would get no confirmation of anything. Rejected on purpose. Build with
                 // -DMESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC=0 to get the original Nexus behaviour.
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE: SYNCWORD disabled (hybrid RX 0x%04X). Build without MeshCore hybrid sync to use it.",
-                         (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD);
+                         "MESHTACORE: SYNCWORD disabled (hybrid RX 0x%02X). Build without MeshCore hybrid sync to use it.",
+                         hybridRxWordInUse());
 #else
                 // Parse hex (0x..) or decimal. SyncWord is a single byte 0x00-0xFF.
                 char *endptr = nullptr;
@@ -1681,11 +1690,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
             if (syncword_override != 0) {
                 snprintf(replyMsg, sizeof(replyMsg),
-                         "MESHTACORE Sync Word: RX hybrid 0x%04X, TX 0x%02X (stale override, RESET to fix)",
-                         (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD, syncword_override);
+                         "MESHTACORE Sync Word: RX hybrid 0x%02X, TX 0x%02X (stale override, RESET to fix)",
+                         hybridRxWordInUse(), syncword_override);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Sync Word: RX hybrid 0x%04X, TX 0x2B",
-                         (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD);
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Sync Word: RX hybrid 0x%02X, TX 0x2B",
+                         hybridRxWordInUse());
             }
 #else
             if (syncword_override == 0) {

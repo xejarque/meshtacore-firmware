@@ -63,6 +63,7 @@ class TestLr2021Interface : public LR2021Interface
     using LR20x0Interface<LR2021Radio>::applyRegulator;
     using LR20x0Interface<LR2021Radio>::isChannelActive;
     using LR20x0Interface<LR2021Radio>::launchTransmit;
+    using LR20x0Interface<LR2021Radio>::startTransmitChecked;
 
     // The plain chip command: setStandbyXOSC() would also latch XOSC standby into the suite's shared driver.
     int16_t chipStandby(uint8_t mode) { return lora.standby(mode); }
@@ -140,6 +141,20 @@ static void test_lr20x0_launchTransmit_reports_a_refused_settx()
     TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
 }
 
+// RadioLib's TX staging appends to the FIFO, so bytes a cut-short TX left there go out ahead of the next frame. A raw
+// MeshCore frame reaches startTransmitChecked() without launchTransmit(), so the clearing has to happen there.
+static void test_lr20x0_startTransmitChecked_clears_a_stale_tx_fifo()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    // The level comes back in the transfer after the command: the status byte, then 5 bytes held. One status byte, not
+    // the chip's two: only begin() widens it, and no test here runs it.
+    hal.reply(op16(RADIOLIB_LR2021_CMD_GET_TX_FIFO_LEVEL), 0x04, {0x04, 0x00, 0x05}, 1);
+    const uint8_t frame[4] = {1, 2, 3, 4};
+    TEST_ASSERT_EQUAL_INT16(RADIOLIB_ERR_NONE, iface.startTransmitChecked(frame, sizeof(frame)));
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_TX_FIFO)));
+}
+
 // develop's verdict on a failed scan: a CAD the chip refuses (-706) reads as a free channel, after one
 // attempt. #12038 replaces this with ChannelScan::Failed; update this test there.
 static void test_lr20x0_isChannelActive_reports_a_refused_cad_free()
@@ -205,6 +220,7 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);
     RUN_TEST(test_lr20x0_isChannelActive_reports_cad_done_free);
     RUN_TEST(test_lr20x0_launchTransmit_reports_a_refused_settx);
+    RUN_TEST(test_lr20x0_startTransmitChecked_clears_a_stale_tx_fifo);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_refused_cad_free);
     RUN_TEST(test_lr20x0_applyRegulator_sends_SetRegMode_from_standby_rc);
     RUN_TEST(test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself);

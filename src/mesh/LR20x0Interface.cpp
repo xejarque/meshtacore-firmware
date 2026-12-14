@@ -794,7 +794,7 @@ template <typename T> int16_t LR20x0Interface<T>::setRxSyncWord()
     // RX listens on the hybrid word so one radio hears Meshtastic (0x2B) and MeshCore (0x12). The alternate modem has
     // no LoRa sync word of its own to protect, so it keeps the plain Meshtastic one.
     // /mtc MESHCORE HYBRID OFF puts the plain Meshtastic word back, so MeshCore is not heard.
-    const uint8_t word = (altModemActive() || !meshCoreHybridSync) ? syncWord : MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD;
+    const uint8_t word = (altModemActive() || !meshCoreHybridSync) ? syncWord : (uint8_t)meshCoreHybridRxWord();
 #else
     const uint8_t word = syncWord;
 #endif
@@ -830,7 +830,7 @@ template <typename T> void LR20x0Interface<T>::configHardwareForSend()
     RadioLibInterface::configHardwareForSend();
 }
 
-template <typename T> int16_t LR20x0Interface<T>::launchTransmit(size_t numbytes)
+template <typename T> void LR20x0Interface<T>::discardStaleTxBytes()
 {
     // RadioLib's TX staging appends to the TX FIFO and never empties it, so bytes a cut-short TX left there would go out
     // ahead of this packet, at this packet's length, and push every later packet out of line by the same amount.
@@ -840,7 +840,6 @@ template <typename T> int16_t LR20x0Interface<T>::launchTransmit(size_t numbytes
         LOG_WARN("LR20x0 TX FIFO held %u bytes from an earlier TX, cleared", (unsigned)level);
     if (!levelRead || level)
         module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_CLEAR_TX_FIFO, NULL, 0, true, true); // private in RadioLib
-    return RadioLibInterface::launchTransmit(numbytes);
 }
 
 template <typename T> void LR20x0Interface<T>::discardUnreadRxFrame()

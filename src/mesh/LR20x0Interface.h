@@ -50,6 +50,11 @@ template <class T> class LR20x0Interface : public RadioLibInterface
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     bool meshCoreTxSupported() const override { return true; }
+    bool hasMeshCoreSyncPriority() const override { return true; }
+    uint16_t meshCoreHybridRxWord() const override
+    {
+        return isMeshCoreSyncFirst() ? MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD : MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD;
+    }
 #endif
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -115,8 +120,8 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     uint8_t getCadSymbolCountSubGhz() const override { return 4; }
     uint8_t getCadSymbolCountWideLora() const override { return 8; }
 
-    /** Empty the TX FIFO of anything an earlier TX left behind, then hand the packet to RadioLib */
-    int16_t launchTransmit(size_t numbytes) override;
+    /** Empty the TX FIFO of anything an earlier TX left behind, for Meshtastic packets and raw MeshCore frames alike */
+    void discardStaleTxBytes() override;
 
     /** Empty the RX FIFO of a frame nothing read out: RadioLib empties it only at the end of readData() */
     void discardUnreadRxFrame() override;

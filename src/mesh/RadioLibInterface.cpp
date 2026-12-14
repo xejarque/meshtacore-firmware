@@ -1694,6 +1694,7 @@ int16_t RadioLibInterface::launchTransmit(size_t numbytes)
 
 int16_t RadioLibInterface::startTransmitChecked(const uint8_t *data, size_t len)
 {
+    discardStaleTxBytes();
     int16_t res = iface->startTransmit(data, len);
 #if !RADIOLIB_SPI_PARANOID
     // Without paranoid SPI nothing reads SetTx's status (LR11x0/LR20x0 report it on the next transfer), so a refused

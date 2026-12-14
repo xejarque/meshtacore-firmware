@@ -81,10 +81,16 @@ struct MeshCoreConfig {
     static bool validCadCeiling(uint32_t secs) { return secs >= MIN_CAD_CEILING_SECS && secs <= MAX_CAD_CEILING_SECS; }
     uint8_t effectiveCadCeilingSecs() const { return cadCeilingSecs ? cadCeilingSecs : DEFAULT_CAD_CEILING_SECS; }
 
-    static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0;  // twin.guard off: damaged flood copies are forwarded again
-    static constexpr uint8_t FLAG_CAD_AUTO_OFF = 1 << 1;    // cad.auto off: probes are counted but the offset does not move
-    static constexpr uint8_t FLAG_CAD_PROBE_OFF = 1 << 2;   // no CAD probes, nor the noise-floor samples they ride on
-    static constexpr uint8_t FLAG_CAD_BUSYCAP_OFF = 1 << 3; // no airtime cap on the probe busy rate
+    static constexpr uint8_t FLAG_TWIN_GUARD_OFF = 1 << 0;      // twin.guard off: damaged flood copies are forwarded again
+    static constexpr uint8_t FLAG_CAD_AUTO_OFF = 1 << 1;        // cad.auto off: probes are counted but the offset does not move
+    static constexpr uint8_t FLAG_CAD_PROBE_OFF = 1 << 2;       // no CAD probes, nor the noise-floor samples they ride on
+    static constexpr uint8_t FLAG_CAD_BUSYCAP_OFF = 1 << 3;     // no airtime cap on the probe busy rate
+    static constexpr uint8_t FLAG_SYNC_MESHCORE_FIRST = 1 << 4; // LR11x0/LR20x0 hybrid RX: MeshCore before Meshtastic
+    bool meshCoreSyncFirst() const { return (flags & FLAG_SYNC_MESHCORE_FIRST) != 0; }
+    void setMeshCoreSyncFirst(bool first)
+    {
+        flags = (uint8_t)(first ? flags | FLAG_SYNC_MESHCORE_FIRST : flags & ~FLAG_SYNC_MESHCORE_FIRST);
+    }
     bool twinGuardEnabled() const { return (flags & FLAG_TWIN_GUARD_OFF) == 0; }
     bool cadAutoEnabled() const { return (flags & FLAG_CAD_AUTO_OFF) == 0; }
 
