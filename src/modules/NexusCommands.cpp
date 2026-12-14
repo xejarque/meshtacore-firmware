@@ -439,7 +439,10 @@ static void sendNexusStatusMessage(const char *text, uint8_t channel = 0)
     p->decoded.want_response = false;
     p->priority = meshtastic_MeshPacket_Priority_BACKGROUND;
     p->channel = channel;
-    service->sendToMesh(p);
+    if (meshtastic::nexusModule)
+        meshtastic::nexusModule->deferSend(p); // only commands call this: runOnce() sends it
+    else
+        packetPool.release(p);
 }
 
 // Build fingerprint: the plain-text "MTCBUILD:" marker lets the web updater read the id from a .bin.
@@ -734,7 +737,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         ReplyContext context{mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly,
                              toPhoneOnly || (mp.to != myNodeInfo.my_node_num)};
         const char *error = "MESHTACORE: Command nesting limit exceeded (max 3).";
-        sendReply(context, error, strlen(error));
+        if (!context.phoneOnly)
+            queueMeshReply(context.to, context.channel, context.replyId, error, strlen(error), false, true);
+        if (context.phoneOnly || context.copyToPhone)
+            sendToPhone(context.to, context.channel, context.replyId, error, strlen(error));
         return;
     }
     const unsigned pagingGenerationBefore = pagingGeneration;
@@ -891,21 +897,23 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         if (foundTarget && *p != '\0') {
             LOG_INFO("MTC: Command REDIRECT to %08x Ch %d: %s", (unsigned int)targetTo, (int)targetCh, p);
             // Re-execute with overridden context
-            meshtastic_MeshPacket mock = mp;
-            mock.channel = targetCh;
-            mock.from = (targetTo == 0xFFFFFFFF) ? mp.from : targetTo;
-            mock.to = (targetTo == 0xFFFFFFFF) ? 0xFFFFFFFF : myNodeInfo.my_node_num;
-
-            // Swap 'from' so replies target the new node if it's a DM
-            if (targetTo != 0xFFFFFFFF) {
-                mock.from = targetTo;
+            // From the pool, not a local: the copy would sit under the whole redirected command.
+            meshtastic_MeshPacket *mock = packetPool.allocCopy(mp, 0);
+            if (!mock) {
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Redirect failed, out of packet memory. Try again.");
+                finishNexusCommandReply(mp, cmd, replyId, toPhoneOnly, pagingGenerationBefore);
+                return;
             }
+            mock->channel = targetCh;
+            mock->from = (targetTo == 0xFFFFFFFF) ? mp.from : targetTo;
+            mock->to = (targetTo == 0xFFFFFFFF) ? 0xFFFFFFFF : myNodeInfo.my_node_num;
 
             // The app's names are translated at the command root only; the command a REDIRECT carries needs it too.
             // Ours are never longer than Jentastic's, so a command that fits here keeps fitting.
             char renamed[160];
             const char *carried = toOurCommandName(p, renamed, sizeof(renamed));
-            handleNexusCommand(mock, carried ? carried : p, (targetTo == 0xFFFFFFFF), replyId, toPhoneOnly, redirect_depth + 1);
+            handleNexusCommand(*mock, carried ? carried : p, (targetTo == 0xFFFFFFFF), replyId, toPhoneOnly, redirect_depth + 1);
+            packetPool.release(mock);
             return;
         }
     }
@@ -1838,8 +1846,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 } else {
                     // Direct macro
                     snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Executing macro '%s'...", name);
-                    handleNexusCommand(mp, nexus_macros[slot].command, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1);
-                    replySuppressed = true; // the nested command already answered
+                    if (deferCommand(mp, nexus_macros[slot].command, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1))
+                        replySuppressed = true; // the macro's command sends its own reply
+                    else
+                        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro '%s' not run, command queue full. Try again.",
+                                 name);
                     return;
                 }
             } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro '%s' not found", name);
@@ -2198,11 +2209,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                  ok ? "OK" : "FAILED", (int)freeze_nodedb, (int)freeze_warm, (int)freeze_device, (int)freeze_config);
     }
     else if (kFirewallCommands && (strcasecmp(cmd, "FIREWALL") == 0 || strcasecmp(cmd, "FW") == 0 ||
-             strncasecmp(cmd, "FIREWALL ", 10) == 0 || strncasecmp(cmd, "FW ", 3) == 0)) {
+             strncasecmp(cmd, "FIREWALL ", 9) == 0 || strncasecmp(cmd, "FW ", 3) == 0)) {
         // FIREWALL / FW: aggregated firewall status (single paging buffer)
-        // FIREWALL <sub> / FW <sub>: delegate to existing handler (recursive dispatch).
+        // FIREWALL <sub> / FW <sub>: that section's own command, run from runOnce().
         const char *sub = nullptr;
-        if (strncasecmp(cmd, "FIREWALL ", 10) == 0) sub = cmd + 10;
+        if (strncasecmp(cmd, "FIREWALL ", 9) == 0) sub = cmd + 9;
         else if (strncasecmp(cmd, "FW ", 3) == 0) sub = cmd + 3;
         while (sub && *sub == ' ') sub++;
 
@@ -2212,10 +2223,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 strncasecmp(sub, "FIREWALL ", 10) == 0 || strcasecmp(sub, "FIREWALL") == 0) {
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FW nested call rejected (anti-recursion guard).");
             } else {
-                // Delegate to existing handler with the sub-command as the new cmd.
-                // Original reply_id is preserved; sub-handler fills replyMsg.
-                handleNexusCommand(mp, sub, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1);
-                replySuppressed = true; // the nested command already answered
+                if (deferCommand(mp, sub, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1))
+                    replySuppressed = true; // the section's command sends its own reply
+                else
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: FW section not run, command queue full. Try again.");
                 return;
             }
         } else {
@@ -2656,8 +2667,13 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
     else if (isCommandWord(cmd, "SAVE") || strcasecmp(cmd, "BSAVE") == 0) {
         const char *p = skipToken(cmd);
         if (strcasecmp(cmd, "BSAVE") == 0 || strcasecmp(p, "BACKUP") == 0) {
-            bool ok = nodeDB->backupPreferences(meshtastic_AdminMessage_BackupLocation_FLASH);
-            snprintf(replyMsg, sizeof(replyMsg), ok ? "MESHTACORE: Config snapshot saved to Flash." : "MESHTACORE: Backup save failed.");
+            DeferredJob job; // the backup needs about 3 KB of stack: run it, and answer, from runOnce()
+            job.kind = DeferredKind::BackupSave;
+            job.reply = {isDM ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
+            if (deferJob(job))
+                replySuppressed = true;
+            else
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Busy, try again.");
         } else {
             const bool saved = saveVault();
             if (saved) saveMeshCoreSettings();
@@ -2668,13 +2684,13 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
     else if (isCommandWord(cmd, "LOAD") || strcasecmp(cmd, "BLOAD") == 0) {
         const char *p = skipToken(cmd);
         if (strcasecmp(cmd, "BLOAD") == 0 || strcasecmp(p, "BACKUP") == 0) {
-            if (nodeDB->restorePreferences(meshtastic_AdminMessage_BackupLocation_FLASH,
-                                           SEGMENT_DEVICESTATE | SEGMENT_CONFIG | SEGMENT_MODULECONFIG | SEGMENT_CHANNELS)) {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Config restored. Rebooting...");
-                if (adminModule) adminModule->reboot(5);
-            } else {
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: BLOAD Error - Backup not found or invalid.");
-            }
+            DeferredJob job;
+            job.kind = DeferredKind::BackupLoad;
+            job.reply = {isDM ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
+            if (deferJob(job))
+                replySuppressed = true;
+            else
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Busy, try again.");
         } else {
             const bool loaded = loadVault();
             if (loaded) loadMeshCoreSettings();
@@ -7205,8 +7221,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 memcpy(tp->decoded.payload.bytes, p, msgLen);
                 tp->decoded.payload.size = msgLen;
 
-                if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch 0");
+                if (deferSend(tp))
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch 0");
+                else
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text not sent: command queue full, try again.");
             }
         }
     }
@@ -7230,8 +7248,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 memcpy(tp->decoded.payload.bytes, msgStart, msgLen);
                 tp->decoded.payload.size = msgLen;
 
-                if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch %d (%s)", chIdx, channels.getByIndex(chIdx).settings.name);
+                if (deferSend(tp))
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text sent to Ch %d (%s)", chIdx,
+                             channels.getByIndex(chIdx).settings.name);
+                else
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Text not sent: command queue full, try again.");
             }
         }
     }
@@ -7241,8 +7262,14 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 #if !MESHTASTIC_EXCLUDE_GPS
         if (positionModule) {
             bool isDM = (mp.to == myNodeInfo.my_node_num);
-            positionModule->sendOurPosition(isDM ? mp.from : NODENUM_BROADCAST, false, mp.channel);
-            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Position injected to %s", isDM ? "DM" : "Channel");
+            DeferredJob job;
+            job.kind = DeferredKind::Position;
+            job.node = isDM ? mp.from : NODENUM_BROADCAST;
+            job.channel = mp.channel;
+            if (deferJob(job))
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Position injected to %s", isDM ? "DM" : "Channel");
+            else
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Position not sent: command queue full, try again.");
         } else {
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: PositionModule not available.");
         }
@@ -7337,9 +7364,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 
                 np->decoded.payload.size = pb_encode_to_bytes(np->decoded.payload.bytes, sizeof(np->decoded.payload.bytes), &meshtastic_User_msg, &user);
 
-                if (service) service->sendToMesh(np);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NodeInfo injected for !%08x on Ch:%d (%s)%s",
-                         targetId, targetCh, channels.getByIndex(targetCh).settings.name, isMqtt ? " [MQTT]" : "");
+                if (deferSend(np))
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NodeInfo injected for !%08x on Ch:%d (%s)%s", targetId,
+                             targetCh, channels.getByIndex(targetCh).settings.name, isMqtt ? " [MQTT]" : "");
+                else
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NodeInfo not sent: command queue full, try again.");
             }
         }
     }
@@ -7414,12 +7443,16 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 trace_reply_channel = mp.channel;
                 traceReply = {isDM ? mp.from : 0xFFFFFFFF, mp.channel, replyId, toPhoneOnly, toPhoneOnly || !isDM};
                 traceRouteModule->setNexusTraceCallback(onNexusTraceResult);
-                if (traceRouteModule->startTraceRoute(targetId)) {
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Starting trace to !%08x...", targetId);
+                DeferredJob job; // runOnce() starts it (TraceRouteModule sends from inside) and answers
+                job.kind = DeferredKind::Trace;
+                job.node = targetId;
+                job.reply = traceReply;
+                if (deferJob(job)) {
+                    replySuppressed = true;
                 } else {
                     trace_active = false;
-                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trace failed to start");
                     trace_reply_to = 0;
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Trace not started: command queue full, try again.");
                 }
             }
         } else {
@@ -8184,7 +8217,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 tp->decoded.want_response = true;
                 tp->decoded.request_id = generatePacketId();
                 tp->decoded.payload.size = 0; // Standard Traceroute Start
-                if (service) service->sendToMesh(tp);
+            }
+            if (tp && deferSend(tp)) {
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NETSCAN started. Collecting for 60s...");
             } else {
                 netscan_active = false; // nothing was sent: do not block the next NETSCAN
@@ -8243,10 +8277,9 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     size_t rLen = strlen(replyMsg);
                     memcpy(reply->decoded.payload.bytes, replyMsg, rLen);
                     reply->decoded.payload.size = rLen;
-
-                    // 4. Send to mesh - neighbors will repeat this specific ID
-                    if (service) service->sendToMesh(reply);
-
+                }
+                // 4. Send to mesh (from runOnce) - neighbors will repeat this specific ID
+                if (reply && deferSend(reply)) {
                     LOG_INFO("MTC: ClientScan initialized for ID !%08x (%us)", (unsigned int)clientscan_target_id, (unsigned int)duration);
 
                     // The trigger packet above is the reply; do not send another.
@@ -8515,8 +8548,10 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
                 if (mLen > sizeof(tp->decoded.payload.bytes)) mLen = sizeof(tp->decoded.payload.bytes);
                 memcpy(tp->decoded.payload.bytes, p, mLen);
                 tp->decoded.payload.size = mLen;
-                if (service) service->sendToMesh(tp);
-                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DM sent to !%08x", (unsigned int)targetId);
+                if (deferSend(tp))
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DM sent to !%08x", (unsigned int)targetId);
+                else
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: DM not sent: command queue full, try again.");
             }
         }
     }

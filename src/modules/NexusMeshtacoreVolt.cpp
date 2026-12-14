@@ -234,6 +234,7 @@ void NexusModule::runRuleCommand(const char *command)
     self.from = myNodeInfo.my_node_num;
     self.to = myNodeInfo.my_node_num;
     handleNexusCommand(self, command, false, 0, true);
+    runDeferredJobs(); // now: the next rule, or the hibernation, may put the node to sleep
 }
 
 void NexusModule::runVoltageAutomations()

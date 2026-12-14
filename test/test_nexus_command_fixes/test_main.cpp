@@ -1,5 +1,6 @@
 // Unit tests for the /mtc command fixes ported from Jentastic 2.8.301 (NexusCommands.cpp, NexusModule.cpp,
-// NexusMeshtacoreVolt.cpp): replies that were lost, overwritten or wrong, and arguments that stored or acted on bad data.
+// NexusMeshtacoreVolt.cpp) and from 2.8.302 (NexusDeferredJobs.cpp): replies that were lost, overwritten or wrong, and arguments
+// that stored or acted on bad data.
 //
 // What is under test:
 //   - finishNexusCommandReply(): a command that wrote nothing is still answered; the ones that must be quiet are.
@@ -9,6 +10,8 @@
 //   - interceptOutgoing(): an emoji reaction must not set the OK-to-MQTT bit.
 //   - isRelayedText(): BASETEXTS has to recognize the encrypted duplicate of a text it relayed.
 //   - runVoltageAutomations(): a WAKE rule while hibernating, where every check is a single pass.
+//   - The deferred jobs (NexusDeferredJobs.cpp): sends, BSAVE and macros wait for runOnce(), off the dispatcher's stack.
+//   - FIREWALL <section>, and the CORE_PORTNUMS_ONLY exemption of the Nexus channels.
 //
 // Why it matters: the command line is often the only way into a remote node. A silent or wrong answer makes the operator
 // repeat or trust the wrong thing, a half-written key locks them out, and a WAKE rule that never fires leaves the node
@@ -17,6 +20,7 @@
 // Regressions guarded: each case names the behaviour before the fix, and fails when that code is put back.
 #include "NodeDB.h"
 #include "PowerStatus.h"
+#include "Router.h"
 #include "TestUtil.h"
 #include "support/NexusModuleTestShim.h"
 #include <string.h>
@@ -30,6 +34,8 @@ using meshtastic::NexusModuleTestShim;
 
 // One module for the whole suite: a NexusModule keeps a few bytes for good, and LeakSanitizer reports a destroyed one.
 NexusModuleTestShim *module;
+// Only the send cases install it: the others rely on there being no router.
+Router *sendingRouter;
 
 void assertReplyHas(const char *expected, const char *reply)
 {
@@ -171,6 +177,86 @@ void test_a_wake_rule_fires_in_the_single_pass_a_hibernating_node_gets()
     powerStatus = boardStatus;
 }
 
+// A send from inside the command loops the broadcast back through every module on top of the dispatcher's stack.
+void test_a_send_command_leaves_the_packet_for_run_once()
+{
+    router = sendingRouter;
+    assertReplyHas("Text sent", module->dispatch("TEXT hello"));
+    TEST_ASSERT_EQUAL_INT(1, module->pendingJobs());
+    module->runPendingJobs();
+    TEST_ASSERT_EQUAL_INT(0, module->pendingJobs());
+    router = nullptr;
+}
+
+void test_a_send_that_does_not_fit_in_the_queue_is_not_confirmed()
+{
+    router = sendingRouter;
+    for (int i = 0; i < 4; i++)
+        assertReplyHas("Text sent", module->dispatch("TEXT hello"));
+    assertReplyHas("queue full", module->dispatch("TEXT hello"));
+    module->runPendingJobs();
+    router = nullptr;
+}
+
+void test_a_config_backup_waits_for_run_once()
+{
+    TEST_ASSERT_EQUAL_STRING("", module->dispatch("BSAVE"));
+    TEST_ASSERT_EQUAL_INT(1, module->pendingJobs());
+    module->runPendingJobs();
+    TEST_ASSERT_EQUAL_INT(0, module->pendingJobs());
+}
+
+void test_a_macro_runs_from_run_once_not_inside_the_command()
+{
+    module->run("MACRO SET quiet FEATURES BASEFILL OFF");
+    module->dispatch("MR quiet");
+    TEST_ASSERT_EQUAL_INT(1, module->pendingJobs());
+    assertReplyHas("BASEFILL:ON", module->dispatch("FEATURES"));
+    module->runPendingJobs();
+    assertReplyHas("BASEFILL:off", module->dispatch("FEATURES"));
+    module->run("FEATURES OFF");
+}
+
+// The length passed to strncasecmp() included the terminator, so a section never matched.
+void test_firewall_with_a_section_answers_like_the_section()
+{
+    static char direct[meshtastic::NEXUS_MAX_REPLY];
+    strncpy(direct, module->run("DROPS"), sizeof(direct) - 1);
+    TEST_ASSERT_EQUAL_STRING(direct, module->run("FIREWALL DROPS"));
+    TEST_ASSERT_EQUAL_STRING(direct, module->run("FW DROPS"));
+}
+
+// The next rule, or the hibernation that follows, may put the node to sleep before runOnce() comes round again.
+void test_a_volt_rule_sends_before_the_node_can_go_to_sleep()
+{
+    static meshtastic::PowerStatus low(meshtastic::OptTrue, meshtastic::OptFalse, meshtastic::OptFalse, 3400, 10);
+    meshtastic::PowerStatus *const boardStatus = powerStatus;
+    powerStatus = &low;
+    router = sendingRouter;
+    NexusModule::NexusVoltRule &warn = module->volt_rules[1]; // slot 0 has already fired
+    warn.mv = 3500;
+    warn.direction = NexusModule::NEXUS_VOLT_DIR_LOW;
+    warn.action = NexusModule::NEXUS_VOLT_ACT_CMD;
+    strncpy(warn.command, "TEXT low battery", sizeof(warn.command) - 1);
+
+    for (int reading = 0; reading < 5; reading++) // past the debounce: the rule fires once
+        module->evaluateVoltRules();
+
+    assertReplyHas("Text sent", module->lastReply());
+    TEST_ASSERT_EQUAL_INT(0, module->pendingJobs());
+    warn = NexusModule::NexusVoltRule{};
+    router = nullptr;
+    powerStatus = boardStatus;
+}
+
+void test_a_nexus_channel_keeps_every_port_under_core_portnums_only()
+{
+    constexpr auto coreOnly = meshtastic_Config_DeviceConfig_RebroadcastMode_CORE_PORTNUMS_ONLY;
+    TEST_ASSERT_TRUE(meshtastic::corePortsOnlyApplies(coreOnly, false));
+    TEST_ASSERT_FALSE(meshtastic::corePortsOnlyApplies(coreOnly, true));
+    TEST_ASSERT_FALSE(meshtastic::corePortsOnlyApplies(meshtastic_Config_DeviceConfig_RebroadcastMode_ALL, false));
+}
+
 } // namespace
 
 void setUp(void) {}
@@ -182,6 +268,7 @@ void setup()
     nodeDB = new NodeDB();
     module = new NexusModuleTestShim();
     meshtastic::nexusModule = module;
+    sendingRouter = new Router();
     UNITY_BEGIN();
     RUN_TEST(test_a_command_that_wrote_nothing_is_still_answered);
     RUN_TEST(test_signal_reports_stay_quiet_about_this_nodes_own_commands);
@@ -198,6 +285,13 @@ void setup()
     RUN_TEST(test_an_emoji_reaction_does_not_allow_mqtt);
     RUN_TEST(test_the_encrypted_duplicate_of_a_relayed_text_is_recognized);
     RUN_TEST(test_a_wake_rule_fires_in_the_single_pass_a_hibernating_node_gets);
+    RUN_TEST(test_a_send_command_leaves_the_packet_for_run_once);
+    RUN_TEST(test_a_send_that_does_not_fit_in_the_queue_is_not_confirmed);
+    RUN_TEST(test_a_config_backup_waits_for_run_once);
+    RUN_TEST(test_a_macro_runs_from_run_once_not_inside_the_command);
+    RUN_TEST(test_firewall_with_a_section_answers_like_the_section);
+    RUN_TEST(test_a_volt_rule_sends_before_the_node_can_go_to_sleep);
+    RUN_TEST(test_a_nexus_channel_keeps_every_port_under_core_portnums_only);
     exit(UNITY_END());
 }
 

@@ -8,6 +8,7 @@
 
 #pragma once
 #include "Channels.h"
+#include "concurrency/Lock.h"
 #include "concurrency/OSThread.h"
 #include "configuration.h"
 #include "detect/ScanI2CConsumer.h"
@@ -223,6 +224,39 @@ private:
         bool phoneOnly = false;
         bool copyToPhone = true;
     };
+    // Work a command leaves for runOnce() (NexusDeferredJobs.cpp): the dispatcher is too deep for a router send.
+    enum class DeferredKind : uint8_t { Packet, Position, Trace, BackupSave, BackupLoad, Command };
+    struct DeferredJob {
+        DeferredKind kind = DeferredKind::Packet;
+        meshtastic_MeshPacket *packet = nullptr; // Packet: owned until sent. Command: copy of the request
+        char *command = nullptr;                 // Command: heap copy of the text
+        uint32_t node = 0;                       // Position: destination. Trace: target
+        uint32_t replyId = 0;                    // Command
+        uint8_t channel = 0;                     // Position
+        uint8_t depth = 0;                       // Command: nesting depth it runs at
+        bool isBroadcast = false;                // Command
+        bool toPhoneOnly = false;                // Command
+        ReplyContext reply;                      // Trace, BackupSave, BackupLoad
+    };
+    static constexpr uint8_t kDeferredJobSlots = 4;
+    DeferredJob deferredJobs[kDeferredJobSlots];
+    uint8_t deferredJobHead = 0, deferredJobCount = 0;
+    concurrency::Lock deferredJobLock;
+    bool deferJob(const DeferredJob &job);
+    // False when out of memory or the queue is full.
+    bool deferCommand(const meshtastic_MeshPacket &request, const char *command, bool isBroadcast, uint32_t replyId,
+                      bool toPhoneOnly, int depth);
+    void runDeferredJobs();
+    void runDeferredJob(const DeferredJob &job);
+    void startDeferredTrace(const DeferredJob &job);
+    void restoreDeferredBackup(const DeferredJob &job);
+    void replyFromDeferredJob(const DeferredJob &job, const char *message);
+
+  public:
+    // Queues the packet for runOnce() to send and owns it from here. False, with it released, when the queue is full.
+    bool deferSend(meshtastic_MeshPacket *packet);
+
+  private:
     // /mtc MESHCORE DESCUBRIR [secs]: send a zero-hop NODE_DISCOVER_REQ and collect the answers.
     void handleMeshCoreDiscoverCommand(const char *args, const ReplyContext &requester, char *reply, size_t replyLen);
     // /mtc MESHCORE FAV <hex_prefix> [ON|OFF]: keep a MeshCore contact across restarts.
@@ -1539,6 +1573,12 @@ extern bool freeze_config;
 // and NexusCommands.cpp (handleNexusCommand RSSI / CRSTATS).
 inline uint8_t nexusCRDisplay(uint8_t rxCR) {
     return (rxCR == 0) ? 0 : (uint8_t)(rxCR + 4);
+}
+
+// A Nexus channel is exempt from CORE_PORTNUMS_ONLY: there every port is handled and relayed.
+inline bool corePortsOnlyApplies(meshtastic_Config_DeviceConfig_RebroadcastMode mode, bool onNexusChannel)
+{
+    return mode == meshtastic_Config_DeviceConfig_RebroadcastMode_CORE_PORTNUMS_ONLY && !onNexusChannel;
 }
 
 // Nexus: SIGINT and NETSCAN shared state. Used by both NexusModule.cpp

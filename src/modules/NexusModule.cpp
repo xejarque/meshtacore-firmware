@@ -2492,6 +2492,9 @@ int32_t NexusModule::runOnce() {
         pendingReply.active = false;
     }
 
+    // 1.2 Sends and other heavy work queued by commands (NexusDeferredJobs.cpp).
+    runDeferredJobs();
+
     // 1.5 Nexus LORACHIPSTATS: 1 Hz chip-state sampling (self-throttled inside,
     // so the early setIntervalFromNow() wakeups don't skew the sample rate).
     if (RadioLibInterface::instance) {
