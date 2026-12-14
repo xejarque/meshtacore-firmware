@@ -108,6 +108,8 @@ template <class T> class LR20x0Interface : public RadioLibInterface
      */
     virtual void addReceiveMetadata(meshtastic_MeshPacket *mp) override;
 
+    float readFrequencyError() override;
+
     virtual void setStandby() override;
 
     // GetLoraPacketStatus's coding rate accumulates the bitwise OR of every received header's rate since reset,
@@ -132,6 +134,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
   private:
     /** The chip's TX FIFO fill level in bytes; false on SPI failure */
     bool readTxFifoLevel(uint16_t &level);
+
+    /** All the data bytes of GetLoraPacketStatus (RadioLib reads 6, without freq_offset); false on SPI failure */
+    bool readLoRaPacketStatus(uint8_t (&status)[LR2021_LORA_PACKET_STATUS_LEN]);
 
     /** Chip-side re-init shared by the band-hop and recovery paths: front-end GPIOs, begin(), CRC, RF switch, RX gain */
     bool fullBegin(float freq);
