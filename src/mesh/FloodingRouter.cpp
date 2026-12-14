@@ -236,11 +236,18 @@ bool FloodingRouter::favoriteMayHaveMissedBroadcast(const meshtastic_MeshPacket 
 {
     if (config.device.role != meshtastic_Config_DeviceConfig_Role_CLIENT_BASE || !isBroadcast(p->to) || !nodeDB)
         return false;
+#if HAS_NEXUS
+    if (!meshtastic::isNexusBehaviourEnabled(meshtastic::FEATURE_DISABLE_BASEFILL))
+        return false; // MESHTACORE: /mtc FEATURES BASEFILL OFF
+#endif
 
     const NodeNum self = nodeDB->getNodeNum();
     for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
         const meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
         if (!node || node->num == self || !nodeInfoLiteIsFavorite(node) || !node->has_hops_away || node->hops_away != 0)
+            continue;
+        // MESHTACORE: a favorite not heard lately may have moved away; counting it would keep the base filling in forever.
+        if (sinceLastSeen(node) >= NEXTHOP_NEIGHBOR_FRESH_SECS)
             continue;
 
         const uint8_t relayer = nodeDB->getLastByteOfNodeNum(node->num);

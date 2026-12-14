@@ -277,6 +277,9 @@ class RadioInterface
     /** Returns true if we should rebroadcast early like a ROUTER */
     [[nodiscard]] bool shouldRebroadcastEarlyLikeRouter(meshtastic_MeshPacket *p);
 
+    /// CLIENT_BASE relaying a favorite's packet heard straight from it: its early slot survives a duplicate
+    [[nodiscard]] bool baseRelaysFavoriteEarly(const meshtastic_MeshPacket *p);
+
     /** The delay to use when we want to flood a message. Use a weighted scale based on SNR */
     [[nodiscard]] uint32_t getTxDelayMsecWeighted(meshtastic_MeshPacket *p);
 

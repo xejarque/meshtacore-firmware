@@ -933,6 +933,41 @@ void test_clientBase_distant_favorite_keeps_cancel(void)
     TEST_ASSERT_EQUAL_UINT32(0, radio->clampCount);
 }
 
+// hops_away == 0 outlives the neighbor: a favorite not heard lately may have moved away, and counting it would make the
+// base relay every broadcast late for good.
+void test_clientBase_stale_favorite_neighbor_keeps_cancel(void)
+{
+    config.device.role = meshtastic_Config_DeviceConfig_Role_CLIENT_BASE;
+    mockNodeDB->addNode(kFavoriteNeighbor, 0, true, NEXTHOP_NEIGHBOR_FRESH_SECS + 60, meshtastic_Config_DeviceConfig_Role_CLIENT,
+                        /*favorite=*/true);
+    DupeQueueRadioInterface *radio = installDupeQueueIface();
+
+    meshtastic_MeshPacket dupe = makeDupeHeardFrom(kOutdoorRelay);
+    shim->perhapsCancelDupe(&dupe);
+
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, radio->cancelCount, "a stale favorite must not hold the base in fill-in");
+    TEST_ASSERT_EQUAL_UINT32(0, radio->clampCount);
+}
+
+void test_clientBase_disabled_basefill_keeps_cancel(void)
+{
+    config.device.role = meshtastic_Config_DeviceConfig_Role_CLIENT_BASE;
+    mockNodeDB->addNode(kFavoriteNeighbor, 0, true, 60, meshtastic_Config_DeviceConfig_Role_CLIENT, /*favorite=*/true);
+    DupeQueueRadioInterface *radio = installDupeQueueIface();
+    static meshtastic::NexusModule nexus;
+    nexus.base_texts = false; // BASETEXTS would keep the relay on its own
+    nexus.setNexusFeaturesHex(meshtastic::FEATURE_DISABLE_BASEFILL);
+    meshtastic::NexusModule *const previous = meshtastic::nexusModule;
+    meshtastic::nexusModule = &nexus;
+
+    meshtastic_MeshPacket dupe = makeDupeHeardFrom(kOutdoorRelay);
+    shim->perhapsCancelDupe(&dupe);
+    meshtastic::nexusModule = previous;
+
+    TEST_ASSERT_EQUAL_UINT32(1, radio->cancelCount);
+    TEST_ASSERT_EQUAL_UINT32(0, radio->clampCount);
+}
+
 void test_clientBase_self_favorite_keeps_cancel(void)
 {
     config.device.role = meshtastic_Config_DeviceConfig_Role_CLIENT_BASE;
@@ -1618,6 +1653,8 @@ void setup()
     RUN_TEST(test_clientBase_one_of_two_favorites_relayed_fills_in_reversed);
     RUN_TEST(test_clientBase_ambiguous_favorite_byte_fills_in);
     RUN_TEST(test_clientBase_distant_favorite_keeps_cancel);
+    RUN_TEST(test_clientBase_stale_favorite_neighbor_keeps_cancel);
+    RUN_TEST(test_clientBase_disabled_basefill_keeps_cancel);
     RUN_TEST(test_clientBase_self_favorite_keeps_cancel);
     RUN_TEST(test_clientBase_direct_message_keeps_cancel);
     RUN_TEST(test_client_role_ignores_favorite_neighbor);

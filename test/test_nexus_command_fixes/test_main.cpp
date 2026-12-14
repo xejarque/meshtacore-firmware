@@ -61,6 +61,18 @@ void test_features_refuses_a_mask_that_is_only_partly_hex()
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)module->getNexusFeaturesHex());
 }
 
+// CLIENT_BASE fill-in and early relay are upstream behaviour: on until disabled.
+void test_features_shows_and_disables_the_client_base_behaviours()
+{
+    assertReplyHas("BASEFILL:ON BASEEARLY:ON", module->run("FEATURES"));
+    assertReplyHas("BASEFILL off", module->run("FEATURES BASEFILL OFF"));
+    assertReplyHas("BASEFILL:off BASEEARLY:ON", module->run("FEATURES"));
+    assertReplyHas("BASEEARLY off", module->run("FEATURES BEARLY OFF"));
+    TEST_ASSERT_EQUAL_UINT32(meshtastic::FEATURE_DISABLE_BASEFILL | meshtastic::FEATURE_DISABLE_BASEEARLY,
+                             (uint32_t)module->getNexusFeaturesHex());
+    module->setNexusFeaturesHex(0);
+}
+
 void test_skey_keeps_the_stored_key_when_the_new_one_is_invalid()
 {
     assertReplyHas("updated", module->run("SKEY 1 abababababababababababababababababababababababababababababababab"));
@@ -175,6 +187,7 @@ void setup()
     RUN_TEST(test_signal_reports_stay_quiet_about_this_nodes_own_commands);
     RUN_TEST(test_group_without_a_known_subcommand_shows_its_usage);
     RUN_TEST(test_features_refuses_a_mask_that_is_only_partly_hex);
+    RUN_TEST(test_features_shows_and_disables_the_client_base_behaviours);
     RUN_TEST(test_skey_keeps_the_stored_key_when_the_new_one_is_invalid);
     RUN_TEST(test_zh_import_says_when_the_text_is_too_long);
     RUN_TEST(test_fsig_takes_base64_with_letters_beyond_hex);
