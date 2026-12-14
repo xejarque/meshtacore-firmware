@@ -294,7 +294,7 @@ Any other port number on an `MC:` channel is dropped: sending it would put non-M
 The sender is presented as a synthetic node:
 
 - a contact with that name becomes the contact's node, messagable and carrying its public key;
-- otherwise a node number is hashed from the sender name (`0x4D` prefix);
+- otherwise a node number is hashed from the sender name (`0x4D` prefix), moved on while a contact renamed since holds it under another name, so nobody is shown as somebody else;
 - a body without a `sender: ` prefix falls back to the generic `MeshCore` node (`0x4D430001`, unmessagable).
 
 Hop fields map the MeshCore path length to Meshtastic hops (cap 7). SNR and RSSI are attached only for zero-hop frames, because clients show signal strength only for direct traffic.

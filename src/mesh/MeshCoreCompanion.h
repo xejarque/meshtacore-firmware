@@ -350,6 +350,9 @@ class MeshCoreCompanion
     /// Node number standing in for a MeshCore sender: 'M' in the top byte, 24 bits hashed from the name.
     static uint32_t senderNodeNum(const char *name);
 
+    /// The node of somebody heard by name: senderNodeNum, moved on while a node under another name holds it.
+    uint32_t heardNodeNum(const char *name) const;
+
     /// How long a heard node keeps its last-heard before the next frame from it is announced again.
     static constexpr uint32_t HEARD_REFRESH_SECS = 10 * 60;
     /// A direct node is announced again once its SNR moves this far (dB); smaller moves are jitter.

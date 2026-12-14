@@ -143,6 +143,20 @@ uint32_t MeshCoreCompanion::senderNodeNum(const char *name)
     return num == PSEUDO_NODE_NUM ? num + 1 : num;
 }
 
+uint32_t MeshCoreCompanion::heardNodeNum(const char *name) const
+{
+    // A contact keeps its number across renames, so a number held under another name is somebody else's. Moving on the way
+    // assignNodeNum does gives the same number back should this sender become a contact.
+    const auto heldByAnother = [this, name](uint32_t num) {
+        const MeshCoreNode *holder = nodes.findByNodeNum(num);
+        return holder && strcmp(holder->name, name) != 0;
+    };
+    uint32_t num = senderNodeNum(name);
+    while (num == PSEUDO_NODE_NUM || heldByAnother(num))
+        num = meshCoreNodeNum(num + 1);
+    return num;
+}
+
 meshtastic_User MeshCoreCompanion::senderUser(const char *name, bool messagable, const uint8_t *publicKey,
                                               meshtastic_Config_DeviceConfig_Role role)
 {
@@ -346,7 +360,7 @@ void MeshCoreCompanion::noteAdvert(MeshCoreNode *n, uint32_t advertTime, int32_t
 void MeshCoreCompanion::retireGroupNode(const char *name)
 {
     // The node made for this name before it was a contact: ours (no hardware model, unmessagable), not a favourite.
-    const uint32_t num = senderNodeNum(name);
+    const uint32_t num = heardNodeNum(name);
     if (nodes.findByNodeNum(num))
         return; // the contact took over this very node: nothing left to retire
     const meshtastic_NodeInfoLite *lite = nodeDB ? nodeDB->getMeshNode(num) : nullptr;

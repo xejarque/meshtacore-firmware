@@ -211,7 +211,7 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
                 textRx = storedRoute(*contact);
                 ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, textRx);
             } else {
-                fromNum = senderNodeNum(sender);
+                fromNum = heardNodeNum(sender);
                 // Two contacts sharing this name leave it ambiguous: the number may belong to one of them, who stays as is.
                 if (!nodes.findByNodeNum(fromNum))
                     ensureSenderNode(fromNum, sender, false, nullptr, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);

@@ -2122,6 +2122,27 @@ void test_path_command_answers_our_channel_text_with_its_echo(void)
     TEST_ASSERT_NULL(strstr(body, "rutas")); // one echo, one route
 }
 
+// A contact keeps its number across renames. Regression guard: whoever still wrote under the old name was shown as them.
+void test_channel_text_under_a_contacts_former_name_is_not_theirs(void)
+{
+    GroupSetup s;
+    uint8_t pub[32], namesake[32];
+    fillPub(pub, 0x51, 3);
+    fillPub(namesake, 0x52, 4);
+    s.c.learnContact(pub, "Pepe");
+    const uint32_t renamedNum = s.c.learnContact(pub, "Josep")->nodeNum;
+
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Pepe", 1700000000, "hola", frame, sizeof(frame));
+    hear(s.c, frame, len, -4.0f, -90);
+    const uint32_t strangerNum = s.capture.received.back().from;
+
+    TEST_ASSERT_NOT_EQUAL(renamedNum, strangerNum);
+    // Should they become a contact, they keep the node their texts are already on.
+    TEST_ASSERT_EQUAL_HEX32(strangerNum, s.c.learnContact(namesake, "Pepe")->nodeNum);
+}
+
 // The delivery report of a channel text carries what the radio measured on the repeater's echo. Regression guard: it went
 // out with no signal and no hops, so clients showed "0,0 dB · 0 hops".
 void test_channel_echo_delivery_report_carries_the_echo_signal(void)
@@ -3735,6 +3756,7 @@ void setup()
     RUN_TEST(test_direct_reply_preserves_pki_through_router_auth_gate);
     RUN_TEST(test_path_command_answers_a_direct_message);
     RUN_TEST(test_path_command_answers_our_channel_text_with_its_echo);
+    RUN_TEST(test_channel_text_under_a_contacts_former_name_is_not_theirs);
     RUN_TEST(test_path_command_own_text_without_echo_is_no_data);
     RUN_TEST(test_path_command_answers_our_direct_message_with_its_echo);
     RUN_TEST(test_path_command_lists_every_route);
