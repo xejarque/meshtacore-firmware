@@ -984,6 +984,31 @@ void test_overheard_own_dm_via_udp_acks_but_keeps_retransmissions(void)
     expectSinglePhoneAck(original.id, 1, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_MULTICAST_UDP);
 }
 
+// The Nexus firewall (DROP ACKS, relay drop) can discard the implicit ack before sniffReceived() sees it, which leaving
+// the loopback off stands for. A broadcast has no other way to end its retries: the DM dupe path does not cover it.
+static void expectPendingBroadcastAfterUnloopedCopy(meshtastic_MeshPacket_TransportMechanism transport, size_t pending)
+{
+    auto original = makeDecodedPacket(meshtastic_PortNum_TEXT_MESSAGE_APP, kLocalNode, NODENUM_BROADCAST, 1, /*wantAck=*/true);
+    reliableShim->seedRetry(original, NextHopRouter::NUM_RELIABLE_RETX);
+
+    auto overheard = makeOwnOverheard(original.id, transport);
+    overheard.to = NODENUM_BROADCAST;
+    reliableShim->filterForTest(&overheard);
+
+    TEST_ASSERT_EQUAL_UINT32(1, mockRoutingModule->ackNaks.size());
+    TEST_ASSERT_EQUAL_UINT32(pending, reliableShim->pendingCount());
+}
+
+void test_overheard_own_broadcast_via_lora_stops_retries_when_the_ack_is_dropped(void)
+{
+    expectPendingBroadcastAfterUnloopedCopy(meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA, 0);
+}
+
+void test_overheard_own_broadcast_via_mqtt_keeps_retries_when_the_ack_is_dropped(void)
+{
+    expectPendingBroadcastAfterUnloopedCopy(meshtastic_MeshPacket_TransportMechanism_TRANSPORT_MQTT, 1);
+}
+
 void test_overheard_foreign_packet_mints_no_implicit_ack(void)
 {
     // Someone else's traffic must never mint an ACK, even with a colliding packet id.
@@ -1229,6 +1254,8 @@ void setup()
     RUN_TEST(test_late_repeat_after_real_ack_still_reports);
     RUN_TEST(test_overheard_own_dm_via_mqtt_acks_but_keeps_retransmissions);
     RUN_TEST(test_overheard_own_dm_via_udp_acks_but_keeps_retransmissions);
+    RUN_TEST(test_overheard_own_broadcast_via_lora_stops_retries_when_the_ack_is_dropped);
+    RUN_TEST(test_overheard_own_broadcast_via_mqtt_keeps_retries_when_the_ack_is_dropped);
     RUN_TEST(test_overheard_foreign_packet_mints_no_implicit_ack);
 
     printf("\n=== implicit ACK through the opaque ingress short-circuit (#11502) ===\n");
