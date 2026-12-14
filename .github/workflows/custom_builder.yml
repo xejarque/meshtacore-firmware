@@ -44,7 +44,6 @@ on:
           - heltec-vision-master-t190
           - t-deck
           - t-deck-tft
-          - t-deck-pro
           - t-watch-s3
           - t-watch-ultra
           - tbeam-s3-core
@@ -79,10 +78,8 @@ on:
           - meshnology_w12
           - t-connect-pro
           - unphone
-          - tbeam
           - t-beam-1w
           - t-beam-bpf
-          - tlora-v2-1-1_6
           - heltec-ht62-esp32c3-sx1262
           - heltec-rc32
           - heltec-rcc6
