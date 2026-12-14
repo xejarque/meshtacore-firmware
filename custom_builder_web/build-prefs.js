@@ -7,6 +7,11 @@
 (function (root) {
   "use strict";
 
+  const NodeProfiles =
+    typeof require === "function"
+      ? require("./node-profiles.js")
+      : root.NodeProfiles;
+
   // Valores que el builder aplica cuando el usuario deja vacío el campo MQTT (el generador tiene su propia copia).
   const MQTT_DEFAULTS = {
     address: "mqtt.meshtastic.es",
@@ -233,9 +238,10 @@
       prefs["USERPREFS_NETWORK_WIFI_PSK"] = data.wifi_password;
     }
 
-    // Only the solar repeater profile may run ROUTER; the firmware restricts it in any other build (NodeDB.cpp).
+    // Only the Router profile (id solar_repeater) may run ROUTER; the firmware restricts it in any other build
+    // (NodeDB.cpp).
     if (
-      data.node_preset === "solar_repeater" &&
+      NodeProfiles.allowsRouterRole(data.node_preset) &&
       data.device_role === "ROUTER"
     ) {
       prefs["USERPREFS_ALLOW_ROUTER_ROLE"] = "1";
