@@ -36,6 +36,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     uint8_t altModemCaps() const override { return 0x03; } // FSK + FLRC
     float altSensitivityDbm();
 
+    int16_t setConvolutionalCodingRate(uint8_t raw) override;
+    uint8_t getConvolutionalCodingRate() const override { return convolutionalCr; }
+
     /// Prepare hardware for sleep.  Call this _only_ for deep sleep, not needed for light sleep.
     virtual bool sleep() override;
 
@@ -140,6 +143,13 @@ template <class T> class LR20x0Interface : public RadioLibInterface
 
     /** Chip-side re-init shared by the band-hop and recovery paths: front-end GPIOs, begin(), CRC, RF switch, RX gain */
     bool fullBegin(float freq);
+
+    /// /mtc CONVOLUTIONAL: raw coding rate 8 or 9 for every LoRa TX, 0 = the configured rate
+    uint8_t convolutionalCr = 0;
+
+    /// Put convolutionalCr into RadioLib's coding rate and resend SetLoraModulationParams. Every later RadioLib
+    /// modulation setter reuses it; only setCodingRate() and begin() replace it, so call this after either.
+    void applyConvolutionalCodingRate();
 
     /** After a chip reset: the PA tables through setOutputPower, and the crystal compensation without a TCXO. Warn-only. */
     void applyPostResetTuning(float freq);

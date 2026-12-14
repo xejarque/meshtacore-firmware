@@ -23,6 +23,7 @@
 // replace (look for "\%0[0-9]*l" in this file as the marker).
 
 #include "UptimeClock.h"
+#include "mesh/LR20x0Band.h"
 #include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
@@ -2208,6 +2209,36 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         snprintf(replyMsg, sizeof(replyMsg),
                  "MESHTACORE: DBFLUSH %s (freeze flags unchanged: nodedb=%d warm=%d device=%d config=%d).",
                  ok ? "OK" : "FAILED", (int)freeze_nodedb, (int)freeze_warm, (int)freeze_device, (int)freeze_config);
+    }
+    // CONVOLUTIONAL [ON [8|9]|OFF]: LR2021 sends every LoRa packet with LI + convolutional coding (ON/CR8 = 4/6,
+    // CR9 = 4/8). Only LR20xx can decode it; RX is unaffected (the header carries the rate). RAM until reboot.
+    else if (strcasecmp(cmd, "CONVOLUTIONAL") == 0 || strncasecmp(cmd, "CONVOLUTIONAL ", 14) == 0 ||
+             strcasecmp(cmd, "CONV") == 0 || strncasecmp(cmd, "CONV ", 5) == 0) {
+        RadioInterface *radio = router ? router->getInterface() : nullptr;
+        const char *arg = skipToken(cmd);
+        const bool show = !*arg || strcasecmp(arg, "STATUS") == 0;
+        const uint8_t raw = show ? 0 : lr2021ConvolutionalArg(arg);
+        int16_t err = 0;
+        if (!radio) {
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CONVOLUTIONAL: radio interface unavailable");
+        } else if (!show && raw == 0xFF) {
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CONVOLUTIONAL: usage CONVOLUTIONAL [ON [8|9]|OFF]");
+        } else if (!show && (err = radio->setConvolutionalCodingRate(raw)) != 0) {
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CONVOLUTIONAL: %s",
+                     err == -1                         ? "LR2021 only, not on this radio"
+                     : err == RADIOLIB_ERR_WRONG_MODEM ? "LoRa only, turn FSK/FLRC off first"
+                                                       : "🔴 radio rejected it, see the log");
+        } else {
+            const uint8_t now = radio->getConvolutionalCodingRate();
+            if (now)
+                snprintf(replyMsg, sizeof(replyMsg),
+                         "MESHTACORE CONVOLUTIONAL: ON CR%u (%s)\n"
+                         "WARNING: Only LR2021 nodes can hear you now. Others (Meshtastic, MeshCore) cannot, "
+                         "nor can you relay for them. OFF or reboot restores.",
+                         (unsigned)now, now == LR2021_CR_LI_CONV_4_8 ? "4/8" : "4/6");
+            else
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE CONVOLUTIONAL: OFF (TX on the configured coding rate)");
+        }
     }
     else if (strcasecmp(cmd, "TELEDIA") == 0 || strncasecmp(cmd, "TELEDIA ", 8) == 0) {
         // Daily telemetry (NexusTeleDia.cpp): saved to its own files, not the vault.
@@ -7736,6 +7767,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         } else if (strcasecmp(sub, "ADMIN") == 0 || strcasecmp(sub, "SYSTEM") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help ADMIN/SYS");
             appendPaging("SKEY [1|2] [Key]: Dynamic keys.\nROLE [role]: Get/set role.\nPOWER [dBm]: Get/set TX power.\n");
+            appendPaging("CONVOLUTIONAL [ON [8|9]|OFF]: LR2021 TX with convolutional coding, only LR2021 nodes hear it, RAM.\n");
             appendPaging("CHNAME <idx> <name>.\nCHPSK <idx> <psk>.\nADDCH <name> [psk].\nDELCH <idx>.\nSAVE/LOAD: Vault/backup.\n");
             appendPaging("HEALTH: Full health report (Up/Boot/Bat/Heap/Temp/ChU/Noise).\nHW: Radio/Clock info.\nTELEMETRY: Power/Env report.\nINFO: Node/Firmware info.\nRAM: Heap and PSRAM info.\nWIFIOTA: ESP32 OTA loader info.\nMCUINFO: MCU identity + runtime state.\nSENSORS: Detected I2C/sensors + GPS.");
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging ADMIN/SYS help...");
