@@ -67,10 +67,10 @@ template <typename... Args> void append(char *reply, size_t cap, int *used, cons
 
 void showBackup(const oxibackup::Backup &b, char *reply, size_t cap)
 {
-    int used = snprintf(reply, cap, "%s: #%u %u/%u B\n!%08x [%s] key %s\n%u ch, %u bonds", TAG, (unsigned)b.sequence,
-                        (unsigned)b.bytes, (unsigned)oxibackup::PAGE_LEN, (unsigned)b.nodeNum, b.owner.short_name,
-                        b.nodeMatchesKey() ? "ok" : "MISMATCH", (unsigned)b.channels.channels_count,
-                        (unsigned)(b.bondsLen >= 4 ? (b.bondsLen - 4) / 34 : 0));
+    int used =
+        snprintf(reply, cap, "%s: #%u %u/%u B\n!%08x [%s] key %s\n%u ch, %u bonds", TAG, (unsigned)b.sequence, (unsigned)b.bytes,
+                 (unsigned)oxibackup::PAGE_LEN, (unsigned)b.nodeNum, b.owner.short_name, b.nodeMatchesKey() ? "ok" : "MISMATCH",
+                 (unsigned)b.channels.channels_count, (unsigned)(b.bondsLen >= 4 ? (b.bondsLen - 4) / 34 : 0));
     if (b.nexusLeftOut)
         append(reply, cap, &used, "\nNexus vault NOT KEPT (too large)");
     else if (b.nexusLen && !isOurVault(b.nexusVault, b.nexusLen))

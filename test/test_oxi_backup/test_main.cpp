@@ -192,8 +192,7 @@ static void test_oxiBackup_cppRoundTripsRustFullExceptTheCutNames(void)
     TEST_ASSERT_EQUAL_INT((int)Error::None, (int)decode(out, PAGE_LEN, back));
     TEST_ASSERT_EQUAL_size_t(2711, back.nexusLen);
     TEST_ASSERT_EQUAL_HEX8_ARRAY(decoded.nexusVault, back.nexusVault, 2711);
-    TEST_ASSERT_EQUAL_HEX8_ARRAY(RUST_FULL + channelsAt + CHANNELS * CHANNEL_RECORD,
-                                 out + channelsAt + CHANNELS * CHANNEL_RECORD,
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(RUST_FULL + channelsAt + CHANNELS * CHANNEL_RECORD, out + channelsAt + CHANNELS * CHANNEL_RECORD,
                                  sizeof(RUST_FULL) - channelsAt - CHANNELS * CHANNEL_RECORD);
 }
 

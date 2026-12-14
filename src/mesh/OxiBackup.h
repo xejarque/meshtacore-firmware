@@ -86,10 +86,10 @@ inline const char *errorName(Error e)
 struct Backup {
     uint32_t sequence = 0;
     uint32_t nodeNum = 0;
-    meshtastic_User owner = meshtastic_User_init_zero;                             // names, licensed, role, public key
-    meshtastic_Config_LoRaConfig lora = meshtastic_Config_LoRaConfig_init_zero;     // every field
+    meshtastic_User owner = meshtastic_User_init_zero;                                      // names, licensed, role, public key
+    meshtastic_Config_LoRaConfig lora = meshtastic_Config_LoRaConfig_init_zero;             // every field
     meshtastic_Config_SecurityConfig security = meshtastic_Config_SecurityConfig_init_zero; // keys and flags
-    meshtastic_Config_DeviceConfig device = meshtastic_Config_DeviceConfig_init_zero;   // role, rebroadcast mode
+    meshtastic_Config_DeviceConfig device = meshtastic_Config_DeviceConfig_init_zero;       // role, rebroadcast mode
     meshtastic_ChannelFile channels = meshtastic_ChannelFile_init_zero;
     const uint8_t *bonds = nullptr;
     size_t bondsLen = 0;
