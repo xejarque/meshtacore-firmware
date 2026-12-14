@@ -820,6 +820,23 @@ A rule fires after three consecutive readings, taken 15 s apart, and re-arms onc
 
 ---
 
+### External QSPI flash (`EXT`)
+
+nRF52840 boards with a QSPI chip, in builds with `NEXUS_ENABLE_EXTERNAL_FLASH` (ThinkNode M1, Seeed Wio L1, Seeed
+X1, XIAO nRF52840 kit). The chip is split into a 1 MB `ota` area (header only) and two LittleFS areas, `ext` and
+`secondary`. **Nothing is stored there yet**, and it does not free any firmware flash. It sleeps when idle.
+
+| Command                                 | Effect                                                  |
+| --------------------------------------- | ------------------------------------------------------- |
+| `EXT` / `EXT STATUS`                    | Chip id, size and state of each area.                   |
+| `EXT TEST [ext\|secondary]`             | Writes, reads back and removes a small file.            |
+| `EXT FORMAT [ota\|ext\|secondary\|all]` | Erases and rebuilds the area. `EXT` shows the progress. |
+
+An area holding data from another firmware is reported as `corrupt` and left alone until `EXT FORMAT`. A blank start of
+an area is taken as empty and formatted, so on a chip that another firmware used, parts of its data can be erased.
+
+---
+
 ## 17. Complete Alphabetical Command Index
 
 | Command                                           | Category                         | Primary Function                                                               |

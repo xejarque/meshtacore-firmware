@@ -217,6 +217,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Reticulum RNode master gate (from JenTastic 2.8.105). NEXUS_ENABLE_RNODE compiles the RNode subsystem
 // (engine, KISS framing, TCP server, BLE NUS persona) in (=1) or out (=0). DEFAULT OFF: enable per variant
 // (-DNEXUS_ENABLE_RNODE=1 in build_flags) or at build time.
+// External QSPI flash on nRF52 boards that fit one (platform/nrf52/NexusExtStorage.h): an OxiOTA partition, the
+// /ext and /secondary LittleFS partitions and the /mtc EXT command. Off by default; a variant enables it with
+// -DNEXUS_ENABLE_EXTERNAL_FLASH=1. No data is routed to the chip yet.
+#ifndef NEXUS_ENABLE_EXTERNAL_FLASH
+#define NEXUS_ENABLE_EXTERNAL_FLASH 0
+#endif
+
 #ifndef NEXUS_ENABLE_RNODE
 #define NEXUS_ENABLE_RNODE 0
 #endif

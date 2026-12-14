@@ -136,7 +136,10 @@ static const uint8_t SCL = PIN_WIRE_SCL;
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 //  On-board QSPI Flash
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Logical pin indices; the QSPI block is at D19-D24 in variant.cpp.
+// On-board QSPI Flash. These are LOGICAL pins (D19..D24), which the Adafruit
+// QSPI transport maps through g_ADigitalPinMap; using the nRF pin numbers here
+// would drive the wrong pads. Map: SCK=P0.21, CS=P0.25, IO0=P0.20, IO1=P0.24,
+// IO2=P0.22, IO3=P0.23.
 #define PIN_QSPI_SCK (19)
 #define PIN_QSPI_CS (20)
 #define PIN_QSPI_IO0 (21)

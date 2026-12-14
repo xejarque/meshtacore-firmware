@@ -61,6 +61,9 @@
 #ifdef ARCH_NRF52
 #include "main.h"
 #endif
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+#include "platform/nrf52/NexusExtStorage.h"
+#endif
 #ifdef ARCH_PORTDUINO
 #include "unistd.h"
 #endif
@@ -2484,6 +2487,10 @@ int32_t NexusModule::runOnce() {
     serviceStormSleep();
     serviceSurvivalWatch();
 
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+    const bool extStorageBusy = ::nexus::extstorage::loop();
+#endif
+
     // 0. Delayed InputBroker Hook (Ensure inputBroker is initialized)
     if (!input_hooked && inputBroker) {
         inputEventObserver->observe(inputBroker);
@@ -2918,6 +2925,11 @@ int32_t NexusModule::runOnce() {
         last_volt_check_ms = now;
         runVoltageAutomations();
     }
+
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+    if (extStorageBusy)
+        return 20; // formatting: a couple of sectors per tick
+#endif
 
     if (noise_sampling_active || freqscan_active)
         return 50;
