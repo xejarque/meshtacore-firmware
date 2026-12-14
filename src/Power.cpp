@@ -272,7 +272,7 @@ NullSensor max17048Sensor;
 NullSensor max17048Sensor;
 #endif
 
-#if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && HAS_RAKPROT && !JENTASTIC_EXCLUDE_RAK9154
+#if HAS_RAK9154_BATTERY
 RAK9154Sensor rak9154Sensor;
 #endif
 
@@ -425,7 +425,7 @@ class AnalogBatteryLevel : public HasBatteryLevel
      */
     virtual int getBatteryPercent() override
     {
-#if defined(HAS_RAKPROT) && !defined(HAS_PMU)
+#if HAS_RAK9154_BATTERY && !defined(HAS_PMU)
         if (hasRAK()) {
             return rak9154Sensor.getBusBatteryPercent();
         }
@@ -475,7 +475,7 @@ class AnalogBatteryLevel : public HasBatteryLevel
     virtual uint16_t getBattVoltage() override
     {
 
-#if HAS_TELEMETRY && defined(HAS_RAKPROT) && !defined(HAS_PMU) && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR
+#if HAS_RAK9154_BATTERY && !defined(HAS_PMU)
         if (hasRAK()) {
             return getRAKVoltage();
         }
@@ -675,7 +675,7 @@ class AnalogBatteryLevel : public HasBatteryLevel
         if (sgm41562 && sgm41562->refresh())
             return sgm41562->isCharging();
 #endif
-#if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && defined(HAS_RAKPROT) && !defined(HAS_PMU)
+#if HAS_RAK9154_BATTERY && !defined(HAS_PMU)
         if (hasRAK()) {
             return (rak9154Sensor.isCharging()) ? OptTrue : OptFalse;
         }
@@ -735,7 +735,7 @@ class AnalogBatteryLevel : public HasBatteryLevel
     uint32_t Vref = 3300;
 #endif
 
-#if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && defined(HAS_RAKPROT)
+#if HAS_RAK9154_BATTERY
 
     uint16_t getRAKVoltage() { return rak9154Sensor.getBusVoltageMv(); }
 

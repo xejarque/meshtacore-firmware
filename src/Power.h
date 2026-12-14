@@ -95,7 +95,14 @@ extern NullSensor max17048Sensor;
 #endif
 #endif
 
-#if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && HAS_RAKPROT && !JENTASTIC_EXCLUDE_RAK9154
+// The RAK9154 solar hub is its board's battery gauge, so it does not depend on environment telemetry.
+#if HAS_TELEMETRY && defined(HAS_RAKPROT) && !JENTASTIC_EXCLUDE_RAK9154
+#define HAS_RAK9154_BATTERY 1
+#else
+#define HAS_RAK9154_BATTERY 0
+#endif
+
+#if HAS_RAK9154_BATTERY
 #include "modules/Telemetry/Sensor/RAK9154Sensor.h"
 extern RAK9154Sensor rak9154Sensor;
 #endif
