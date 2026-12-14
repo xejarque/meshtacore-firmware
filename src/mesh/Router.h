@@ -75,6 +75,9 @@ class Router : protected concurrency::OSThread, protected PacketHistory
      */
     Router();
 
+    /// Nexus: a module that stops a packet, so RoutingModule never sees it, can still have it relayed
+    void sniffForRelay(const meshtastic_MeshPacket *p) { sniffReceived(p, nullptr); }
+
     /**
      * Currently we only allow one interface, that may change in the future
      */

@@ -585,6 +585,22 @@ Tools for passive spectrum analysis, traffic metrics, neighbor surveys, and pack
 
 ---
 
+### Daily telemetry (`TELEDIA`)
+
+The node samples up to 12 series and once a day broadcasts yesterday's values, compressed, on the Nexus channel. Sampling and sending need an ESP32 with PSRAM. Every node, nRF52 included, relays the parts it hears, keeps them from its phone and writes them to its log as `TELEDIA part ...` lines. Everything is off until you turn a series on.
+
+| Command                           | Effect                                                                                                                                       |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TELEDIA`                         | Status: series, send time, port, clock and last send.                                                                                        |
+| `TELEDIA <series> <min\|OFF> ...` | Sample a series every `<min>` minutes: `TEMP`, `INA`, `VOLT`, `CHUTIL`, `AIRTIME`, `INA2`, `INA3`, `VOLT2`, `VOLT3`, `MWH1`, `MWH2`, `MWH3`. |
+| `TELEDIA TIME hh:mm`              | Local time of the daily send (default 03:00). Each node adds 0-19 minutes by its number.                                                     |
+| `TELEDIA REPEAT ON\|OFF`          | Also send the day before, in case that send was lost.                                                                                        |
+| `TELEDIA PORT TEXT\|PRIVATE`      | Send as `TB:` text, which stock relays repeat, or on `PRIVATE_APP`, which phones do not show.                                                |
+| `TELEDIA SEND [n]`                | Send now the day `n` days back.                                                                                                              |
+| `TELEDIA OFF` / `TELEDIA CLEAR`   | Stop sampling / delete the stored samples.                                                                                                   |
+
+---
+
 ## 10. Target Watchlist (In-Depth Guide)
 
 The **Target Watchlist** (`WATCH`) is an advanced continuous-monitoring system built into Nexus. It tracks up to 8 specific nodes simultaneously, computing running signal averages, variance, RF standard deviations, hop distributions, relay path dependencies, packet intervals, and port distributions.
