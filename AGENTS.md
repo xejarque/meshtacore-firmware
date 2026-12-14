@@ -2,13 +2,13 @@
 
 > **TL;DR**
 >
-> |                |                                                                                                                                         |
-> | -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first               |
-> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                  |
-> | Format         | `trunk fmt`                                                                                                                             |
+> |                |                                                                                                                                                          |
+> | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first                                |
+> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                                   |
+> | Format         | `trunk fmt`                                                                                                                                              |
 > | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python) |
-> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                               |
+> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                                                |
 >
 > **Need this? It's here.**
 >
@@ -225,5 +225,6 @@ Sequence these; don't parallelize on the same port.
   need as you go, and delete `.pio/` when the task is done.
 - Build, test and flash from a worktree with the `meshtacore-build`, `meshtacore-test` and `meshtacore-flash` agents: the
   MCP build and flash tools compile the main checkout instead.
+- The full native suite takes over 40 minutes: it runs in CI when a pull request to `main` is opened (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
 - Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
   otherwise ask.

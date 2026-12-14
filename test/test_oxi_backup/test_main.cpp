@@ -15,8 +15,11 @@
 // not fit being cut instead of left out and flagged; a 12-byte OxiMesh channel name split mid-character.
 #include "Arduino.h"
 #include "TestUtil.h"
+#include "mesh/NodeDB.h"
 #include "mesh/OxiBackup.h"
+#include "mesh/OxiBackupStore.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusRescue.h"
 #include "modules/NexusRuntime.h"
 #include "oxbk_vectors.h"
 #include <unity.h>
@@ -371,6 +374,68 @@ static void test_oxiBackup_aDamagedVaultOfOursIsNotOurs(void)
     TEST_ASSERT_FALSE(meshtastic::nexus::isOurVault(reinterpret_cast<const uint8_t *>(&v), sizeof(v)));
 }
 
+static void test_oxiBackup_restoreKeepsTheLoraFieldsTheFormatDoesNotCarry(void)
+{
+    config.lora.sx126x_rx_boosted_gain = true;
+    config.lora.serial_hal_only = true;
+    config.lora.transparent_mode = true;
+    Backup backup;
+    backup.lora.spread_factor = 9;
+    Parts parts;
+    parts.config = true;
+
+    apply(backup, parts);
+
+    TEST_ASSERT_EQUAL_UINT32(9, config.lora.spread_factor);
+    TEST_ASSERT_TRUE(config.lora.sx126x_rx_boosted_gain);
+    TEST_ASSERT_TRUE(config.lora.serial_hal_only);
+    TEST_ASSERT_TRUE(config.lora.transparent_mode);
+}
+
+static void test_oxiBackup_atBootTheRescueCopyWinsOverAnOlderBackup(void)
+{
+    NexusRescue::clear();
+    config.lora.spread_factor = 11;
+    strncpy(owner.long_name, "Saved last", sizeof(owner.long_name) - 1);
+    NexusRescue::snapshot();
+    Backup older;
+    older.lora.spread_factor = 7;
+    strncpy(older.owner.long_name, "Months ago", sizeof(older.owner.long_name) - 1);
+    older.security.private_key.size = 32;
+    memset(older.security.private_key.bytes, 0x22, 32);
+
+    applyAtBoot(older, Parts::all());
+
+    TEST_ASSERT_EQUAL_UINT32(11, config.lora.spread_factor);
+    TEST_ASSERT_EQUAL_STRING("Saved last", owner.long_name);
+    TEST_ASSERT_EACH_EQUAL_HEX8(0x22, config.security.private_key.bytes, 32); // only the backup has the key
+    NexusRescue::clear();
+}
+
+static void test_oxiBackup_writingKeepsWhatOnlyOxiMeshWrites(void)
+{
+    static uint8_t oxiVault[] = {1, 2, 3, 4, 5};
+    static uint8_t bonds[] = {9, 8, 7, 6};
+    Backup previous;
+    previous.oxiVault = oxiVault;
+    previous.oxiLen = sizeof(oxiVault);
+    previous.bonds = bonds;
+    previous.bondsLen = sizeof(bonds);
+    Backup next;
+    uint8_t *buffer = nullptr;
+
+    TEST_ASSERT_TRUE(carryForeignSections(next, previous, &buffer));
+    oxiVault[0] = 0xFF; // the page `previous` points into is erased before `next` is encoded
+    bonds[0] = 0xFF;
+
+    TEST_ASSERT_EQUAL_UINT(sizeof(oxiVault), next.oxiLen);
+    TEST_ASSERT_EQUAL_UINT(sizeof(bonds), next.bondsLen);
+    TEST_ASSERT_NOT_NULL(next.oxiVault);
+    TEST_ASSERT_EQUAL_HEX8(1, next.oxiVault[0]);
+    TEST_ASSERT_EQUAL_HEX8(9, next.bonds[0]);
+    free(buffer);
+}
+
 void setup()
 {
     delay(10);
@@ -392,6 +457,10 @@ void setup()
     RUN_TEST(test_oxiBackup_aJentasticVaultIsNotOurs);
     RUN_TEST(test_oxiBackup_ourOwnVaultIsOurs);
     RUN_TEST(test_oxiBackup_aDamagedVaultOfOursIsNotOurs);
+    nodeDB = new NodeDB();
+    RUN_TEST(test_oxiBackup_restoreKeepsTheLoraFieldsTheFormatDoesNotCarry);
+    RUN_TEST(test_oxiBackup_atBootTheRescueCopyWinsOverAnOlderBackup);
+    RUN_TEST(test_oxiBackup_writingKeepsWhatOnlyOxiMeshWrites);
     exit(UNITY_END());
 }
 

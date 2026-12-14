@@ -400,6 +400,48 @@ void nrf52FlashQuiesce()
     flash_nrf5x_flush();
 }
 
+// The storm and hibernate sleeps must wake by themselves, which System OFF cannot do.
+static bool timedSleepRequested = false;
+
+void nrf52RequestTimedSleep()
+{
+    timedSleepRequested = true;
+}
+
+// No LPCOMP battery wake and no persistent reset log on this chip.
+bool nrf52HasBatteryLpcompWake()
+{
+    return false;
+}
+
+bool nrf52ArmsBatteryLpcompWake()
+{
+    return false;
+}
+
+bool nrf52SetBatteryLpcompWakeFraction(uint8_t, uint8_t)
+{
+    return false;
+}
+
+bool nrf52GetBatteryLpcompWakeFraction(uint8_t *num, uint8_t *den)
+{
+    *num = *den = 0;
+    return false;
+}
+
+uint32_t nrf52EstimateBatteryLpcompWakeMv()
+{
+    return 0;
+}
+
+void nrf52DescribeResetLog(char *out, size_t outLen)
+{
+    snprintf(out, outLen, "not recorded on nRF54L");
+}
+
+void nrf52NoteDeliberateReboot() {}
+
 void cpuDeepSleep(uint32_t msecToWake)
 {
 #if HAS_WIRE
@@ -425,10 +467,11 @@ void cpuDeepSleep(uint32_t msecToWake)
 
     // Sleepy trackers or sensors can low power "sleep"
     // Don't enter this if we're sleeping portMAX_DELAY, since that's a shutdown event
-    if (msecToWake != portMAX_DELAY &&
-        (IS_ONE_OF(config.device.role, meshtastic_Config_DeviceConfig_Role_TRACKER,
-                   meshtastic_Config_DeviceConfig_Role_TAK_TRACKER, meshtastic_Config_DeviceConfig_Role_SENSOR) &&
-         config.power.is_power_saving == true)) {
+    const bool powerSavingRole =
+        IS_ONE_OF(config.device.role, meshtastic_Config_DeviceConfig_Role_TRACKER,
+                  meshtastic_Config_DeviceConfig_Role_TAK_TRACKER, meshtastic_Config_DeviceConfig_Role_SENSOR) &&
+        config.power.is_power_saving == true;
+    if (msecToWake != portMAX_DELAY && (timedSleepRequested || powerSavingRole)) {
         sd_power_mode_set(NRF_POWER_MODE_LOWPWR);
         delayFeedingWatchdog(msecToWake);
         NVIC_SystemReset();

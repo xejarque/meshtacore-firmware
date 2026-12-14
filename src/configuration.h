@@ -193,6 +193,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Unlike MESHTASTIC_EXCLUDE_SCREEN, these leave the display in place and drop
 // individual feature frames from the legacy BaseUI frame loop. A variant opts
 // in per feature with -DNEXUS_EXCLUDE_UI_<FEATURE>=1.
+// InkHUD's map and waypoint applets are built on WaypointStore, so an InkHUD build keeps waypoints.
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+#undef MESHTASTIC_EXCLUDE_WAYPOINT
+#endif
+
 #ifndef NEXUS_EXCLUDE_UI_DEBUG_FRAMES
 #define NEXUS_EXCLUDE_UI_DEBUG_FRAMES 0 // LoRa / System / Chirpy / WiFi diagnostic frames
 #endif

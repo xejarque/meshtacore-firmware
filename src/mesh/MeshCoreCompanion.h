@@ -698,7 +698,7 @@ class MeshCoreCompanion
     size_t injectedDirectNext = 0;
 
     /// What a contact's star needs once syncFavorite() has run: nothing more, or to be set on its node DB copy.
-    enum class FavoriteSync : uint8_t { DONE, PUSH_TO_NODE_DB };
+    enum class FavoriteSync : uint8_t { NOTHING_TO_PUSH, PUSH_TO_NODE_DB };
     /// Keep a contact's star in step with its node DB copy (see syncWithNodeDB). Never writes the node DB itself: setting
     /// a favourite may re-sort it, which would break the walk over it.
     FavoriteSync syncFavorite(MeshCoreNode &n, const meshtastic_NodeInfoLite *lite);

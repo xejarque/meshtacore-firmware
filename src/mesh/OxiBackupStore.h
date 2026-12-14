@@ -47,14 +47,26 @@ constexpr bool supported()
     return HAS_OXI_BACKUP != 0;
 }
 
+/// Whether a /mtc FREEZE is holding filesystem writes back
+bool writesFrozen();
+
 /// The record in flash. The vault / bond views point into flash.
 Error read(Backup &out);
 
 /// Writes the record from the live settings and /nexus.bin, unless flash already holds exactly that (same sequence).
 WriteResult writeNow(uint32_t *sequence = nullptr, size_t *bytes = nullptr);
 
-/// Puts `parts` of a valid backup into RAM (config / channelFile / owner / node number). Saves nothing.
+/// Puts `parts` of a valid backup into RAM (config / channelFile / owner / node number). Saves nothing. LoRa fields the
+/// format does not carry keep their current value.
 void apply(const Backup &b, Parts parts);
+
+/// The boot restore of `parts`: the backup first, then the rescue copy over it where it has a value, because the
+/// rescue copy follows every save while the backup is only written by hand.
+void applyAtBoot(const Backup &b, Parts parts);
+
+/// Copies into `next` the sections only OxiMesh writes (its vault, the BLE bonds) so that writing does not drop them.
+/// They are copied to the heap buffer returned in `buffer`, which the caller frees. False when out of memory.
+bool carryForeignSections(Backup &next, const Backup &previous, uint8_t **buffer);
 
 /// Writes the backup's Nexus vault to /nexus.bin; false when it has none, it is not ours or the write failed
 bool restoreNexusVault(const Backup &b);

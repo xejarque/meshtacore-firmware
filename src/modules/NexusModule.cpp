@@ -2949,6 +2949,17 @@ const char* NexusModule::getResetReason() {
         case ESP_RST_SDIO:    return "SDIO";
         default:              return "UNKNOWN";
     }
+#elif defined(ARCH_NRF54L)
+    uint32_t why = readResetReason();
+    if (why & RESET_RESETREAS_RESETPIN_Msk) return "PIN";
+    if (why & (RESET_RESETREAS_DOG0_Msk | RESET_RESETREAS_DOG1_Msk)) return "WDT";
+    if (why & RESET_RESETREAS_SREQ_Msk) return "SREQ";
+    if (why & RESET_RESETREAS_LOCKUP_Msk) return "LOCKUP";
+    if (why & RESET_RESETREAS_OFF_Msk) return "OFF";
+    if (why & RESET_RESETREAS_LPCOMP_Msk) return "LPCOMP";
+    if (why & RESET_RESETREAS_DIF_Msk) return "DIF";
+    if (why & RESET_RESETREAS_NFC_Msk) return "NFC";
+    return "POR";
 #elif defined(ARCH_NRF52)
     // The core caches RESETREAS and clears the register before setup(), so the raw register always reads 0.
     uint32_t why = readResetReason();
@@ -2975,6 +2986,9 @@ bool NexusModule::isUnexpectedReset() {
             reason == ESP_RST_TASK_WDT ||
             reason == ESP_RST_WDT ||
             reason == ESP_RST_BROWNOUT);
+#elif defined(ARCH_NRF54L)
+    uint32_t why = readResetReason();
+    return (why & (RESET_RESETREAS_DOG0_Msk | RESET_RESETREAS_DOG1_Msk | RESET_RESETREAS_LOCKUP_Msk)) != 0;
 #elif defined(ARCH_NRF52)
     uint32_t why = readResetReason();
     return (why & (POWER_RESETREAS_DOG_Msk | POWER_RESETREAS_LOCKUP_Msk)) != 0;
@@ -2990,7 +3004,7 @@ uint32_t NexusModule::getUnexpectedRebootCount() {
 float NexusModule::getDieTemp() {
 #ifdef ARCH_ESP32
     return temperatureRead();
-#elif defined(ARCH_NRF52)
+#elif defined(ARCH_NRF52) && !defined(ARCH_NRF54L)
     int32_t temp = 0;
     // Use SoftDevice API to avoid HardFault while BLE is active
     if (sd_temp_get(&temp) == 0) {
@@ -3095,7 +3109,7 @@ void NexusModule::formatMCUInfo(char *buf, size_t bufSize) {
         (unsigned long)randSample,
         upStr);
 
-#elif defined(ARCH_NRF52)
+#elif defined(ARCH_NRF52) && !defined(ARCH_NRF54L)
     // === nRF52 family ===
     // FICR chip identity (register reads, no error path)
     uint32_t partRaw = NRF_FICR->INFO.PART;

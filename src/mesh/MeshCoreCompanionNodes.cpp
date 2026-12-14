@@ -8,6 +8,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -29,7 +30,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 /// A packet that tells the client about a MeshCore node, as if heard from it now. Null when the pool is empty.
 static meshtastic_MeshPacket *localAnnouncement(uint32_t nodeNum, meshtastic_PortNum port, const pb_msgdesc_t *fields,
@@ -89,7 +89,8 @@ void MeshCoreCompanion::announcePosition(uint32_t nodeNum, int32_t latitudeI, in
     pos.longitude_i = longitudeI;
     pos.location_source = meshtastic_Position_LocSource_LOC_MANUAL;
     pos.time = getValidTime(RTCQualityFromNet);
-    if (meshtastic_MeshPacket *p = localAnnouncement(nodeNum, meshtastic_PortNum_POSITION_APP, &meshtastic_Position_msg, &pos, rx))
+    if (meshtastic_MeshPacket *p =
+            localAnnouncement(nodeNum, meshtastic_PortNum_POSITION_APP, &meshtastic_Position_msg, &pos, rx))
         router->enqueueReceivedMessage(p);
 }
 
@@ -403,15 +404,16 @@ size_t MeshCoreCompanion::indexStoreByNodeNum()
 {
     size_t count = 0;
     nodes.forEach([&](MeshCoreNode &n) { syncIndex[count++] = {&n, false}; });
-    std::sort(syncIndex, syncIndex + count, [](const SyncSlot &a, const SyncSlot &b) { return a.node->nodeNum < b.node->nodeNum; });
+    std::sort(syncIndex, syncIndex + count,
+              [](const SyncSlot &a, const SyncSlot &b) { return a.node->nodeNum < b.node->nodeNum; });
     return count;
 }
 
 MeshCoreCompanion::SyncSlot *MeshCoreCompanion::findIndexed(uint32_t nodeNum, size_t indexed)
 {
     SyncSlot *end = syncIndex + indexed;
-    SyncSlot *at = std::lower_bound(syncIndex, end, nodeNum,
-                                    [](const SyncSlot &slot, uint32_t num) { return slot.node->nodeNum < num; });
+    SyncSlot *at =
+        std::lower_bound(syncIndex, end, nodeNum, [](const SyncSlot &slot, uint32_t num) { return slot.node->nodeNum < num; });
     return at != end && at->node->nodeNum == nodeNum ? at : nullptr;
 }
 
@@ -423,7 +425,7 @@ MeshCoreCompanion::FavoriteSync MeshCoreCompanion::syncFavorite(MeshCoreNode &n,
     if (firstSight && n.isFavorite() && !nodeInfoLiteIsFavorite(lite))
         return FavoriteSync::PUSH_TO_NODE_DB;
     nodes.setFavorite(&n, nodeInfoLiteIsFavorite(lite)); // through the store, so the save check sees the change
-    return FavoriteSync::DONE;
+    return FavoriteSync::NOTHING_TO_PUSH;
 }
 
 size_t MeshCoreCompanion::exportContacts(uint8_t *buf, size_t cap)
