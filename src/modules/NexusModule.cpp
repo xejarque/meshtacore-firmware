@@ -2439,9 +2439,7 @@ void NexusModule::interceptOutgoing(meshtastic_MeshPacket *p) {
             size_t emojiLen = p->decoded.payload.size - 7;
             memmove(p->decoded.payload.bytes, p->decoded.payload.bytes + 7, emojiLen);
             p->decoded.payload.size = emojiLen;
-            p->decoded.emoji = 1;
-            p->decoded.bitfield |= (1 << 0); // REACTION flag
-            p->decoded.has_bitfield = true;
+            p->decoded.emoji = 1; // the reaction marker; bitfield bit 0 is OK-to-MQTT, which Router sets from the config
             LOG_INFO("MTC: Emoji Mangle applied for text message");
         }
     }
@@ -2486,8 +2484,6 @@ int32_t NexusModule::runOnce() {
 
             if (pendingReply.is_reaction) {
                 reply->decoded.emoji = 1; // Mark as emoji reaction (🤖 trigger only)
-                reply->decoded.bitfield |= (1 << 0); // Reaction flag
-                reply->decoded.has_bitfield = true;
             }
 
             if (service) service->sendToMesh(reply);
@@ -2780,17 +2776,18 @@ int32_t NexusModule::runOnce() {
 
             // Determine Radio State and Params for diagnostic
             const char* rState = "UNK";
-            float curFreq = config.lora.override_frequency;
-            uint16_t curBw = config.lora.bandwidth;
+            float curFreq = 0, curBw = 0;
 
             if (RadioLibInterface::instance) {
+                curFreq = RadioLibInterface::instance->getFreq();
+                curBw = RadioLibInterface::instance->getBW();
                 if (RadioLibInterface::instance->isSending()) rState = "TX";
                 else if (RadioLibInterface::instance->isActivelyReceiving()) rState = "BUSY";
                 else rState = "RX";
             }
 
             char nBuf[NEXUS_MAX_REPLY];
-            snprintf(nBuf, sizeof(nBuf), "Noise (%s,R:%d)\n%.2fM/%uk\n%s\nAvg:%.1f Min:%d Max:%d",
+            snprintf(nBuf, sizeof(nBuf), "Noise (%s,R:%d)\n%.3fM/%.1fk\n%s\nAvg:%.1f Min:%d Max:%d",
                      rState, noise_retry_count, curFreq, curBw, rawList, avg, (int)minR, (int)maxR);
 
             if (freqscan_active) {
@@ -4223,8 +4220,6 @@ bool NexusModule::sendToPhone(uint32_t to, uint32_t ch, uint32_t replyId, const 
     if (replyId) p->decoded.reply_id = replyId;
     if (asReaction) {
         p->decoded.emoji = 1;
-        p->decoded.bitfield |= (1 << 0);
-        p->decoded.has_bitfield = true;
     }
     if (src) {
         // Forward original signal metadata to the phone UI for trace_alert.
