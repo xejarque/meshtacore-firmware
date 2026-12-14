@@ -67,7 +67,6 @@ t-beam-1w
 t-beam-bpf
 t-connect-pro
 t-deck
-t-deck-pro
 t-deck-tft
 t-watch-s3
 t-watch-ultra
