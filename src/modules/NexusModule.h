@@ -202,6 +202,8 @@ private:
     void formatMeshCoreNeighbors(char *reply, size_t replyLen);
     // /mtc MESHCORE HELP: paged to the requester.
     void sendMeshCoreHelp(char *reply, size_t replyLen);
+    bool startMeshCorePaging(const char *title, char *reply, size_t replyLen);
+    void sendMeshCoreNodeList(uint8_t typeFilter, char *reply, size_t replyLen);
     // /mtc VECINOS: both lists, Meshtastic then MeshCore, whatever channel it is typed in.
     void formatAllNeighbors(char *reply, size_t replyLen);
     // Where a delayed reply goes: the requester's chat, or the phone alone.

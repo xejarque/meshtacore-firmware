@@ -867,76 +867,82 @@ const MeshCoreNode *MeshCoreCompanion::findContact(const char *nameOrHex) const
     return findNodeForTrace(nodes, nameOrHex);
 }
 
-size_t MeshCoreCompanion::formatNodeList(uint8_t typeFilter, char *out, size_t cap) const
+// Contacts live in the node store and repeaters in their own table: a filter names which of the two it wants.
+static bool listsStore(uint8_t typeFilter)
+{
+    return typeFilter != MeshCoreNode::REPEATER;
+}
+
+static bool listsRepeaters(uint8_t typeFilter)
+{
+    return typeFilter == 0 || typeFilter == MeshCoreNode::REPEATER;
+}
+
+static bool isListed(const MeshCoreNode &n, uint8_t typeFilter)
+{
+    return n.lastMod && (!typeFilter || n.type == typeFilter);
+}
+
+static void formatRouteGlyph(uint8_t hops, char *route, size_t cap)
+{
+    route[0] = 0;
+    if (hops == 0)
+        snprintf(route, cap, "⚡");
+    else if (hops != MeshCoreNode::HOPS_UNKNOWN)
+        snprintf(route, cap, "%uh", (unsigned)hops);
+}
+
+// Room for a full name, the key prefix and the signal figures.
+static constexpr size_t NODE_LINE_LEN = MeshCoreNode::NAME_LEN + 64;
+
+static void formatStoreLine(const MeshCoreNode &n, char *line, size_t cap)
+{
+    char route[16];
+    formatRouteGlyph(n.hops(), route, sizeof(route));
+    snprintf(line, cap, "!%08x %s [%02x%02x%02x%02x] %s SNR:%.1f RSSI:%d", (unsigned)n.nodeNum, n.name, n.pub[0], n.pub[1],
+             n.pub[2], n.pub[3], route, (double)n.snr, (int)n.rssi);
+}
+
+// A repeater is kept as a key prefix and a short name, so it has no RSSI to show.
+static void formatRepeaterLine(const MeshCoreRepeaterName &r, char *line, size_t cap)
+{
+    char name[MeshCoreRepeaterName::NAME_LEN + 1];
+    r.copyName(name);
+    char route[16];
+    formatRouteGlyph(r.hops(), route, sizeof(route));
+    snprintf(line, cap, "%s [%02x%02x%02x] %s SNR:%.1f", name, r.prefix[0], r.prefix[1], r.prefix[2], route, (double)r.snr());
+}
+
+size_t MeshCoreCompanion::countListedNodes(uint8_t typeFilter) const
 {
     concurrency::RecursiveLockGuard guard(lock);
-    if (!out || cap == 0)
-        return 0;
-    out[0] = 0;
-    // Contacts live in the node store and repeaters in their own table: a filter names which of the two it wants.
-    const bool wantStore = typeFilter != MeshCoreNode::REPEATER;
-    const bool wantRepeaters = typeFilter == 0 || typeFilter == MeshCoreNode::REPEATER;
-    size_t count = wantRepeaters ? repeaters.count() : 0;
-    if (wantStore) {
+    size_t count = listsRepeaters(typeFilter) ? repeaters.count() : 0;
+    if (listsStore(typeFilter)) {
         nodes.forEach([&](const MeshCoreNode &n) {
-            if (!n.lastMod)
-                return;
-            if (typeFilter && n.type != typeFilter)
-                return;
-            count++;
+            if (isListed(n, typeFilter))
+                count++;
         });
     }
+    return count;
+}
 
-    const char *title = (typeFilter == MeshCoreNode::CHAT)       ? "Contacts"
-                        : (typeFilter == MeshCoreNode::REPEATER) ? "Repeaters"
-                                                                 : "Nodes";
-    if (count == 0) {
-        snprintf(out, cap, "MESHTACORE: no %s learned yet", title);
-        return strlen(out);
-    }
-    size_t len = snprintf(out, cap, "MESHTACORE %s (%u):\n", title, (unsigned)count);
-
-    auto routeGlyph = [](uint8_t hops, char *route, size_t routeCap) {
-        route[0] = 0;
-        if (hops == 0)
-            snprintf(route, routeCap, "⚡");
-        else if (hops != MeshCoreNode::HOPS_UNKNOWN)
-            snprintf(route, routeCap, "%uh", (unsigned)hops);
-    };
-    auto append = [&](int nChars) {
-        if (nChars > 0 && (size_t)nChars < cap - len)
-            len += nChars;
-        else
-            len = cap - 1;
-    };
-
-    if (wantStore) {
+void MeshCoreCompanion::listNodes(uint8_t typeFilter, NodeLineSink sink, void *context) const
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    char line[NODE_LINE_LEN];
+    if (listsStore(typeFilter)) {
         nodes.forEach([&](const MeshCoreNode &n) {
-            if (!n.lastMod || len >= cap - 1)
+            if (!isListed(n, typeFilter))
                 return;
-            if (typeFilter && n.type != typeFilter)
-                return;
-            char hexPub[9];
-            snprintf(hexPub, sizeof(hexPub), "%02x%02x%02x%02x", n.pub[0], n.pub[1], n.pub[2], n.pub[3]);
-            char route[16];
-            routeGlyph(n.hops(), route, sizeof(route));
-            append(snprintf(out + len, cap - len, "!%08x %s [%s] %s SNR:%.1f RSSI:%d\n", (unsigned)n.nodeNum, n.name, hexPub,
-                            route, (double)n.snr, (int)n.rssi));
+            formatStoreLine(n, line, sizeof(line));
+            sink(context, line);
         });
     }
-    // Newest first. A repeater is kept as a key prefix and a short name, so it has no RSSI to show.
-    for (const MeshCoreRepeaterName *r = wantRepeaters ? repeaters.newest() : nullptr; r && len < cap - 1;
+    for (const MeshCoreRepeaterName *r = listsRepeaters(typeFilter) ? repeaters.newest() : nullptr; r;
          r = repeaters.nextOlder(r->heard)) {
-        char name[MeshCoreRepeaterName::NAME_LEN + 1];
-        r->copyName(name);
-        char route[16];
-        routeGlyph(r->hops(), route, sizeof(route));
-        append(snprintf(out + len, cap - len, "%s [%02x%02x%02x] %s SNR:%.1f\n", name, r->prefix[0], r->prefix[1], r->prefix[2],
-                        route, (double)r->snr()));
+        formatRepeaterLine(*r, line, sizeof(line));
+        sink(context, line);
     }
-    if (len > 0 && out[len - 1] == '\n')
-        out[--len] = 0;
-    return len;
 }
 
 bool MeshCoreCompanion::formatNodeDetail(const char *nameOrHex, char *out, size_t cap) const

@@ -295,8 +295,14 @@ class MeshCoreCompanion
     /// Find contact by name, prefix, or !hex number.
     const MeshCoreNode *findContact(const char *nameOrHex) const;
 
-    /// Format compact list of known nodes matching typeFilter (0 for all).
-    size_t formatNodeList(uint8_t typeFilter, char *out, size_t cap) const;
+    /// One node of a listing, without its newline.
+    using NodeLineSink = void (*)(void *context, const char *line);
+
+    /// How many known nodes match typeFilter (0 for all).
+    size_t countListedNodes(uint8_t typeFilter) const;
+
+    /// Hands sink one line for each known node matching typeFilter: contacts first, then repeaters, newest first.
+    void listNodes(uint8_t typeFilter, NodeLineSink sink, void *context) const;
 
     /// Format detail for a single node matching name or !hex.
     bool formatNodeDetail(const char *nameOrHex, char *out, size_t cap) const;
