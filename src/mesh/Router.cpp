@@ -1767,8 +1767,10 @@ void Router::dispatchReceived(meshtastic_MeshPacket *p, RxSource src)
         }
 #endif
 
-        bool shouldIgnoreNonstandardPorts =
-            config.device.rebroadcast_mode == meshtastic_Config_DeviceConfig_RebroadcastMode_CORE_PORTNUMS_ONLY;
+        // Nexus: the Nexus (trusted) channels are exempt from the core-ports filter
+        const bool onNexusChannel = p->which_payload_variant == meshtastic_MeshPacket_decoded_tag && meshtastic::nexusModule &&
+                                    meshtastic::nexusModule->isNexusChannel(p->channel);
+        bool shouldIgnoreNonstandardPorts = meshtastic::corePortsOnlyApplies(config.device.rebroadcast_mode, onNexusChannel);
 #if USERPREFS_EVENT_MODE
         shouldIgnoreNonstandardPorts = true;
 #endif

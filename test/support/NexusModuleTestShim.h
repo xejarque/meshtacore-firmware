@@ -21,10 +21,22 @@ class NexusModuleTestShim : public NexusModule
     /// The same, for a command that arrived as `mp`
     const char *run(const char *cmd, const meshtastic_MeshPacket &mp)
     {
+        dispatch(cmd, mp);
+        runDeferredJobs();
+        return replyMsg;
+    }
+
+    // The command alone, with the work it queued for runOnce() still pending.
+    const char *dispatch(const char *cmd, const meshtastic_MeshPacket &mp = ownPhonePacket())
+    {
         memset(replyMsg, 0, sizeof(replyMsg));
         handleNexusCommand(mp, cmd, false, 0, true);
         return replyMsg;
     }
+
+    int pendingJobs() const { return deferredJobCount; }
+    const char *lastReply() const { return replyMsg; }
+    void runPendingJobs() { runDeferredJobs(); }
 
     static meshtastic_MeshPacket ownPhonePacket()
     {
