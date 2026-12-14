@@ -16,6 +16,10 @@
 int32_t StreamAPI::runOncePart()
 {
     auto result = readStream();
+    // A client that sends a burst and leaves at once makes the first write fail, which closes the link and drops what is
+    // still unread, so output waits until the burst has been read.
+    if (stream->available())
+        return 0;
     // More to send: come straight back instead of sleeping out readStream's idle delay.
     if (writeStream())
         result = 0;

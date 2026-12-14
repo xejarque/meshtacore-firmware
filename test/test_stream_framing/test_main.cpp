@@ -79,6 +79,15 @@ class FramingStreamAPIShim : public StreamAPI
     }
 
     std::vector<std::vector<uint8_t>> deliveries;
+    int outputPasses = 0;
+
+  protected:
+    /// Every output pass starts here, so this counts the times the stream tried to write.
+    bool finishPendingFrame() override
+    {
+        outputPasses++;
+        return true;
+    }
 };
 
 /// Wrap a payload in the 0x94C3 big-endian-length stream framing.
@@ -276,6 +285,24 @@ void test_back_to_back_frames_deliver_in_order()
     assertDeliveryAt(bufferApi, 1, second);
 }
 
+/// A client that sends a burst and leaves at once makes the first write fail, which closes the link and drops whatever
+/// is still unread (the simulator's exit_simulator was lost that way). So no output while input is pending.
+void test_stream_no_output_while_a_burst_is_still_unread()
+{
+    std::vector<uint8_t> burst = makeFrame({0x01});
+    std::vector<uint8_t> secondFrame = makeFrame({0x02});
+    burst.insert(burst.end(), secondFrame.begin(), secondFrame.end());
+    InputScriptedStream stream;
+    FramingStreamAPIShim api(&stream);
+
+    feedStreamPath(api, stream, burst);
+    TEST_ASSERT_EQUAL_INT(0, api.outputPasses);
+
+    api.runOncePart();
+    TEST_ASSERT_EQUAL_UINT(2, api.deliveries.size());
+    TEST_ASSERT_EQUAL_INT(1, api.outputPasses);
+}
+
 /// Verify payload bytes >= 0x80 survive the buffer path identically to the stream path.
 /// Pins the unsigned read in StreamAPI::handleRecStream(const char *, uint16_t): a plain
 /// (signed) char compare treated any high byte - START1 itself is 0x94 - as EOF and
@@ -383,6 +410,7 @@ void setup()
     RUN_TEST(test_stream_single_frame_delivers_exact_payload);
     RUN_TEST(test_zero_length_payload_delivers_empty);
     RUN_TEST(test_back_to_back_frames_deliver_in_order);
+    RUN_TEST(test_stream_no_output_while_a_burst_is_still_unread);
     RUN_TEST(test_high_bytes_in_payload_delivered_on_both_paths);
 
     printf("\n=== Partial reads / state persistence ===\n");
