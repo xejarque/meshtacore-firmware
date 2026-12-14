@@ -1,6 +1,6 @@
 #include "configuration.h"
 
-#if !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && defined(HAS_RAKPROT)
+#if defined(HAS_RAKPROT)
 
 #ifndef _RAK9154SENSOR_H
 #define _RAK9154SENSOR_H 1

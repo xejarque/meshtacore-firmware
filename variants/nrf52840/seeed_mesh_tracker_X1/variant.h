@@ -117,6 +117,21 @@ extern "C" {
 
 #define LR2021_DIO3_TCXO_VOLTAGE 1.6
 // #define LR2021_DIO_AS_RF_SWITCH
+// SIMO inductor on LXA/LXB not confirmed; drop this to run DC-DC once it is.
+#define LR2021_REGULATOR_LDO
+
+// GD25Q64E 8 MB QSPI flash (all of it currently unused by the firmware).
+// P0.15 enables the switched 3V3 rail feeding the part; the driver must wait
+// for it to settle before probing or the JEDEC read comes back 00/FF.
+#define PIN_QSPI_SCK (0 + 19)
+#define PIN_QSPI_CS (0 + 20)
+#define PIN_QSPI_IO0 (0 + 21)
+#define PIN_QSPI_IO1 (0 + 22)
+#define PIN_QSPI_IO2 (0 + 23)
+#define PIN_QSPI_IO3 (32 + 0)
+#define PIN_QSPI_POWER (0 + 15)
+#define EXTERNAL_FLASH_DEVICES GD25Q64C
+#define EXTERNAL_FLASH_USE_QSPI
 
 // GPS
 #define HAS_GPS 1
@@ -135,11 +150,12 @@ extern "C" {
 #define GPS_VRTC_EN (32 + 13)  // P1.13, always high
 #define GPS_SLEEP_INT (0 + 30) // P0.30, always high
 #define GPS_RTC_INT (0 + 29)   // P0.29, normal is LOW, wake by HIGH
+#define PIN_GPS_PPS (0 + 4)    // P0.04, 1PPS from the GNSS
 
 #define BATTERY_PIN 2 // P0.02/AIN0, BAT_ADC
 #define BATTERY_IMMUTABLE
 #define ADC_MULTIPLIER (2.0F)
-// P0.04/AIN2 is VCC_ADC, P0.05/AIN3 is CHARGER_DET, P1.03 is CHARGE_STA, P1.04 is CHARGE_DONE
+// P0.05/AIN3 is CHARGER_DET, P1.03 is CHARGE_STA, P1.04 is CHARGE_DONE
 
 #define EXT_CHRG_DETECT (32 + 3) // P1.03
 #define EXT_CHRG_DETECT_VALUE LOW

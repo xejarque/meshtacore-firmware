@@ -19,7 +19,7 @@ namespace MeshCoreNodeFile
 static constexpr size_t SAVED_MAX = 16;
 
 static constexpr uint8_t MAGIC[3] = {'M', 'C', 'N'};
-static constexpr uint8_t VERSION = 4; // 4: repeater records keep type and node number; the contacts are laid out as in 2
+static constexpr uint8_t VERSION = 4;         // 4: repeater records keep type and node number; the contacts are laid out as in 2
 static constexpr uint8_t TAIL_V3_VERSION = 3; // the first version with repeater names after the contacts
 static constexpr uint8_t PREVIOUS_VERSION = 2;
 static constexpr size_t HEADER_LEN = 5;
@@ -133,7 +133,7 @@ inline void readRecord(const uint8_t *p, MeshCoreNode *n)
     n->type = *p++;
     n->flags = *p++ & MeshCoreNode::KNOWN_FLAGS & ~MeshCoreNode::HAS_OUT_PATH;
     n->outPathLen = *p++;
-    if (n->outPathLen <= MeshCoreNode::MAX_PATH_HOPS)
+    if (n->outPathLen != MeshCoreNode::PATH_UNKNOWN && MeshCoreNode::storableOutPath(n->outPathLen))
         n->flags |= MeshCoreNode::HAS_OUT_PATH;
     else
         n->outPathLen = 0;

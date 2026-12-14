@@ -1,0 +1,68 @@
+#pragma once
+// The one class NexusModule.h befriends (test seam): runs the private command dispatcher and reads its reply, so native
+// suites can check what a command line does without a radio or a phone.
+#include "MeshTypes.h"
+#include "mesh/generated/meshtastic/mesh.pb.h"
+#include "modules/NexusModule.h"
+#include <string.h>
+
+namespace meshtastic
+{
+
+class NexusModuleTestShim : public NexusModule
+{
+  public:
+    // A NexusModule never writes its vault here: the suites check replies, not persistence.
+    bool saveVault() override { return true; }
+
+    /// Runs `cmd` (a command body, after the root) as a command typed on this node's own phone, and returns the reply.
+    const char *run(const char *cmd) { return run(cmd, ownPhonePacket()); }
+
+    /// The same, for a command that arrived as `mp`
+    const char *run(const char *cmd, const meshtastic_MeshPacket &mp)
+    {
+        dispatch(cmd, mp);
+        runDeferredJobs();
+        return replyMsg;
+    }
+
+    // The command alone, with the work it queued for runOnce() still pending.
+    const char *dispatch(const char *cmd, const meshtastic_MeshPacket &mp = ownPhonePacket())
+    {
+        memset(replyMsg, 0, sizeof(replyMsg));
+        handleNexusCommand(mp, cmd, false, 0, true);
+        return replyMsg;
+    }
+
+    ProcessMessage receive(const meshtastic_MeshPacket &mp) { return handleReceived(mp); }
+
+    int pendingJobs() const { return deferredJobCount; }
+    const char *lastReply() const { return replyMsg; }
+    void runPendingJobs() { runDeferredJobs(); }
+
+    static meshtastic_MeshPacket ownPhonePacket()
+    {
+        meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
+        mp.to = NODENUM_BROADCAST;
+        mp.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+        return mp;
+    }
+
+    /// What the reply tail sends for a command that wrote nothing
+    const char *replyForSilentCommand(const char *cmd)
+    {
+        memset(replyMsg, 0, sizeof(replyMsg));
+        replySuppressed = false;
+        finishNexusCommandReply(ownPhonePacket(), cmd, 0, true, pagingGeneration);
+        return replyMsg;
+    }
+
+    const uint8_t *secondaryKey(int slot) const { return nexus_secondary_keys[slot - 1]; }
+    bool scanActive() const { return netscan_active || clientscan_active; }
+
+    void setHibernatingForTest(bool hibernating) { is_hibernating = hibernating; }
+    bool hibernating() const { return is_hibernating; }
+    void evaluateVoltRules() { runVoltageAutomations(); }
+};
+
+} // namespace meshtastic

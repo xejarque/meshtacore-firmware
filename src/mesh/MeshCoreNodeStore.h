@@ -57,7 +57,7 @@ struct MeshCoreNode {
     char name[NAME_LEN] = {};
     uint8_t type = 0;
     uint8_t flags = 0;
-    uint8_t outPathLen = 0;  // meaningful with HAS_OUT_PATH: 0 is a valid zero-hop route
+    uint8_t outPathLen = 0;  // MeshCore's out_path_len byte (hash size - 1 in the top bits, hops below), with HAS_OUT_PATH
     uint8_t hopsPlusOne = 0; // hops heard over RF, plus one: 0 keeps "unknown" the all-zero default (see hops())
     uint8_t outPath[MAX_PATH_HOPS] = {};
     uint32_t lastAdvert = 0; // the advert timestamp, by THEIR clock
@@ -79,6 +79,35 @@ struct MeshCoreNode {
     /// Favourites and peers we have messaged are what the user cares about: the last to be evicted, the first saved.
     bool isKept() const { return flags & (FAVORITE | HAD_DM); }
     bool hasOutPath() const { return flags & HAS_OUT_PATH; }
+
+    /// Bytes a route with this out_path_len byte names.
+    static constexpr size_t outPathBytes(uint8_t pathLenByte) { return (size_t)(pathLenByte & 63) * ((pathLenByte >> 6) + 1); }
+    /// A route this record can hold: a real hash size (1-3 bytes) and no more bytes than outPath has.
+    static constexpr bool storableOutPath(uint8_t pathLenByte)
+    {
+        return (pathLenByte >> 6) < 3 && outPathBytes(pathLenByte) <= MAX_PATH_HOPS;
+    }
+    /// Hops of the stored route.
+    uint8_t outPathHops() const { return outPathLen & 63; }
+    /// Learn the route to this node (MeshCore's out_path). False, with the route forgotten, when it does not fit.
+    bool setOutPath(const uint8_t *path, uint8_t pathLenByte)
+    {
+        if (!storableOutPath(pathLenByte)) {
+            clearOutPath();
+            return false;
+        }
+        memset(outPath, 0, sizeof(outPath));
+        memcpy(outPath, path, outPathBytes(pathLenByte));
+        outPathLen = pathLenByte;
+        flags |= HAS_OUT_PATH;
+        return true;
+    }
+    /// MeshCore's resetPathTo(): back to flooding.
+    void clearOutPath()
+    {
+        flags &= (uint8_t)~HAS_OUT_PATH;
+        outPathLen = 0;
+    }
 
     void setName(const char *s)
     {

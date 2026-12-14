@@ -9,6 +9,7 @@
 
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusTeleDia.h"
 #include "SafeFile.h"
 #include "modules/NexusRescue.h"
 #include "mesh/PingReport.h"
@@ -59,6 +60,9 @@
 #include <new>
 #ifdef ARCH_NRF52
 #include "main.h"
+#endif
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+#include "platform/nrf52/NexusExtStorage.h"
 #endif
 #ifdef ARCH_PORTDUINO
 #include "unistd.h"
@@ -801,6 +805,10 @@ void NexusModule::sniffPacket(const meshtastic_MeshPacket &mp) {
 }
 
 bool NexusModule::wantPacket(const meshtastic_MeshPacket *p) {
+    // TELEDIA parts also come on PRIVATE_APP (handleReceived relays, logs and stops them)
+    if (::nexus::teledia::isPart(*p) && isNexusChannel(p->channel))
+        return true;
+
     // Nexus: NETSCAN Collection (with deduplication)
     if (netscan_active && p->from != 0 && p->from != myNodeInfo.my_node_num) {
         bool found = false;
@@ -1730,6 +1738,17 @@ static bool heardDirectZeroHop(const meshtastic_MeshPacket &mp)
 }
 
 ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
+    // TELEDIA (a daily telemetry part on a Nexus channel): relayed like any packet, logged for the PC, never handed to
+    // the phone. STOP skips RoutingModule, which relays and delivers to the phone, so relay here.
+    if (::nexus::teledia::isPart(mp) && isNexusChannel(mp.channel)) {
+        if (mp.from != 0 && !isFromUs(&mp)) {
+            if (router)
+                router->sniffForRelay(&mp);
+            ::nexus::teledia::handleRx(mp);
+        }
+        return ProcessMessage::STOP;
+    }
+
     // Nexus: auto Zero-Hop masks (2026-10-07) - traffic-driven AND direct
     // only: on a packet heard with zero hops from a LoRa neighbour, look the
     // SENDER up in NodeDB (single lookup, no sweep) and set its role bit in the
@@ -2036,7 +2055,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
             const CmdRoot *roots = cmdRoots(&rootCount);
             for (size_t p = 0; p < rootCount && type == -1; p++) {
                 for (int s = 0; s < 5; s++) {
-                    char full[16];
+                    char full[24]; // the longest root and suffix, "/jentastic-device", is 17
                     snprintf(full, sizeof(full), "%s%s", roots[p].root, suffixes[s]);
                     size_t flen = strlen(full);
                     if (strncasecmp(cmdBuf, full, flen) == 0 && (cmdBuf[flen] == ' ' || cmdBuf[flen] == '\0')) {
@@ -2439,9 +2458,7 @@ void NexusModule::interceptOutgoing(meshtastic_MeshPacket *p) {
             size_t emojiLen = p->decoded.payload.size - 7;
             memmove(p->decoded.payload.bytes, p->decoded.payload.bytes + 7, emojiLen);
             p->decoded.payload.size = emojiLen;
-            p->decoded.emoji = 1;
-            p->decoded.bitfield |= (1 << 0); // REACTION flag
-            p->decoded.has_bitfield = true;
+            p->decoded.emoji = 1; // the reaction marker; bitfield bit 0 is OK-to-MQTT, which Router sets from the config
             LOG_INFO("MTC: Emoji Mangle applied for text message");
         }
     }
@@ -2454,6 +2471,14 @@ void NexusModule::applyTS(uint32_t *traceId) {
 #endif
 }
 
+int NexusModule::firstNexusChannel()
+{
+    for (uint32_t i = 0; i < MAX_NUM_CHANNELS; i++)
+        if (isNexusChannel(i))
+            return static_cast<int>(i);
+    return -1;
+}
+
 int32_t NexusModule::runOnce() {
     uint32_t now = Time::getMillis();
 
@@ -2461,6 +2486,10 @@ int32_t NexusModule::runOnce() {
     serviceReadyAnnounce();
     serviceStormSleep();
     serviceSurvivalWatch();
+
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+    const bool extStorageBusy = ::nexus::extstorage::loop();
+#endif
 
     // 0. Delayed InputBroker Hook (Ensure inputBroker is initialized)
     if (!input_hooked && inputBroker) {
@@ -2486,8 +2515,6 @@ int32_t NexusModule::runOnce() {
 
             if (pendingReply.is_reaction) {
                 reply->decoded.emoji = 1; // Mark as emoji reaction (🤖 trigger only)
-                reply->decoded.bitfield |= (1 << 0); // Reaction flag
-                reply->decoded.has_bitfield = true;
             }
 
             if (service) service->sendToMesh(reply);
@@ -2495,6 +2522,13 @@ int32_t NexusModule::runOnce() {
         }
         pendingReply.active = false;
     }
+
+#if NEXUS_ENABLE_TELEDIA
+    ::nexus::teledia::tick(firstNexusChannel());
+#endif
+
+    // 1.2 Sends and other heavy work queued by commands (NexusDeferredJobs.cpp).
+    runDeferredJobs();
 
     // 1.5 Nexus LORACHIPSTATS: 1 Hz chip-state sampling (self-throttled inside,
     // so the early setIntervalFromNow() wakeups don't skew the sample rate).
@@ -2774,17 +2808,18 @@ int32_t NexusModule::runOnce() {
 
             // Determine Radio State and Params for diagnostic
             const char* rState = "UNK";
-            float curFreq = config.lora.override_frequency;
-            uint16_t curBw = config.lora.bandwidth;
+            float curFreq = 0, curBw = 0;
 
             if (RadioLibInterface::instance) {
+                curFreq = RadioLibInterface::instance->getFreq();
+                curBw = RadioLibInterface::instance->getBW();
                 if (RadioLibInterface::instance->isSending()) rState = "TX";
                 else if (RadioLibInterface::instance->isActivelyReceiving()) rState = "BUSY";
                 else rState = "RX";
             }
 
             char nBuf[NEXUS_MAX_REPLY];
-            snprintf(nBuf, sizeof(nBuf), "Noise (%s,R:%d)\n%.2fM/%uk\n%s\nAvg:%.1f Min:%d Max:%d",
+            snprintf(nBuf, sizeof(nBuf), "Noise (%s,R:%d)\n%.3fM/%.1fk\n%s\nAvg:%.1f Min:%d Max:%d",
                      rState, noise_retry_count, curFreq, curBw, rawList, avg, (int)minR, (int)maxR);
 
             if (freqscan_active) {
@@ -2885,6 +2920,11 @@ int32_t NexusModule::runOnce() {
         runVoltageAutomations();
     }
 
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+    if (extStorageBusy)
+        return 20; // formatting: a couple of sectors per tick
+#endif
+
     if (noise_sampling_active || freqscan_active)
         return 50;
     if (netscan_active || clientscan_active || pendingReply.active || pendingLoRaConfig || macro_running_cmd[0] || paging_ptr ||
@@ -2943,6 +2983,17 @@ const char* NexusModule::getResetReason() {
         case ESP_RST_SDIO:    return "SDIO";
         default:              return "UNKNOWN";
     }
+#elif defined(ARCH_NRF54L)
+    uint32_t why = readResetReason();
+    if (why & RESET_RESETREAS_RESETPIN_Msk) return "PIN";
+    if (why & (RESET_RESETREAS_DOG0_Msk | RESET_RESETREAS_DOG1_Msk)) return "WDT";
+    if (why & RESET_RESETREAS_SREQ_Msk) return "SREQ";
+    if (why & RESET_RESETREAS_LOCKUP_Msk) return "LOCKUP";
+    if (why & RESET_RESETREAS_OFF_Msk) return "OFF";
+    if (why & RESET_RESETREAS_LPCOMP_Msk) return "LPCOMP";
+    if (why & RESET_RESETREAS_DIF_Msk) return "DIF";
+    if (why & RESET_RESETREAS_NFC_Msk) return "NFC";
+    return "POR";
 #elif defined(ARCH_NRF52)
     // The core caches RESETREAS and clears the register before setup(), so the raw register always reads 0.
     uint32_t why = readResetReason();
@@ -2969,6 +3020,9 @@ bool NexusModule::isUnexpectedReset() {
             reason == ESP_RST_TASK_WDT ||
             reason == ESP_RST_WDT ||
             reason == ESP_RST_BROWNOUT);
+#elif defined(ARCH_NRF54L)
+    uint32_t why = readResetReason();
+    return (why & (RESET_RESETREAS_DOG0_Msk | RESET_RESETREAS_DOG1_Msk | RESET_RESETREAS_LOCKUP_Msk)) != 0;
 #elif defined(ARCH_NRF52)
     uint32_t why = readResetReason();
     return (why & (POWER_RESETREAS_DOG_Msk | POWER_RESETREAS_LOCKUP_Msk)) != 0;
@@ -2984,7 +3038,7 @@ uint32_t NexusModule::getUnexpectedRebootCount() {
 float NexusModule::getDieTemp() {
 #ifdef ARCH_ESP32
     return temperatureRead();
-#elif defined(ARCH_NRF52)
+#elif defined(ARCH_NRF52) && !defined(ARCH_NRF54L)
     int32_t temp = 0;
     // Use SoftDevice API to avoid HardFault while BLE is active
     if (sd_temp_get(&temp) == 0) {
@@ -3089,7 +3143,7 @@ void NexusModule::formatMCUInfo(char *buf, size_t bufSize) {
         (unsigned long)randSample,
         upStr);
 
-#elif defined(ARCH_NRF52)
+#elif defined(ARCH_NRF52) && !defined(ARCH_NRF54L)
     // === nRF52 family ===
     // FICR chip identity (register reads, no error path)
     uint32_t partRaw = NRF_FICR->INFO.PART;
@@ -3678,6 +3732,7 @@ static const char *femModeName(meshtastic_Config_LoRaConfig_FEM_LNA_Mode m) {
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_DISABLED: return "DISABLED";
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_ENABLED: return "ENABLED";
         case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_NOT_PRESENT: return "NOT_PRESENT";
+        case meshtastic_Config_LoRaConfig_FEM_LNA_Mode_AUTO: return "AUTO";
         default: return "UNKNOWN";
     }
 }
@@ -4202,8 +4257,6 @@ bool NexusModule::sendToPhone(uint32_t to, uint32_t ch, uint32_t replyId, const 
     if (replyId) p->decoded.reply_id = replyId;
     if (asReaction) {
         p->decoded.emoji = 1;
-        p->decoded.bitfield |= (1 << 0);
-        p->decoded.has_bitfield = true;
     }
     if (src) {
         // Forward original signal metadata to the phone UI for trace_alert.
@@ -4702,6 +4755,18 @@ bool NexusModule::readVaultForDisplay(NexusVault *out, const char **reason) {
     size_t read = file.read(reinterpret_cast<uint8_t *>(out), std::min(size, sizeof(*out)));
     file.close();
     return nexus::decodeVault(*out, size, read, reason);
+}
+
+bool meshtastic::nexus::isOurVault(const uint8_t *image, size_t size)
+{
+    auto *v = new (std::nothrow) NexusModule::NexusVault();
+    if (!v)
+        return false;
+    const size_t copied = std::min(size, sizeof(*v));
+    memcpy(v, image, copied);
+    const bool ours = nexus::decodeVault(*v, size, copied, nullptr);
+    delete v;
+    return ours;
 }
 
 bool NexusModule::loadVault()

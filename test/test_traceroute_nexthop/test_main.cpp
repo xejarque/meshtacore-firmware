@@ -45,11 +45,18 @@ class MockNodeDB : public NodeDB
     std::vector<meshtastic_NodeInfoLite> testNodes;
 };
 
-// alterReceivedProtobuf is the real entry point; updateNextHops is private behind it.
+// updateRoute is the real entry point; updateNextHops is private behind it.
 class TraceRouteModuleTestShim : public TraceRouteModule
 {
   public:
-    using TraceRouteModule::alterReceivedProtobuf;
+    using TraceRouteModule::updateRoute;
+
+    void awaitReply(NodeNum target, uint32_t requestId, NexusTraceCallback callback)
+    {
+        tracingNode = target;
+        tracingRequestId = requestId;
+        setNexusTraceCallback(callback);
+    }
 };
 
 static MockNodeDB *mockNodeDB = nullptr;
@@ -105,13 +112,37 @@ void tearDown(void)
     nodeDB = nullptr;
 }
 
+static int nexusTraceReports = 0;
+static void countNexusTraceReport(const String &, int8_t, float, uint32_t)
+{
+    nexusTraceReports++;
+}
+
+// A /mtc TRACE answers with the reply to its own request. Without the request id check, another node's traceroute that
+// reaches us meanwhile is reported as ours.
+void test_nexus_trace_reports_only_the_reply_to_its_own_request(void)
+{
+    nexusTraceReports = 0;
+    meshtastic_RouteDiscovery r;
+    meshtastic_MeshPacket response = makeResponse(0, &r); // answers request 0x9999
+
+    shim->awaitReply(NODE_D, 0x1111, countNexusTraceReport);
+    shim->updateRoute(response, &r);
+    TEST_ASSERT_EQUAL_INT(0, nexusTraceReports);
+
+    response = makeResponse(0, &r);
+    shim->awaitReply(NODE_D, 0x9999, countNexusTraceReport);
+    shim->updateRoute(response, &r);
+    TEST_ASSERT_EQUAL_INT(1, nexusTraceReports);
+}
+
 // The honest case: the route names RELAY_B as our next hop, and RELAY_B is who handed us the packet.
 void test_nexthop_learned_when_route_matches_relay(void)
 {
     meshtastic_RouteDiscovery r;
     meshtastic_MeshPacket p = makeResponse(nodeDB->getLastByteOfNodeNum(RELAY_B), &r);
 
-    shim->alterReceivedProtobuf(p, &r);
+    shim->updateRoute(p, &r);
 
     const uint8_t expected = nodeDB->getLastByteOfNodeNum(RELAY_B);
     TEST_ASSERT_EQUAL_MESSAGE(expected, mockNodeDB->nextHopOf(RELAY_B), "next hop for the relay itself");
@@ -126,7 +157,7 @@ void test_nexthop_ignored_when_route_contradicts_relay(void)
     meshtastic_RouteDiscovery r;
     meshtastic_MeshPacket p = makeResponse(ATTACKER_RELAY_BYTE, &r);
 
-    shim->alterReceivedProtobuf(p, &r);
+    shim->updateRoute(p, &r);
 
     TEST_ASSERT_EQUAL_MESSAGE(0, mockNodeDB->nextHopOf(RELAY_B), "forged route must not set a next hop");
     TEST_ASSERT_EQUAL_MESSAGE(0, mockNodeDB->nextHopOf(NODE_C), "forged route must not set a next hop");
@@ -139,7 +170,7 @@ void test_nexthop_ignored_without_a_relay(void)
     meshtastic_RouteDiscovery r;
     meshtastic_MeshPacket p = makeResponse(NO_RELAY_NODE, &r);
 
-    shim->alterReceivedProtobuf(p, &r);
+    shim->updateRoute(p, &r);
 
     TEST_ASSERT_EQUAL_MESSAGE(0, mockNodeDB->nextHopOf(RELAY_B), "no relay means no corroboration");
     TEST_ASSERT_EQUAL_MESSAGE(0, mockNodeDB->nextHopOf(NODE_C), "no relay means no corroboration");
@@ -153,6 +184,7 @@ void setup()
 
     initializeTestEnvironment();
     UNITY_BEGIN();
+    RUN_TEST(test_nexus_trace_reports_only_the_reply_to_its_own_request);
     RUN_TEST(test_nexthop_learned_when_route_matches_relay);
     RUN_TEST(test_nexthop_ignored_when_route_contradicts_relay);
     RUN_TEST(test_nexthop_ignored_without_a_relay);

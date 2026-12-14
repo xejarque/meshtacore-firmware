@@ -127,13 +127,11 @@ void TraceRouteModule::rebuildResultLines(OLEDDisplay *display)
 
 bool TraceRouteModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_RouteDiscovery *r)
 {
-
-
-    // We only alter the packet in alterReceivedProtobuf()
+    // The route was already updated by updateRoute(), which the Router calls before dispatch
     return false; // let it be handled by RoutingModule
 }
 
-void TraceRouteModule::alterReceivedProtobuf(meshtastic_MeshPacket &p, meshtastic_RouteDiscovery *r)
+void TraceRouteModule::updateRoute(meshtastic_MeshPacket &p, meshtastic_RouteDiscovery *r)
 {
     const meshtastic_Data &incoming = p.decoded;
 
@@ -193,7 +191,10 @@ void TraceRouteModule::alterReceivedProtobuf(meshtastic_MeshPacket &p, meshtasti
         LOG_INFO("TracRoute conditions: isResponseFromTarget=%d, isRequestToUs=%d, containsTargetNode=%d, hasCompleteRoute=%d",
                  isResponseFromTarget, isRequestToUs, containsTargetNode, hasCompleteRoute);
 
-        if (isResponseFromTarget || isRequestToUs || (containsTargetNode && hasCompleteRoute)) {
+        // MESHTACORE: a Nexus TRACE reports the reply to its own request, not another trace that passes by meanwhile.
+        const bool otherTrace = nexusTraceCallback && incoming.request_id != tracingRequestId;
+
+        if (!otherTrace && (isResponseFromTarget || isRequestToUs || (containsTargetNode && hasCompleteRoute))) {
             LOG_INFO("TracRoute result detected: isResponseFromTarget=%d, isRequestToUs=%d", isResponseFromTarget, isRequestToUs);
 
             LOG_INFO("SNR arrays - towards_count=%d, back_count=%d", r->snr_towards_count, r->snr_back_count);
@@ -366,18 +367,19 @@ void TraceRouteModule::maybeSetNextHop(NodeNum target, uint8_t nextHopByte)
 #endif
 }
 
-void TraceRouteModule::processUpgradedPacket(const meshtastic_MeshPacket &mp)
+void TraceRouteModule::updateRoute(meshtastic_MeshPacket &p)
 {
-    if (mp.which_payload_variant != meshtastic_MeshPacket_decoded_tag || mp.decoded.portnum != meshtastic_PortNum_TRACEROUTE_APP)
+    if (p.which_payload_variant != meshtastic_MeshPacket_decoded_tag || p.decoded.portnum != meshtastic_PortNum_TRACEROUTE_APP)
         return;
 
     meshtastic_RouteDiscovery decoded = meshtastic_RouteDiscovery_init_zero;
-    if (!pb_decode_from_bytes(mp.decoded.payload.bytes, mp.decoded.payload.size, &meshtastic_RouteDiscovery_msg, &decoded))
+    if (!pb_decode_from_bytes(p.decoded.payload.bytes, p.decoded.payload.size, &meshtastic_RouteDiscovery_msg, &decoded)) {
+        LOG_ERROR("Error decoding traceroute");
         return;
+    }
 
-    handleReceivedProtobuf(mp, &decoded);
-    // Intentionally modify the packet in-place so downstream relays see our updates.
-    alterReceivedProtobuf(const_cast<meshtastic_MeshPacket &>(mp), &decoded);
+    // Intentionally modify the packet in place so downstream relays see our updates.
+    updateRoute(p, &decoded);
 }
 
 void TraceRouteModule::insertUnknownHops(meshtastic_MeshPacket &p, meshtastic_RouteDiscovery *r, bool isTowardsDestination)
@@ -644,6 +646,7 @@ bool TraceRouteModule::startTraceRoute(NodeNum node)
         p->to = node;
         p->decoded.portnum = meshtastic_PortNum_TRACEROUTE_APP;
         p->decoded.want_response = true;
+        tracingRequestId = p->id; // MESHTACORE
 
         // Use reliable delivery for traceroute requests (which will be copied to traceroute responses by setReplyTo)
         p->want_ack = true;
@@ -764,6 +767,7 @@ void TraceRouteModule::launch(NodeNum node)
         p->to = node;
         p->decoded.portnum = meshtastic_PortNum_TRACEROUTE_APP;
         p->decoded.want_response = true;
+        tracingRequestId = p->id; // MESHTACORE
 
         // Use reliable delivery for traceroute requests (which will be copied to traceroute responses by setReplyTo)
         p->want_ack = true;

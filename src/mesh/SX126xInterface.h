@@ -1,6 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_SX126X != 1
 
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 #include "configuration.h"
 
@@ -10,13 +11,13 @@
 
 /**
  * \brief Adapter for SX126x radio family. Implements common logic for child classes.
- * \tparam T RadioLib module type for SX126x: SX1262, SX1268.
+ * Written against RadioLib's SX126x base, so it is compiled once however many chip types a build supports.
  */
-template <class T> class SX126xInterface : public RadioLibInterface
+class SX126xInterface : public RadioLibInterface
 {
   public:
     SX126xInterface(LockingArduinoHal *hal, RADIOLIB_PIN_TYPE cs, RADIOLIB_PIN_TYPE irq, RADIOLIB_PIN_TYPE rst,
-                    RADIOLIB_PIN_TYPE busy);
+                    RADIOLIB_PIN_TYPE busy, SX126x &chip);
 
     /// Initialise the Driver transport hardware and software.
     /// Make sure the Driver is properly configured before calling init().
@@ -47,14 +48,28 @@ template <class T> class SX126xInterface : public RadioLibInterface
 
     float getInstantaneousRSSI() override { return lora.getRSSI(false); }
 
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::sx126x(sf, (uint32_t)(bw * 1000.0f), getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::SX126X_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::SX126X_MAX; }
+#endif
+
   protected:
     float currentLimit = 140; // Higher OCP limit for SX126x PA
     float tcxoVoltage = 0.0;
 
     /**
-     * Specific module instance
+     * The module instance, owned by the chip-specific subclass
      */
-    T lora;
+    SX126x &lora;
+
+    /** lora.begin() with the current settings. SX126x::begin() is not virtual: each chip type has its own */
+    virtual int16_t beginChip(bool useRegulatorLDO) = 0;
+
+#ifdef SX126X_NO_POWER_OPTIMIZATION_TABLE
+    /** setOutputPower(power, false): the overload that skips the optimization table exists only per chip type */
+    virtual int16_t setOutputPowerFixedPa(int8_t txPower) = 0;
+#endif
 
     int16_t getCurrentRSSI() override;
 
@@ -170,6 +185,9 @@ template <class T> class SX126xInterface : public RadioLibInterface
 
     /** Program all modem parameters into the chip; returns the first RadioLib error, or RADIOLIB_ERR_NONE */
     int16_t programModemParams();
+
+    /** Heltec/Semtech 0x8B5 RX sensitivity patch; true when the chip took it. */
+    bool applyRxSensitivityPatch();
 
     // Nexus FSK (Phase 1, Jenny rulings 2026-10-14): FSK/GFSK programming path,
     // chosen by programModemParams() when NexusModule::altModem.mode == 1.

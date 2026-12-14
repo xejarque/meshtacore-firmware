@@ -90,13 +90,14 @@ tail -15 /tmp/test_out.txt
 These wrappers are handy when local host dependencies are missing or when you want repeatable commands.
 
 ```bash
-# Run native tests in Docker (recommended on macOS / non-Linux hosts)
+# Run native tests in Docker through bin/run-tests.sh (recommended on macOS / non-Linux hosts)
 ./bin/test-native-docker.sh
 
-# Pass normal PlatformIO test args through to Dockerized test run
+# Pass run-tests.sh args through (-f filters, --quiet prints only the RESULT line)
 ./bin/test-native-docker.sh -f test_your_module
 
-# Force Docker image rebuild (after dependency changes)
+# Drop this checkout's build cache, or also rebuild the Docker image (after dependency changes)
+./bin/test-native-docker.sh --clean
 ./bin/test-native-docker.sh --rebuild
 
 # Run simulator integration check (build native first)
@@ -115,7 +116,8 @@ pio run -e native && ./bin/test-simulator.sh
 Notes:
 
 - The repository script name is `./bin/test-simulator.sh` (there is no `test-native-simulator.sh`).
-- `./bin/test-native-docker.sh` is the closest match to CI behavior for native tests and avoids host package setup.
+- `./bin/test-native-docker.sh` is the closest match to CI behavior for native tests and avoids host package setup. Its verdict is the `RESULT:` line and exit code from `bin/run-tests.sh`.
+- The build is kept in a Docker volume per checkout (about 1 GB), so only the first run compiles everything. PlatformIO still rebuilds all of it when a `.c`/`.cpp`/`.h` file is added, removed or renamed, or when a `platformio.ini` changes. The next run from any checkout removes the volumes of deleted worktrees.
 
 ### System Dependencies (Ubuntu/Debian)
 
@@ -497,7 +499,6 @@ do not infer completeness from the row count.
 | `test_crypto`                | CryptoEngine                  |
 | `test_default`               | Default configuration helpers |
 | `test_hop_scaling`           | Hop scaling algorithm         |
-| `test_http_content_handler`  | HTTP handling                 |
 | `test_mac_from_string`       | MAC address parsing           |
 | `test_mesh_module`           | Module framework              |
 | `test_meshpacket_serializer` | Packet serialization          |

@@ -259,7 +259,7 @@ static void test_local_roots_reject_longer_words_and_old_roots()
     TEST_ASSERT_FALSE(matchLocalShortcut("/mtc INFO", &tail, &scope)); // the network root is not a local one
     TEST_ASSERT_FALSE(matchLocalShortcut("/nl INFO", &tail, &scope));
     TEST_ASSERT_FALSE(matchLocalShortcut("/ml INFO", &tail, &scope));
-    TEST_ASSERT_FALSE(matchLocalShortcut("/nexus-local INFO", &tail, &scope));
+    TEST_ASSERT_FALSE(matchLocalShortcut("/nexus-localx INFO", &tail, &scope)); // /nexus-local itself: test_nexus_compat
     TEST_ASSERT_FALSE(matchLocalShortcut("/mcore-local INFO", &tail, &scope));
     TEST_ASSERT_FALSE(matchLocalShortcut("mtl INFO", &tail, &scope));
     TEST_ASSERT_FALSE(matchLocalShortcut("", &tail, &scope));

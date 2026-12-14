@@ -1,5 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR2021 != 1
+#include "LR20x0Band.h"
+#include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 
 // After TX_DONE the LR2021 waits in standby for the radio thread to restart RX, which a main-loop hold can stretch. With the
@@ -34,6 +36,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     uint8_t altModemCaps() const override { return 0x03; } // FSK + FLRC
     float altSensitivityDbm();
 
+    int16_t setConvolutionalCodingRate(uint8_t raw) override;
+    uint8_t getConvolutionalCodingRate() const override { return convolutionalCr; }
+
     /// Prepare hardware for sleep.  Call this _only_ for deep sleep, not needed for light sleep.
     virtual bool sleep() override;
 
@@ -48,6 +53,17 @@ template <class T> class LR20x0Interface : public RadioLibInterface
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     bool meshCoreTxSupported() const override { return true; }
+    bool hasMeshCoreSyncPriority() const override { return true; }
+    uint16_t meshCoreHybridRxWord() const override
+    {
+        return isMeshCoreSyncFirst() ? MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD : MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD;
+    }
+#endif
+
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    uint8_t meshCoreCadBasePeak() override { return MeshCoreCadPeak::lr20x0(sf, getCadSymbolCount()); }
+    uint8_t meshCoreCadPeakMin() const override { return MeshCoreCadPeak::LR20X0_MIN; }
+    uint8_t meshCoreCadPeakMax() const override { return MeshCoreCadPeak::LR20X0_MAX; }
 #endif
 
   protected:
@@ -95,16 +111,9 @@ template <class T> class LR20x0Interface : public RadioLibInterface
      */
     virtual void addReceiveMetadata(meshtastic_MeshPacket *mp) override;
 
-    virtual void setStandby() override;
+    float readFrequencyError() override;
 
-    /**
-     * Apply the Semtech DCDC sensitivity workaround (opt-in, godmode-only). Must be called after the LoRa
-     * modulation parameters have been set - i.e. after lora.begin() in init(), or after the
-     * setSpreadingFactor/setBandwidth/setCodingRate calls in reconfigure(), all of which re-run
-     * setLoRaModulationParams() and thereby reset the DCDC configure state. No-op unless built with
-     * -DLR2021_DCDC_WORKAROUND (and RADIOLIB_GODMODE). Logs success/failure; never fatal.
-     */
-    void applyDcdcWorkaround();
+    virtual void setStandby() override;
 
     // GetLoraPacketStatus's coding rate accumulates the bitwise OR of every received header's rate since reset,
     // so one frame at another rate corrupts it for the session - it even reports values DS Table 9-4 does not define.
@@ -116,24 +125,40 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     uint8_t getCadSymbolCountSubGhz() const override { return 4; }
     uint8_t getCadSymbolCountWideLora() const override { return 8; }
 
-    /** Empty the TX FIFO of anything an earlier TX left behind, then hand the packet to RadioLib */
-    int16_t launchTransmit(size_t numbytes) override;
+    /** Empty the TX FIFO of anything an earlier TX left behind, for Meshtastic packets and raw MeshCore frames alike */
+    void discardStaleTxBytes() override;
 
     /** Empty the RX FIFO of a frame nothing read out: RadioLib empties it only at the end of readData() */
     void discardUnreadRxFrame() override;
+
+    /** DC-DC regulator after every begin(), LDO if the variant defines LR2021_REGULATOR_LDO. Warn-only. */
+    void applyRegulator();
 
   private:
     /** The chip's TX FIFO fill level in bytes; false on SPI failure */
     bool readTxFifoLevel(uint16_t &level);
 
+    /** All the data bytes of GetLoraPacketStatus (RadioLib reads 6, without freq_offset); false on SPI failure */
+    bool readLoRaPacketStatus(uint8_t (&status)[LR2021_LORA_PACKET_STATUS_LEN]);
+
     /** Chip-side re-init shared by the band-hop and recovery paths: front-end GPIOs, begin(), CRC, RF switch, RX gain */
     bool fullBegin(float freq);
 
-    /** Board LF PA table after begin(); HF keeps RadioLib default. Warn-only on setOutputPower miss. */
-    void applyCustomLfPaTable(float freq);
+    /// /mtc CONVOLUTIONAL: raw coding rate 8 or 9 for every LoRa TX, 0 = the configured rate
+    uint8_t convolutionalCr = 0;
 
-    /** Point RadioLib at the board LF PA table inside 500-1000 MHz, back at its default outside it. */
-    void selectLfPaTable(float freq);
+    /// Put convolutionalCr into RadioLib's coding rate and resend SetLoraModulationParams. Every later RadioLib
+    /// modulation setter reuses it; only setCodingRate() and begin() replace it, so call this after either.
+    void applyConvolutionalCodingRate();
+
+    /** After a chip reset: the PA tables through setOutputPower, and the crystal compensation without a TCXO. Warn-only. */
+    void applyPostResetTuning(float freq);
+
+    /** Point RadioLib at the PA tables for this frequency (lr20x0LfPaTable, and Semtech's on 2.4 GHz). */
+    void selectPaTables(float freq);
+
+    /** sleep() reset the chip: nothing programmed before it is left. */
+    bool chipResetBySleep = false;
 
     /** setStandby()'s body, returning the standby error instead of asserting - for callers that can recover */
     int16_t trySetStandby();

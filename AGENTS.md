@@ -2,13 +2,13 @@
 
 > **TL;DR**
 >
-> |                |                                                                                                                                         |
-> | -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first               |
-> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                  |
-> | Format         | `trunk fmt`                                                                                                                             |
+> |                |                                                                                                                                                          |
+> | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first                                |
+> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                                   |
+> | Format         | `trunk fmt`                                                                                                                                              |
 > | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python) |
-> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                               |
+> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                                                |
 >
 > **Need this? It's here.**
 >
@@ -19,7 +19,7 @@
 > | New module skeleton                         | inherit `ProtobufModule<T>` in `src/mesh/ProtobufModule.h` |
 > | Observer / event wiring                     | `src/Observer.h`                                           |
 
-This repository is the [Meshtastic](https://meshtastic.org) firmware - a C++17 embedded codebase targeting ESP32 / nRF52 / RP2040 / STM32WL / Linux-Portduino LoRa mesh radios. The Python MCP server that AI agents use to flash, configure, and test connected devices now lives in its own repo, [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp); this repo registers it via `.mcp.json` (run through `uvx`) so its tools are available automatically.
+This repository is the [Meshtastic](https://meshtastic.org) firmware - a C++20 embedded codebase targeting ESP32 / nRF52 / RP2040 / STM32WL / Linux-Portduino LoRa mesh radios. The Python MCP server that AI agents use to flash, configure, and test connected devices now lives in its own repo, [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp); this repo registers it via `.mcp.json` (run through `uvx`) so its tools are available automatically.
 
 ## Primary instruction file
 
@@ -215,3 +215,16 @@ Sequence these; don't parallelize on the same port.
 | `MESHTASTIC_UI_CAMERA_DEVICE_<ROLE>` | Per-role camera pinning (e.g. `MESHTASTIC_UI_CAMERA_DEVICE_ESP32S3=0` for the OLED-bearing heltec-v3).                                                                                                     |
 | `MESHTASTIC_UI_OCR_BACKEND`          | OCR engine selection: `easyocr` / `pytesseract` / `null` / `auto` (default).                                                                                                                               |
 | `MESHTASTIC_UI_TUI_CAMERA`           | Set to `1` to mount the live camera-feed panel in `meshtastic-mcp-test-tui`.                                                                                                                               |
+
+## Worktrees (keep disk usage down)
+
+- Run `git worktree list` first and reuse an existing worktree for the same task or branch.
+- Create one with `orca worktree create --repo path:$HOME/git/meshtacore-firmware --name <name> --setup run`.
+- PlatformIO toolchains are shared in `~/.platformio`; do not install or copy them per worktree.
+- Each worktree builds its own `.pio/` (500-800 MB). Build only the envs the task needs, delete the board builds you no longer
+  need as you go, and delete `.pio/` when the task is done.
+- Build, test and flash from a worktree with the `meshtacore-build`, `meshtacore-test` and `meshtacore-flash` agents: the
+  MCP build and flash tools compile the main checkout instead.
+- The full native suite takes over 40 minutes: it runs in CI when a pull request to `main` is opened (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+- Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
+  otherwise ask.

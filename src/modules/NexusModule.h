@@ -8,6 +8,7 @@
 
 #pragma once
 #include "Channels.h"
+#include "concurrency/Lock.h"
 #include "concurrency/OSThread.h"
 #include "configuration.h"
 #include "detect/ScanI2CConsumer.h"
@@ -53,6 +54,14 @@ static constexpr uint64_t FEATURE_DISABLE_AGC_RESET            = (1ULL << 2);
 //                                         favorited from/to packets. Off (default)
 //                                         = MESHTACORE behavior: client/router window.
 static constexpr uint64_t FEATURE_LATEBASE                     = (1ULL << 3);
+//   bit4  free here (Jentastic: RAW_TUNNEL_TO_PHONE)
+//   bit5  DISABLE_BASEFILL              — CLIENT_BASE cancels its relay of a broadcast on a
+//                                         duplicate even if a favorite neighbor may have
+//                                         missed it (upstream #12180 relays it late instead)
+static constexpr uint64_t FEATURE_DISABLE_BASEFILL             = (1ULL << 5);
+//   bit6  DISABLE_BASEEARLY             — CLIENT_BASE relays a favorite's directly heard packet
+//                                         in the client window, not the router one (upstream #12401)
+static constexpr uint64_t FEATURE_DISABLE_BASEEARLY            = (1ULL << 6);
 
 // Nexus v67 nexusVariantBits carve-out. Each variant that needs persisted
 // state gets its own bit range from this 64-bit field. Layout is append-only:
@@ -87,6 +96,7 @@ static constexpr uint64_t VARIANT_LNA2_SHIFT     = 4;
 class NexusModule : public MeshModule,
                     public concurrency::OSThread,
                     public ScanI2CConsumer {
+    friend class NexusModuleTestShim; // test/support/NexusModuleTestShim.h - native suites run the command dispatcher
 public:
     // Voltage threshold rules (VOLT), ported from JenTastic 2.8.105. In the JenTastic vault they are v68; here they are v70 because this
     // fork's v68/v69 already carry other fields. See NexusMeshtacoreVolt.cpp.
@@ -175,6 +185,7 @@ private:
     void setHibernating(bool hib);
     uint16_t getVoltageReadingMv(uint8_t channel);
     void runVoltageAutomations();
+    bool holdsForMoreReadings(const NexusVoltRule &rule); // true if the next readings still meet the rule
     void applyRuleAction(const NexusVoltRule &rule);
     void continueHibernation();
     void runRuleCommand(const char *command);
@@ -199,6 +210,10 @@ private:
     void formatNeighbors(char *reply, size_t replyLen);
     // /mtc MESHCORE VECINOS: direct MeshCore neighbours.
     void formatMeshCoreNeighbors(char *reply, size_t replyLen);
+    // /mtc MESHCORE HELP: paged to the requester.
+    void sendMeshCoreHelp(char *reply, size_t replyLen);
+    bool startMeshCorePaging(const char *title, char *reply, size_t replyLen);
+    void sendMeshCoreNodeList(uint8_t typeFilter, char *reply, size_t replyLen);
     // /mtc VECINOS: both lists, Meshtastic then MeshCore, whatever channel it is typed in.
     void formatAllNeighbors(char *reply, size_t replyLen);
     // Where a delayed reply goes: the requester's chat, or the phone alone.
@@ -209,6 +224,39 @@ private:
         bool phoneOnly = false;
         bool copyToPhone = true;
     };
+    // Work a command leaves for runOnce() (NexusDeferredJobs.cpp): the dispatcher is too deep for a router send.
+    enum class DeferredKind : uint8_t { Packet, Position, Trace, BackupSave, BackupLoad, Command };
+    struct DeferredJob {
+        DeferredKind kind = DeferredKind::Packet;
+        meshtastic_MeshPacket *packet = nullptr; // Packet: owned until sent. Command: copy of the request
+        char *command = nullptr;                 // Command: heap copy of the text
+        uint32_t node = 0;                       // Position: destination. Trace: target
+        uint32_t replyId = 0;                    // Command
+        uint8_t channel = 0;                     // Position
+        uint8_t depth = 0;                       // Command: nesting depth it runs at
+        bool isBroadcast = false;                // Command
+        bool toPhoneOnly = false;                // Command
+        ReplyContext reply;                      // Trace, BackupSave, BackupLoad
+    };
+    static constexpr uint8_t kDeferredJobSlots = 4;
+    DeferredJob deferredJobs[kDeferredJobSlots];
+    uint8_t deferredJobHead = 0, deferredJobCount = 0;
+    concurrency::Lock deferredJobLock;
+    bool deferJob(const DeferredJob &job);
+    // False when out of memory or the queue is full.
+    bool deferCommand(const meshtastic_MeshPacket &request, const char *command, bool isBroadcast, uint32_t replyId,
+                      bool toPhoneOnly, int depth);
+    void runDeferredJobs();
+    void runDeferredJob(const DeferredJob &job);
+    void startDeferredTrace(const DeferredJob &job);
+    void restoreDeferredBackup(const DeferredJob &job);
+    void replyFromDeferredJob(const DeferredJob &job, const char *message);
+
+  public:
+    // Queues the packet for runOnce() to send and owns it from here. False, with it released, when the queue is full.
+    bool deferSend(meshtastic_MeshPacket *packet);
+
+  private:
     // /mtc MESHCORE DESCUBRIR [secs]: send a zero-hop NODE_DISCOVER_REQ and collect the answers.
     void handleMeshCoreDiscoverCommand(const char *args, const ReplyContext &requester, char *reply, size_t replyLen);
     // /mtc MESHCORE FAV <hex_prefix> [ON|OFF]: keep a MeshCore contact across restarts.
@@ -533,6 +581,19 @@ public:
     bool drop_out_admin = false;
     bool drop_out_routing = false; // Bit 5 (v31)
 
+    /** True when an outbound rule has to read a packet's port, so a relay must keep its decoded payload. */
+    bool hasOutputPortRules() const
+    {
+#if NEXUS_EXCLUDE_FIREWALL
+        return false;
+#elif defined(NEXUS_PRIVATE_BUILD)
+        return true;
+#else
+        return drop_out_nodeinfo || drop_out_position || drop_out_telemetry || drop_out_traceroute || drop_out_admin ||
+               drop_out_routing;
+#endif
+    }
+
     bool trace_alert = false;
     uint8_t trace_alert_mode = 2; // 0=Direct, 1=Relay, 2=Both
     bool meta_alert = false;
@@ -625,6 +686,37 @@ public:
 #else
     bool base_texts = true;
 #endif
+    static constexpr uint8_t RELAYED_TEXT_RING = 16;
+    struct RelayedText {
+        uint32_t from;
+        uint32_t id;
+    };
+    RelayedText relayedTexts[RELAYED_TEXT_RING] = {};
+    uint8_t relayedTextNext = 0;
+    // BASETEXTS: a duplicate arrives encrypted, so the texts this node relays are remembered while still readable.
+    void noteRelayedText(const meshtastic_MeshPacket *p)
+    {
+        if (!base_texts || !isDecodedText(p))
+            return;
+        relayedTexts[relayedTextNext] = {p->from, p->id};
+        relayedTextNext = (uint8_t)((relayedTextNext + 1) % RELAYED_TEXT_RING);
+    }
+    bool isRelayedText(const meshtastic_MeshPacket *p) const
+    {
+        if (!base_texts)
+            return false;
+        if (isDecodedText(p))
+            return true;
+        for (const RelayedText &text : relayedTexts)
+            if (text.id != 0 && text.id == p->id && text.from == p->from)
+                return true;
+        return false;
+    }
+    static bool isDecodedText(const meshtastic_MeshPacket *p)
+    {
+        return p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+               p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
+    }
 
     // Internal state
     uint8_t R_S_mode = 0;
@@ -967,6 +1059,7 @@ public:
 
     // Nexus Channel Helpers
     bool isNexusChannel(uint32_t channelIndex);
+    int firstNexusChannel(); // -1 when none
     uint32_t findFirstNexusChannel();
 
     // Translation Helpers (Low-level NAT)
@@ -1071,6 +1164,11 @@ public:
 
 private:
     void handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly = false, int redirect_depth = 0);
+    void dispatchNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly,
+                              int redirect_depth);
+    void finishNexusCommandReply(const meshtastic_MeshPacket &mp, const char *cmd, uint32_t replyId, bool toPhoneOnly,
+                                 unsigned pagingGenerationBefore);
+    bool replySuppressed = false; // set by a command whose answer must not be sent by finishNexusCommandReply()
     int onInputEvent(const InputEvent *event);
     void updateSigint(const meshtastic_MeshPacket &mp);
     int nexus_base64_decode(unsigned char *out, size_t out_len, size_t *out_written, const char *in);
@@ -1434,6 +1532,12 @@ extern bool getNexusDeviceTelemetry(meshtastic_Telemetry *m);
 
 extern NexusModule *nexusModule;
 
+/// An upstream behaviour is on unless its DISABLE_* feature bit is set; without a module (native suites) it is on.
+inline bool isNexusBehaviourEnabled(uint64_t disableBit)
+{
+    return !nexusModule || !(nexusModule->getNexusFeaturesHex() & disableBit);
+}
+
 // v64: per-subsystem freeze flags (RAM-only mirrors of vault->freeze_flags bits).
 // Each flag gates a different /prefs/*.proto writer:
 //   freeze_nodedb  → saveNodeDatabaseToDisk()  (nodes.proto: hot + satellite maps)
@@ -1470,6 +1574,12 @@ extern bool freeze_config;
 // and NexusCommands.cpp (handleNexusCommand RSSI / CRSTATS).
 inline uint8_t nexusCRDisplay(uint8_t rxCR) {
     return (rxCR == 0) ? 0 : (uint8_t)(rxCR + 4);
+}
+
+// A Nexus channel is exempt from CORE_PORTNUMS_ONLY: there every port is handled and relayed.
+inline bool corePortsOnlyApplies(meshtastic_Config_DeviceConfig_RebroadcastMode mode, bool onNexusChannel)
+{
+    return mode == meshtastic_Config_DeviceConfig_RebroadcastMode_CORE_PORTNUMS_ONLY && !onNexusChannel;
 }
 
 // Nexus: SIGINT and NETSCAN shared state. Used by both NexusModule.cpp

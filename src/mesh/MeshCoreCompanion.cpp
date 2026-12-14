@@ -5,6 +5,7 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
 #include "NodeDB.h"
 #include "PathReport.h"
@@ -15,7 +16,6 @@
 #include "UptimeClock.h"
 #include "gps/RTC.h"
 #include "mesh-pb-constants.h"
-#include "MeshCoreCompanionWire.h"
 #include "meshUtils.h"
 #include <AES.h>
 #include <Curve25519.h>
@@ -74,7 +74,7 @@ bool MeshCoreCompanion::cachedChannelHash(ChannelIndex ch, const uint8_t *key, s
     return true;
 }
 
-void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr)
+void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr, uint8_t codingRate)
 {
     concurrency::RecursiveLockGuard guard(lock);
     storeChanges++;
@@ -84,6 +84,15 @@ void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, i
     MeshCoreRepeater::FrameInfo info;
     if (!MeshCoreRepeater::parse(raw, len, &info))
         return;
+
+    const bool crossedRepeater = info.path_hash_count > 0 && info.path_hash_size <= info.header_len && info.header_len <= len;
+    frameProof = {snr,
+                  rssi,
+                  freqErr,
+                  codingRate,
+                  info.path_hash_count,
+                  crossedRepeater ? raw[info.header_len - info.path_hash_size] : (uint8_t)0,
+                  isRouteFlood(info)};
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     const size_t pathBytes = (size_t)info.path_hash_count * info.path_hash_size;
@@ -117,8 +126,8 @@ void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, i
     case MC_PAYLOAD_TYPE_ACK:
         handleAck(raw, len, info);
         break;
-    case MC_PAYLOAD_TYPE_PATH: // how MeshCore answers a flood, with the ACK inside
-        handlePathAck(raw, len, info);
+    case MC_PAYLOAD_TYPE_PATH: // how MeshCore answers a flood: the route back, often with the ACK inside
+        handlePathReturn(raw, len, info);
         break;
     case MC_PAYLOAD_TYPE_TRACE:
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -135,8 +144,13 @@ MeshCoreRx MeshCoreCompanion::storedRoute(const MeshCoreNode &n)
     if (n.hops() != MeshCoreNode::HOPS_UNKNOWN)
         return MeshCoreRx(n.hops(), n.snr, n.rssi);
     if (n.hasOutPath())
-        return MeshCoreRx::unmeasured(n.outPathLen);
+        return MeshCoreRx::unmeasured(n.outPathHops());
     return MeshCoreRx::unmeasured(MeshCoreRx().pathHashCount);
+}
+
+MeshCoreRx MeshCoreCompanion::replyRoute(const MeshCoreNode *contact)
+{
+    return contact ? storedRoute(*contact) : MeshCoreRx::unmeasured(0);
 }
 
 void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,
@@ -191,14 +205,13 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
             if (contact) {
                 // The "name: " prefix is not signed: anyone holding the channel key can write it. The text still lands on
                 // the contact's node (one node per person), but it proves nothing about the contact: the store keeps the
-                // route, signal and recency the signed advert or the MAC-checked direct messages gave it, and the injected
-                // packet carries that stored route instead of this frame's.
+                // route, signal and recency the signed advert or the MAC-checked direct messages gave it. The injected
+                // packet still says how this frame was heard, as any received packet does.
                 fromNum = contact->nodeNum;
                 textRx = storedRoute(*contact);
-                ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                                 textRx);
+                ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, textRx);
             } else {
-                fromNum = senderNodeNum(sender);
+                fromNum = heardNodeNum(sender);
                 // Two contacts sharing this name leave it ambiguous: the number may belong to one of them, who stays as is.
                 if (!nodes.findByNodeNum(fromNum))
                     ensureSenderNode(fromNum, sender, false, nullptr, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);
@@ -209,9 +222,7 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
 
         // Looked up before this text is noted, so a text can never quote itself.
         const uint32_t replyId = replyTarget(body, nullptr);
-        const uint32_t packetId =
-            injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx.pathHashCount,
-                       textRx.hasSignal ? textRx.snr : 0.0f, textRx.hasSignal ? textRx.rssi : 0, freqErr);
+        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx, freqErr, true);
         if (!packetId)
             return;
 
@@ -383,8 +394,8 @@ void MeshCoreCompanion::verifyDeferredAdvert()
 }
 
 uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId,
-                                       bool direct, const MeshCoreNode *contact, uint8_t pathHashCount, float snr, int32_t rssi,
-                                       float freqErr)
+                                       bool direct, const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr,
+                                       bool heardOnAir)
 {
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
     if (!p)
@@ -418,7 +429,8 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     p->decoded.bitfield = 0;
     // Hops are the repeaters the frame crossed (its path). A hop_limit below hop_start also keeps this
     // synthetic packet's relay gate closed, and a next hop that is not us closes it for direct frames.
-    hopFields(pathHashCount, &p->hop_start, &p->hop_limit);
+    const bool measuredHops = heardOnAir && frameProof.flood;
+    hopFields(measuredHops ? frameProof.pathHashCount : rx.pathHashCount, &p->hop_start, &p->hop_limit);
     if (!direct && nodeDB) {
         const uint8_t ourRelay = nodeDB->getLastByteOfNodeNum(nodeDB->getNodeNum());
         p->next_hop = (uint8_t)(ourRelay + 1);
@@ -429,24 +441,37 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     // The frequency error the radio measured for this frame, so PPING's Δf is the real one. Set for every frame, direct
     // or relayed: the metrics line reports it either way.
     p->rx_frequency_error = freqErr;
-    // Clients show signal strength only for a direct frame; a relayed one shows its hop count.
-    if (pathHashCount == 0) {
-        p->rx_snr = snr;
+    // A text heard on air reports how this radio heard it, relayed or not: the signal is the last repeater's. A report
+    // written by us has only the sender's stored route, whose signal means something when the node was heard directly.
+    if (heardOnAir) {
+        p->rx_snr = frameProof.snr;
         p->has_rx_rssi = true;
-        p->rx_rssi = rssi;
+        p->rx_rssi = frameProof.rssi;
+        p->rx_coding_rate = frameProof.codingRate;
+    } else if (rx.pathHashCount == 0 && rx.hasSignal) {
+        p->rx_snr = rx.snr;
+        p->has_rx_rssi = true;
+        p->rx_rssi = rx.rssi;
     }
     const uint32_t id = p->id;
     router->enqueueReceivedMessage(p);
     return id;
 }
 
-uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRepeater::FrameInfo &info,
-                                             float snr, int32_t rssi, float freqErr)
+MeshCoreRx MeshCoreCompanion::directTextRoute(const MeshCoreNode &c, const MeshCoreRepeater::FrameInfo &info, float snr,
+                                              int32_t rssi)
+{
+    // Each repeater takes itself off a direct frame's path, so only a flood measures how far its sender is.
+    if (isRouteFlood(info))
+        return MeshCoreRx(info.path_hash_count, snr, rssi);
+    return storedRoute(c);
+}
+
+uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRx &rx, float freqErr)
 {
     // A node-DB reset or eviction may have removed it.
-    ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                     MeshCoreRx(info.path_hash_count, snr, rssi));
-    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, info.path_hash_count, snr, rssi, freqErr);
+    ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);
+    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx, freqErr, true);
 }
 
 void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,
@@ -456,9 +481,10 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     if (!identityReady || info.header_len >= len || info.payload_len < 1 + 1 + 2 + 16)
         return;
     const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
-    // A repeater re-flooding our own direct message: the last hop on the path is the repeater that carried it.
-    if (info.path_hash_count > 0)
-        settleRelay(hash, raw[info.header_len - info.path_hash_size]);
+    // A repeater passing our own direct message on: on a flood the last hop on the path carried it; on a route the path left
+    // is what is still to walk, and settleRelay() names the first hop of ours.
+    if (info.path_hash_count > 0 || info.route_type == MC_ROUTE_DIRECT)
+        settleRelay(hash, info.path_hash_count > 0 ? raw[info.header_len - info.path_hash_size] : 0);
     const uint8_t *payload = &raw[info.header_len];
     if (payload[0] != identityPub[0]) {
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -478,53 +504,123 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         return;
     }
 
-    // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it.
+    // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it. A hash that has
+    // spent its budget of failed datagrams is not tried at all.
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
-    const size_t n = nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    const uint32_t now = millis();
+    const size_t n = macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
+    bool tried = false;
     for (size_t i = 0; i < n && i < HASH_CANDIDATES_MAX; i++) {
         MeshCoreNode *c = candidates[i];
         char text[MAX_TEXT_LEN + 1];
         uint32_t timestamp = 0;
         uint8_t flags = 0;
         const uint8_t *secret = c->type == MeshCoreNode::CHAT ? secretFor(*c) : nullptr;
-        if (!secret || !decodeDirectText(secret, raw, len, info, text, sizeof(text), &timestamp, &flags))
+        if (!secret)
+            continue;
+        tried = true;
+        if (!decodeDirectText(secret, raw, len, info, text, sizeof(text), &timestamp, &flags))
             continue;
 
         rememberFrame(hash);
-        c->setHops(info.path_hash_count);
-        c->snr = snr;
-        c->rssi = rssi;
+        const MeshCoreRx rx = directTextRoute(*c, info, snr, rssi);
+        if (rx.hasSignal) {
+            c->setHops(rx.pathHashCount);
+            c->snr = rx.snr;
+            c->rssi = rx.rssi;
+        }
         c->lastHeard = getTime(false);
         nodes.touch(c);
         nodes.noteDirectMessage(c);
-        dmRx++;
-        LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
-        const uint32_t packetId = injectDirectText(*c, text, info, snr, rssi, freqErr);
+        // Another attempt at a text already received: the client has it, so it is only acknowledged again.
+        const MeshCoreTextRepeats::Copy copy = textRepeats.note(c->pub, timestamp, text);
+        if (copy == MeshCoreTextRepeats::Copy::New) {
+            dmRx++;
+            LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
+            const uint32_t packetId = injectDirectText(*c, text, rx, freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
-        if (packetId)
-            noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
-                           info.path_hash_count, info.route_type, snr, rssi);
+            if (packetId)
+                noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
+                               info.path_hash_count, info.route_type, snr, rssi);
 #endif
-        queueAck(ackHash(timestamp, flags, text, c->pub));
+        }
+        // The first repeat means the sender missed our ACK, so the route that carried it lets go.
+        const bool ackWasLost = copy == MeshCoreTextRepeats::Copy::FirstRepeat;
+        if (ackWasLost)
+            routeHold.release(c->pub);
+        acknowledgeText(*c, ackHash(timestamp, flags, text, c->pub), raw, info, ackWasLost);
         return;
     }
+    if (tried)
+        noteUnreadableDatagram(payload[1], hash, now);
 }
 
-void MeshCoreCompanion::service()
+void MeshCoreCompanion::noteUnreadableDatagram(uint8_t srcHash, uint32_t frameHash, uint32_t nowMs)
+{
+    // Remembered, so the other flood copies of this one datagram do not spend the source hash's budget too.
+    rememberFrame(frameHash);
+    macFails.fail(srcHash, nowMs);
+}
+
+uint32_t MeshCoreCompanion::service()
 {
     concurrency::RecursiveLockGuard guard(lock);
     verifyDeferredAdvert();
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     checkTraceTimeout();
 #endif
+    RadioInterface *iface = router ? router->getRadioIface() : nullptr;
+    uint32_t nextDueMs = ACK_TIMEOUT_MS;
     for (auto &e : pending) {
-        if (e.used && !Throttle::isWithinTimespanMs(e.sentMs, ACK_TIMEOUT_MS)) {
-            e.used = false;
-            (e.group ? groupTimedOut : dmTimedOut)++;
-            // A relayed message stops here without a failure, as a Meshtastic one does once its relay has ACKed it.
-            if (!e.relayed)
-                reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
+        if (e.used && e.givenUp && !Throttle::isWithinTimespanMs(e.sentMs, LATE_ACK_WINDOW_MS))
+            e.release();
+        if (!e.isAwaited())
+            continue;
+        const uint32_t waitMs = e.queued ? MeshCoreRepeater::OWN_EXPIRY_MS : e.waitMs;
+        if (Throttle::isWithinTimespanMs(e.sentMs, waitMs)) {
+            const uint32_t left = waitMs - (Time::getMillis() - e.sentMs);
+            nextDueMs = left < nextDueMs ? left : nextDueMs;
+            continue;
         }
+        if (!e.group) {
+            retryOrGiveUp(e, iface);
+            if (e.isAwaited() && e.waitMs < nextDueMs)
+                nextDueMs = e.waitMs;
+            continue;
+        }
+        e.used = false;
+        groupTimedOut++;
+        if (!e.relayed)
+            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);
+    }
+    return nextDueMs;
+}
+
+void MeshCoreCompanion::noteOnAir(const uint8_t *raw, size_t len)
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    MeshCoreRepeater::FrameInfo info;
+    if (!raw || !MeshCoreRepeater::parse(raw, len, &info))
+        return;
+    const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
+    for (auto &e : pending) {
+        if (e.used && e.queued && e.frameHash == hash) {
+            e.queued = false;
+            e.sentMs = Time::getMillis(); // the wait for the ACK starts now, not when the frame was queued
+        }
+    }
+}
+
+void MeshCoreCompanion::noteDropped(const uint8_t *raw, size_t len)
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    MeshCoreRepeater::FrameInfo info;
+    if (!raw || !MeshCoreRepeater::parse(raw, len, &info))
+        return;
+    const uint32_t hash = MeshCoreRepeater::hashFrame(raw, len, info);
+    for (auto &e : pending) {
+        if (e.used && e.queued && e.frameHash == hash)
+            giveUp(e);
     }
 }
 

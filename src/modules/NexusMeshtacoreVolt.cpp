@@ -21,6 +21,7 @@ namespace
 {
 constexpr uint8_t VOLT_RULE_COUNT = 4;
 constexpr uint8_t VOLT_DEBOUNCE_SAMPLES = 3;
+constexpr uint32_t VOLT_CONFIRM_SPACING_MS = 200;
 constexpr uint16_t VOLT_REARM_HYSTERESIS_MV = 50;
 constexpr uint16_t VOLT_AUTO_WAKE_MARGIN_MV = 100;
 constexpr uint32_t HIBERNATE_SNIFF_INTERVAL_MS = 60000;
@@ -213,6 +214,17 @@ uint16_t NexusModule::getVoltageReadingMv(uint8_t channel)
     return 0;
 }
 
+bool NexusModule::holdsForMoreReadings(const NexusVoltRule &rule)
+{
+    for (uint8_t reading = 1; reading < VOLT_DEBOUNCE_SAMPLES; reading++) {
+        delay(VOLT_CONFIRM_SPACING_MS);
+        const uint16_t millivolts = getVoltageReadingMv(rule.channel);
+        if (millivolts == 0 || !matchesThreshold(rule, millivolts))
+            return false;
+    }
+    return true;
+}
+
 // Runs the rule's command as if it came from this node.
 void NexusModule::runRuleCommand(const char *command)
 {
@@ -222,6 +234,7 @@ void NexusModule::runRuleCommand(const char *command)
     self.from = myNodeInfo.my_node_num;
     self.to = myNodeInfo.my_node_num;
     handleNexusCommand(self, command, false, 0, true);
+    runDeferredJobs(); // now: the next rule, or the hibernation, may put the node to sleep
 }
 
 void NexusModule::runVoltageAutomations()
@@ -246,6 +259,10 @@ void NexusModule::runVoltageAutomations()
                 volt_triggered[i] = false;
             continue;
         }
+        // Each hibernation check is a fresh wake followed by deep sleep, so the count cannot build up across checks:
+        // a WAKE rule takes its confirming readings now.
+        if (is_hibernating && rule.action == NEXUS_VOLT_ACT_WAKE && holdsForMoreReadings(rule))
+            volt_debounce_count[i] = VOLT_DEBOUNCE_SAMPLES - 1;
         if (volt_debounce_count[i] < VOLT_DEBOUNCE_SAMPLES)
             volt_debounce_count[i]++;
         if (volt_debounce_count[i] >= VOLT_DEBOUNCE_SAMPLES && !volt_triggered[i]) {
