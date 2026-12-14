@@ -26,6 +26,7 @@
 #include "mesh/LR20x0Band.h"
 #include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
+#include "platform/nrf52/NexusExtStorage.h" // guards itself: ARCH_NRF52 is not defined yet this early
 #include "modules/NexusModule.h"
 #include "modules/NexusTeleDia.h"
 #include "modules/NexusOxiBackupCommand.h"
@@ -2866,6 +2867,21 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FS: N/A");
 #endif
     }
+#if NEXUS_ENABLE_EXTERNAL_FLASH && defined(ARCH_NRF52)
+    else if (strcasecmp(cmd, "EXT") == 0 || strncasecmp(cmd, "EXT ", 4) == 0 || strcasecmp(cmd, "XFLASH") == 0 ||
+             strncasecmp(cmd, "XFLASH ", 7) == 0) {
+        const char *sub = skipToken(cmd);
+        if (!*sub || strcasecmp(sub, "STATUS") == 0) {
+            ::nexus::extstorage::status(replyMsg, sizeof(replyMsg));
+        } else if (strncasecmp(sub, "FORMAT", 6) == 0 && (sub[6] == '\0' || sub[6] == ' ')) {
+            ::nexus::extstorage::format(skipToken(sub), replyMsg, sizeof(replyMsg));
+        } else if (strncasecmp(sub, "TEST", 4) == 0 && (sub[4] == '\0' || sub[4] == ' ')) {
+            ::nexus::extstorage::selfTest(skipToken(sub), replyMsg, sizeof(replyMsg));
+        } else {
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE EXT: EXT [STATUS|FORMAT ota|ext|secondary|all|TEST ext|secondary]");
+        }
+    }
+#endif
     else if (strcasecmp(cmd, "FAVS") == 0 || strcasecmp(cmd, "IGNORED") == 0 || strcasecmp(cmd, "ADMINS") == 0) {
         bool isFavs = (strcasecmp(cmd, "FAVS") == 0);
         bool isIgn = (strcasecmp(cmd, "IGNORED") == 0);
