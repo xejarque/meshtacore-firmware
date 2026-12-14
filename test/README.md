@@ -117,7 +117,7 @@ Notes:
 
 - The repository script name is `./bin/test-simulator.sh` (there is no `test-native-simulator.sh`).
 - `./bin/test-native-docker.sh` is the closest match to CI behavior for native tests and avoids host package setup. Its verdict is the `RESULT:` line and exit code from `bin/run-tests.sh`.
-- The build is kept in a Docker volume per checkout (about 1 GB), so only the first run compiles everything. PlatformIO still rebuilds all of it when a `.c`/`.cpp`/`.h` file is added, removed or renamed, or when a `platformio.ini` changes. `docker volume ls` shows the `meshtastic-native-cache-*` volumes; remove the ones of deleted worktrees.
+- The build is kept in a Docker volume per checkout (about 1 GB), so only the first run compiles everything. PlatformIO still rebuilds all of it when a `.c`/`.cpp`/`.h` file is added, removed or renamed, or when a `platformio.ini` changes. The next run from any checkout removes the volumes of deleted worktrees.
 
 ### System Dependencies (Ubuntu/Debian)
 
