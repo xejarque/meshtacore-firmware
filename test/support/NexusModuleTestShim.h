@@ -34,6 +34,8 @@ class NexusModuleTestShim : public NexusModule
         return replyMsg;
     }
 
+    ProcessMessage receive(const meshtastic_MeshPacket &mp) { return handleReceived(mp); }
+
     int pendingJobs() const { return deferredJobCount; }
     const char *lastReply() const { return replyMsg; }
     void runPendingJobs() { runDeferredJobs(); }

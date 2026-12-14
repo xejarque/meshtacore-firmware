@@ -1059,6 +1059,7 @@ public:
 
     // Nexus Channel Helpers
     bool isNexusChannel(uint32_t channelIndex);
+    int firstNexusChannel(); // -1 when none
     uint32_t findFirstNexusChannel();
 
     // Translation Helpers (Low-level NAT)

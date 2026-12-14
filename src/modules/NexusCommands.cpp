@@ -26,6 +26,7 @@
 #include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusTeleDia.h"
 #include "modules/NexusOxiBackupCommand.h"
 // Decaf-split (Nexus-28006): NexusModule_private.h is only present
 // in private builds. Gate the include so public builds compile cleanly
@@ -2207,6 +2208,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         snprintf(replyMsg, sizeof(replyMsg),
                  "MESHTACORE: DBFLUSH %s (freeze flags unchanged: nodedb=%d warm=%d device=%d config=%d).",
                  ok ? "OK" : "FAILED", (int)freeze_nodedb, (int)freeze_warm, (int)freeze_device, (int)freeze_config);
+    }
+    else if (strcasecmp(cmd, "TELEDIA") == 0 || strncasecmp(cmd, "TELEDIA ", 8) == 0) {
+        // Daily telemetry (NexusTeleDia.cpp): saved to its own files, not the vault.
+        ::nexus::teledia::command(cmd + 7, replyMsg, sizeof(replyMsg));
     }
     else if (kFirewallCommands && (strcasecmp(cmd, "FIREWALL") == 0 || strcasecmp(cmd, "FW") == 0 ||
              strncasecmp(cmd, "FIREWALL ", 9) == 0 || strncasecmp(cmd, "FW ", 3) == 0)) {
@@ -7668,7 +7673,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             appendPaging("SIGINT: RSSILOG (PL), NETSCAN, CLIENTSCAN, FREQSCAN, NOISE, PPING, CHASH, DBINFO, MODULES, INFRA, RY, SEARCHKEY, HOPSTATS, TRANSSTATS, CHS, PS, LCS\n");
             appendPaging("SEND: TEXTC, DM, REDIRECT (R), SENDPOS, SENDNODE\n");
             appendPaging("ADMIN: SKEY, DM-FORWARD, SAVE, LOAD, BD, CHNAME, CHPSK, ADDCH, DELCH, ROLE, POWER, OKTOMQTT, PLAY, FULLCONFIGDUMP\n");
-            appendPaging("SYSTEM: HEALTH (SYS/UPTIME/UTIL), HW, TELEMETRY, POS, INFO (COMP), VAULT, STATS, SS, VS, RAM (MEM/HEAP), NODES, FNODE, GROUP, TIME, VECINOS, PHONE, PMGT, SMI, GPIO, WIFIOTA, MCUINFO, SENSORS\n");
+            appendPaging("SYSTEM: HEALTH (SYS/UPTIME/UTIL), HW, TELEMETRY, POS, INFO (COMP), VAULT, STATS, SS, VS, RAM (MEM/HEAP), NODES, FNODE, GROUP, TIME, VECINOS, PHONE, PMGT, SMI, GPIO, WIFIOTA, MCUINFO, SENSORS, TELEDIA\n");
             appendPaging("MESHCORE: MESHCORE [INFO|STATS|RELAY|ADVERT|VECINOS|KEY <hex>|RESET] (alias MCORE); SAVE keeps settings; ADDCH/CHPSK take hex key\n");
             appendPaging("TARGETS: FAV, UNFAV, IGNORE, UNIGNORE, NIGN\n");
             appendPaging("STORAGE: LS, RM, CAT, FS\n");
@@ -7684,6 +7689,13 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             appendPaging("TEXTC <ch> <msg>: Standard on ch.\n");
             appendPaging("DM [!id|name] [msg]: Direct message.");
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging TEXT/SEND help...");
+        } else if (strcasecmp(sub, "TELEDIA") == 0) {
+            startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help TELEDIA");
+            appendPaging("TELEDIA: status. Daily telemetry, one compressed message per day on the Nexus channel (ESP32 + PSRAM).\n");
+            appendPaging("TELEDIA <series> <min|OFF> ...: TEMP INA VOLT CHUTIL AIRTIME INA2 INA3 VOLT2 VOLT3 MWH1 MWH2 MWH3\n");
+            appendPaging("TELEDIA TIME hh:mm | REPEAT ON|OFF | PORT TEXT|PRIVATE | SEND [n] | OFF | CLEAR\n");
+            appendPaging("PORT TEXT: \"TB:\" text, stock relays repeat it. PORT PRIVATE: PRIVATE_APP, hidden from phones.");
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging TELEDIA help...");
         } else if (kFirewallCommands && strcasecmp(sub, "FW") == 0) {
             startPaging(mp.to == myNodeInfo.my_node_num ? mp.from : 0xFFFFFFFF, mp.channel, replyId, "Help FIREWALL");
             appendPaging("Usage: FIREWALL | FW   -> Aggregated status (DROPS, OUTDROPS, HEX, INVALID, PRALLOW, PRBLOCK)\n");

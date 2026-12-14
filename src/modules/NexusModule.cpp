@@ -9,6 +9,7 @@
 
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusTeleDia.h"
 #include "SafeFile.h"
 #include "modules/NexusRescue.h"
 #include "mesh/PingReport.h"
@@ -801,6 +802,10 @@ void NexusModule::sniffPacket(const meshtastic_MeshPacket &mp) {
 }
 
 bool NexusModule::wantPacket(const meshtastic_MeshPacket *p) {
+    // TELEDIA parts also come on PRIVATE_APP (handleReceived relays, logs and stops them)
+    if (::nexus::teledia::isPart(*p) && isNexusChannel(p->channel))
+        return true;
+
     // Nexus: NETSCAN Collection (with deduplication)
     if (netscan_active && p->from != 0 && p->from != myNodeInfo.my_node_num) {
         bool found = false;
@@ -1730,6 +1735,17 @@ static bool heardDirectZeroHop(const meshtastic_MeshPacket &mp)
 }
 
 ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
+    // TELEDIA (a daily telemetry part on a Nexus channel): relayed like any packet, logged for the PC, never handed to
+    // the phone. STOP skips RoutingModule, which relays and delivers to the phone, so relay here.
+    if (::nexus::teledia::isPart(mp) && isNexusChannel(mp.channel)) {
+        if (mp.from != 0 && !isFromUs(&mp)) {
+            if (router)
+                router->sniffForRelay(&mp);
+            ::nexus::teledia::handleRx(mp);
+        }
+        return ProcessMessage::STOP;
+    }
+
     // Nexus: auto Zero-Hop masks (2026-10-07) - traffic-driven AND direct
     // only: on a packet heard with zero hops from a LoRa neighbour, look the
     // SENDER up in NodeDB (single lookup, no sweep) and set its role bit in the
@@ -2452,6 +2468,14 @@ void NexusModule::applyTS(uint32_t *traceId) {
 #endif
 }
 
+int NexusModule::firstNexusChannel()
+{
+    for (uint32_t i = 0; i < MAX_NUM_CHANNELS; i++)
+        if (isNexusChannel(i))
+            return static_cast<int>(i);
+    return -1;
+}
+
 int32_t NexusModule::runOnce() {
     uint32_t now = Time::getMillis();
 
@@ -2491,6 +2515,10 @@ int32_t NexusModule::runOnce() {
         }
         pendingReply.active = false;
     }
+
+#if NEXUS_ENABLE_TELEDIA
+    ::nexus::teledia::tick(firstNexusChannel());
+#endif
 
     // 1.2 Sends and other heavy work queued by commands (NexusDeferredJobs.cpp).
     runDeferredJobs();
