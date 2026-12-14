@@ -835,7 +835,9 @@ void RadioLibInterface::clampToLateRebroadcastWindow(NodeNum from, PacketId id)
     // Look for non-late packets only, so we don't do this twice!
     meshtastic_MeshPacket *p = txQueue.remove(from, id, true, false);
     if (p) {
-        if (shouldRebroadcastEarlyLikeRouter(p)) {
+        // Only the CLIENT_BASE early slot is kept: TIMING ROUTER alone still lets ROUTER_LATE and LATEBASE move a packet
+        // late, and TIMING CLIENT means it was never early.
+        if (baseRelaysFavoriteEarly(p) && shouldRebroadcastEarlyLikeRouter(p)) {
             // Keep the early slot, a late relay would defeat its purpose
             if (!txQueue.enqueue(p))
                 packetPool.release(p);

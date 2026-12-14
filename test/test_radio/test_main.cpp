@@ -18,6 +18,7 @@
 #include "TestUtil.h"
 #include "UptimeClock.h"
 #include "memory/MemAudit.h"
+#include "modules/NexusModule.h"
 #include <string.h>
 #include <unity.h>
 
@@ -1065,6 +1066,17 @@ static void test_earlyRelay_clientBaseDirectFavorite()
     TEST_ASSERT_TRUE(earlyRelayFor(meshtastic_Config_DeviceConfig_Role_CLIENT_BASE, EARLY_FAVORITE, 7, {7, 6}, 6));
 }
 
+static void test_earlyRelay_clientBaseDisabledBaseEarlyIsLate()
+{
+    static meshtastic::NexusModule nexus;
+    nexus.setNexusFeaturesHex(meshtastic::FEATURE_DISABLE_BASEEARLY);
+    meshtastic::NexusModule *const previous = meshtastic::nexusModule;
+    meshtastic::nexusModule = &nexus;
+    const bool early = earlyRelayFor(meshtastic_Config_DeviceConfig_Role_CLIENT_BASE, EARLY_FAVORITE, 7, {7}, 6);
+    meshtastic::nexusModule = previous;
+    TEST_ASSERT_FALSE(early);
+}
+
 static void test_earlyRelay_clientBaseFavoriteViaRelayIsLate()
 {
     TEST_ASSERT_FALSE(earlyRelayFor(meshtastic_Config_DeviceConfig_Role_CLIENT_BASE, EARLY_FAVORITE, 7, {6}, 5));
@@ -1550,6 +1562,7 @@ void setup()
     UNITY_BEGIN();
     RUN_TEST(test_lr20x0BandClassification);
     RUN_TEST(test_earlyRelay_clientBaseDirectFavorite);
+    RUN_TEST(test_earlyRelay_clientBaseDisabledBaseEarlyIsLate);
     RUN_TEST(test_earlyRelay_clientBaseFavoriteViaRelayIsLate);
     RUN_TEST(test_earlyRelay_clientBaseFavoriteViaFavoriteRouterIsLate);
     RUN_TEST(test_earlyRelay_clientBaseEventModeCappedCopy);

@@ -53,6 +53,14 @@ static constexpr uint64_t FEATURE_DISABLE_AGC_RESET            = (1ULL << 2);
 //                                         favorited from/to packets. Off (default)
 //                                         = MESHTACORE behavior: client/router window.
 static constexpr uint64_t FEATURE_LATEBASE                     = (1ULL << 3);
+//   bit4  free here (Jentastic: RAW_TUNNEL_TO_PHONE)
+//   bit5  DISABLE_BASEFILL              — CLIENT_BASE cancels its relay of a broadcast on a
+//                                         duplicate even if a favorite neighbor may have
+//                                         missed it (upstream #12180 relays it late instead)
+static constexpr uint64_t FEATURE_DISABLE_BASEFILL             = (1ULL << 5);
+//   bit6  DISABLE_BASEEARLY             — CLIENT_BASE relays a favorite's directly heard packet
+//                                         in the client window, not the router one (upstream #12401)
+static constexpr uint64_t FEATURE_DISABLE_BASEEARLY            = (1ULL << 6);
 
 // Nexus v67 nexusVariantBits carve-out. Each variant that needs persisted
 // state gets its own bit range from this 64-bit field. Layout is append-only:
@@ -1488,6 +1496,12 @@ extern bool getNexusEnvironmentTelemetry(meshtastic_Telemetry *m);
 extern bool getNexusDeviceTelemetry(meshtastic_Telemetry *m);
 
 extern NexusModule *nexusModule;
+
+/// An upstream behaviour is on unless its DISABLE_* feature bit is set; without a module (native suites) it is on.
+inline bool isNexusBehaviourEnabled(uint64_t disableBit)
+{
+    return !nexusModule || !(nexusModule->getNexusFeaturesHex() & disableBit);
+}
 
 // v64: per-subsystem freeze flags (RAM-only mirrors of vault->freeze_flags bits).
 // Each flag gates a different /prefs/*.proto writer:
