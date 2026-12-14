@@ -33,7 +33,7 @@ Prefer the `mcp__meshtastic__*` tools over raw `pio`, `esptool`, `nrfutil` or ad
 
 The MCP `build`, `flash_start` and `erase_and_flash` compile from `MESHTASTIC_FIRMWARE_ROOT`, the main checkout, not from the worktree you are working in. From a worktree, build, test and flash through the project agents, which work in the checkout they start in: `meshtacore-build` (pio builds), `meshtacore-test` (native tests in Docker) and `meshtacore-flash` (flashing a built firmware). Asking for them by name counts as the user asking for an agent. Never copy the tree to a temporary folder to build it.
 
-The full native suite takes over 40 minutes: it runs in CI when a pull request to `main` is opened (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+The full native suite takes over 40 minutes: it runs in CI on a pull request to `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
 
 ## Build toolchain (pio and Python)
 
