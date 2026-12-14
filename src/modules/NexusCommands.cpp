@@ -916,7 +916,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 mock.from = targetTo;
             }
 
-            handleNexusCommand(mock, p, (targetTo == 0xFFFFFFFF), replyId, toPhoneOnly, redirect_depth + 1);
+            // The app's names are translated at the command root only; the command a REDIRECT carries needs it too.
+            // Ours are never longer than Jentastic's, so a command that fits here keeps fitting.
+            char renamed[160];
+            const char *carried = toOurCommandName(p, renamed, sizeof(renamed));
+            handleNexusCommand(mock, carried ? carried : p, (targetTo == 0xFFFFFFFF), replyId, toPhoneOnly, redirect_depth + 1);
             return;
         }
     }

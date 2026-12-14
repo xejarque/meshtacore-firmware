@@ -260,6 +260,11 @@ void test_the_app_catalog_runs_here()
 
 } // namespace
 
+static void test_a_jentastic_name_runs_inside_redirect(void)
+{
+    TEST_ASSERT_FALSE(isUnknown(module->run("REDIRECT CH 0 SETTINGS")));
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -273,6 +278,7 @@ void setup()
     RUN_TEST(test_a_translation_that_does_not_fit_is_refused);
     RUN_TEST(test_every_mapped_name_is_a_command_here);
     RUN_TEST(test_the_app_catalog_runs_here);
+    RUN_TEST(test_a_jentastic_name_runs_inside_redirect);
     exit(UNITY_END());
 }
 

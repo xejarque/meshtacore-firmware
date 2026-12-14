@@ -50,7 +50,7 @@ void writeBackup(char *reply, size_t cap)
         snprintf(reply, cap, "%s: encrypted storage is on, keys stay out of plain flash", TAG);
         break;
     case oxibackup::WriteResult::NoMemory:
-        snprintf(reply, cap, "%s: not written, out of memory", TAG);
+        snprintf(reply, cap, "%s: not written, could not read all it keeps", TAG);
         break;
     default:
         snprintf(reply, cap, "%s: write failed (read-back did not match)", TAG);
@@ -91,12 +91,21 @@ void askRestore(const oxibackup::Backup &b, char *reply, size_t cap)
              TAG, (unsigned)b.sequence, (unsigned)b.nodeNum, b.owner.short_name, (unsigned)b.channels.channels_count);
 }
 
-void restoreBackup(const oxibackup::Backup &b, char *reply, size_t cap)
+/// True when the restored settings are on disk, so the node can reboot into them
+bool restoreBackup(const oxibackup::Backup &b, char *reply, size_t cap)
 {
+    if (oxibackup::writesFrozen()) {
+        snprintf(reply, cap, "%s: FREEZE is on, not restored", TAG);
+        return false;
+    }
     oxibackup::apply(b, oxibackup::Parts::all());
     const bool vault = oxibackup::restoreNexusVault(b);
-    nodeDB->saveToDisk(SEGMENT_CONFIG | SEGMENT_CHANNELS | SEGMENT_DEVICESTATE);
+    if (!nodeDB->saveToDisk(SEGMENT_CONFIG | SEGMENT_CHANNELS | SEGMENT_DEVICESTATE)) {
+        snprintf(reply, cap, "%s: #%u not saved, not rebooting", TAG, (unsigned)b.sequence);
+        return false;
+    }
     snprintf(reply, cap, "%s: #%u restored%s, rebooting", TAG, (unsigned)b.sequence, vault ? " with the Nexus vault" : "");
+    return true;
 }
 
 } // namespace
@@ -132,8 +141,7 @@ void runOxiBackupCommand(const char *args, char *reply, size_t cap, bool *reboot
     } else if (action == Action::AskRestore) {
         askRestore(*b, reply, cap);
     } else {
-        restoreBackup(*b, reply, cap);
-        *rebootNeeded = true;
+        *rebootNeeded = restoreBackup(*b, reply, cap);
     }
 }
 

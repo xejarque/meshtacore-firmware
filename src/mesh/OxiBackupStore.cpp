@@ -4,6 +4,7 @@
 #include "NodeDB.h"
 #include "SPILock.h"
 #include "configuration.h"
+#include "modules/NexusRescue.h"
 #include "modules/NexusRuntime.h"
 #include <new>
 #include <stdlib.h>
@@ -93,8 +94,14 @@ Error read(Backup &out)
 
 #endif // HAS_OXI_BACKUP
 
-/// The live settings as a backup; the Nexus vault is read into a heap buffer the caller frees
-static void fromState(Backup &b, uint32_t sequence, uint8_t **vaultBuf)
+bool writesFrozen()
+{
+    return meshtastic::freeze_nodedb || meshtastic::freeze_warm || meshtastic::freeze_device || meshtastic::freeze_config;
+}
+
+/// The live settings as a backup; the Nexus vault is read into a heap buffer the caller frees. False when there is a
+/// vault that could not be read: writing then would drop it.
+static bool fromState(Backup &b, uint32_t sequence, uint8_t **vaultBuf)
 {
     b = Backup();
     b.sequence = sequence;
@@ -108,23 +115,52 @@ static void fromState(Backup &b, uint32_t sequence, uint8_t **vaultBuf)
     concurrency::LockGuard g(spiLock);
     File f = FSCom.open(NEXUS_VAULT_PATH, FILE_O_READ);
     if (!f)
-        return;
+        return true;
     const size_t size = f.size();
+    bool complete = true;
     if (size > NEXUS_MAX) {
         b.nexusLeftOut = true;
-    } else if (size > 0 && (*vaultBuf = static_cast<uint8_t *>(malloc(size))) != nullptr) {
-        if (f.read(*vaultBuf, size) == size) {
+    } else if (size > 0) {
+        *vaultBuf = static_cast<uint8_t *>(malloc(size));
+        complete = *vaultBuf != nullptr && f.read(*vaultBuf, size) == size;
+        if (complete) {
             b.nexusVault = *vaultBuf;
             b.nexusLen = size;
         }
     }
     f.close();
+    return complete;
+}
+
+bool carryForeignSections(Backup &next, const Backup &previous, uint8_t **buffer)
+{
+    *buffer = nullptr;
+    next.oxiLeftOut = previous.oxiLeftOut;
+    next.bondsLeftOut = previous.bondsLeftOut;
+    const size_t total = previous.oxiLen + previous.bondsLen;
+    if (!total)
+        return true;
+    *buffer = static_cast<uint8_t *>(malloc(total));
+    if (!*buffer)
+        return false;
+    if (previous.oxiLen) {
+        memcpy(*buffer, previous.oxiVault, previous.oxiLen);
+        next.oxiVault = *buffer;
+        next.oxiLen = previous.oxiLen;
+    }
+    if (previous.bondsLen) {
+        uint8_t *bonds = *buffer + previous.oxiLen;
+        memcpy(bonds, previous.bonds, previous.bondsLen);
+        next.bonds = bonds;
+        next.bondsLen = previous.bondsLen;
+    }
+    return true;
 }
 
 WriteResult writeNow(uint32_t *sequence, size_t *bytes)
 {
 #if HAS_OXI_BACKUP
-    if (meshtastic::freeze_nodedb || meshtastic::freeze_warm || meshtastic::freeze_device || meshtastic::freeze_config)
+    if (writesFrozen())
         return WriteResult::Frozen;
     if (storageLocked())
         return WriteResult::Locked;
@@ -137,13 +173,17 @@ WriteResult writeNow(uint32_t *sequence, size_t *bytes)
     }
     const bool hadOne = read(*previous) == Error::None;
     uint8_t *vault = nullptr;
+    uint8_t *foreign = nullptr;
     WriteResult result = WriteResult::Failed;
     // Unchanged settings: the record with the same sequence is already in flash
-    fromState(*b, hadOne ? previous->sequence : 1, &vault);
+    const bool complete =
+        fromState(*b, hadOne ? previous->sequence : 1, &vault) && (!hadOne || carryForeignSections(*b, *previous, &foreign));
     CompareSink cmp;
     Error err = Error::None;
-    size_t len = encode(*b, cmp, &err);
-    if (hadOne && err == Error::None && cmp.same) {
+    size_t len = complete ? encode(*b, cmp, &err) : 0;
+    if (!complete) {
+        result = WriteResult::NoMemory;
+    } else if (hadOne && err == Error::None && cmp.same) {
         result = WriteResult::Unchanged;
     } else if (err == Error::None) {
         b->sequence = hadOne ? previous->sequence + 1 : 1;
@@ -168,6 +208,7 @@ WriteResult writeNow(uint32_t *sequence, size_t *bytes)
     if (bytes)
         *bytes = len;
     free(vault);
+    free(foreign);
     delete b;
     delete previous;
     return result;
@@ -182,7 +223,12 @@ void apply(const Backup &b, Parts parts)
 {
     if (parts.config) {
         config.has_lora = true;
+        const meshtastic_Config_LoRaConfig current = config.lora;
         config.lora = b.lora;
+        // The format does not carry these: the node keeps its own
+        config.lora.sx126x_rx_boosted_gain = current.sx126x_rx_boosted_gain;
+        config.lora.serial_hal_only = current.serial_hal_only;
+        config.lora.transparent_mode = current.transparent_mode;
         config.has_security = true;
         meshtastic_Config_SecurityConfig &s = config.security;
         s.public_key = b.security.public_key;
@@ -217,6 +263,14 @@ void apply(const Backup &b, Parts parts)
     }
 }
 
+void applyAtBoot(const Backup &b, Parts parts)
+{
+    apply(b, parts);
+#if HAS_NEXUS
+    NexusRescue::reapplyToLive();
+#endif
+}
+
 bool restoreNexusVault(const Backup &b)
 {
     if (!b.nexusLen)
@@ -248,7 +302,7 @@ uint32_t restoreOnBoot(Parts broken)
     if (err != Error::None) {
         LOG_WARN("Oxi Backup: none usable (%s)", errorName(err));
     } else {
-        apply(*b, broken);
+        applyAtBoot(*b, broken);
         bool vaultMissing;
         {
             concurrency::LockGuard g(spiLock);

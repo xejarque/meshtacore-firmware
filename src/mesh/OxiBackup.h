@@ -10,7 +10,7 @@
 // | header   | magic OXBK, version, flags, payload length, sequence, CRC   |    16 |
 // | identity | node number, public key, private key, admin keys (<= 3)     |   165 |
 // | owner    | long name, short name, licensed, role, rebroadcast mode     |    48 |
-// | LoRa     | every LoRaConfig field                                      |    38 |
+// | LoRa     | LoRaConfig but the RX boost, HAL, transparent mode                                      |    38 |
 // | security | managed/serial/debug/admin-channel bits, signature policy   |     2 |
 // | channels | count, then 8 x 56-byte records                             |   449 |
 // | bonds    | length, then the BLE bond file as is (<= 276)               |   278 |
@@ -87,7 +87,7 @@ struct Backup {
     uint32_t sequence = 0;
     uint32_t nodeNum = 0;
     meshtastic_User owner = meshtastic_User_init_zero;                                      // names, licensed, role, public key
-    meshtastic_Config_LoRaConfig lora = meshtastic_Config_LoRaConfig_init_zero;             // every field
+    meshtastic_Config_LoRaConfig lora = meshtastic_Config_LoRaConfig_init_zero;             // see the table above
     meshtastic_Config_SecurityConfig security = meshtastic_Config_SecurityConfig_init_zero; // keys and flags
     meshtastic_Config_DeviceConfig device = meshtastic_Config_DeviceConfig_init_zero;       // role, rebroadcast mode
     meshtastic_ChannelFile channels = meshtastic_ChannelFile_init_zero;
