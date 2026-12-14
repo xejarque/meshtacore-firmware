@@ -320,7 +320,7 @@ static void formatInfo(const RadioLibInterface &radio, char *reply, size_t reply
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     used = strlen(reply);
     if (radio.isMeshCoreHybridSync())
-        snprintf(reply + used, replyLen - used, ", sync 0x%04X/0x12", (unsigned)MESHTASTIC_MESHCORE_RX_SYNCWORD);
+        snprintf(reply + used, replyLen - used, ", sync 0x%02X/0x12", (unsigned)radio.meshCoreHybridRxWord());
     else
         snprintf(reply + used, replyLen - used, ", hybrid sync OFF");
 #endif
@@ -1000,6 +1000,20 @@ static void formatIdentity(const RadioLibInterface &radio, char *reply, size_t r
     }
 }
 
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+static void formatHybridState(const RadioLibInterface &radio, char *reply, size_t replyLen)
+{
+    if (!radio.isMeshCoreHybridSync())
+        snprintf(reply, replyLen, "MESHTACORE: hybrid sync OFF (Meshtastic only)");
+    else if (!radio.hasMeshCoreSyncPriority())
+        snprintf(reply, replyLen, "MESHTACORE: hybrid sync ON (Meshtastic and MeshCore heard)");
+    else
+        snprintf(reply, replyLen, "MESHTACORE: hybrid sync ON, %s first (0x%02X): strong %s frames may be lost",
+                 radio.isMeshCoreSyncFirst() ? "MeshCore" : "Meshtastic", (unsigned)radio.meshCoreHybridRxWord(),
+                 radio.isMeshCoreSyncFirst() ? "Meshtastic" : "MeshCore");
+}
+#endif
+
 static void setHybrid(RadioLibInterface &radio, const char *arg, bool signatureRequired, char *reply, size_t replyLen)
 {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
@@ -1010,14 +1024,25 @@ static void setHybrid(RadioLibInterface &radio, const char *arg, bool signatureR
     char word[8];
     takeWord(arg, word, sizeof(word));
     if (word[0] == '\0') {
-        snprintf(reply, replyLen, "MESHTACORE: hybrid sync %s",
-                 radio.isMeshCoreHybridSync() ? "ON (Meshtastic and MeshCore heard)" : "OFF (Meshtastic only)");
+        formatHybridState(radio, reply, replyLen);
+        return;
+    }
+    const bool meshCoreFirst = strcasecmp(word, "MC") == 0;
+    if (meshCoreFirst || strcasecmp(word, "MT") == 0) {
+        if (!radio.setMeshCoreSyncFirst(meshCoreFirst)) {
+            snprintf(reply, replyLen, "MESHTACORE: this radio hears both networks, there is no priority to set");
+            return;
+        }
+        formatHybridState(radio, reply, replyLen);
+        const size_t used = strlen(reply);
+        snprintf(reply + used, replyLen - used, ". SAVE keeps it");
+        warnIfUnsigned(signatureRequired, reply, replyLen);
         return;
     }
     const bool on = strcasecmp(word, "ON") == 0 || strcmp(word, "1") == 0;
     const bool off = strcasecmp(word, "OFF") == 0 || strcmp(word, "0") == 0;
     if (!on && !off) {
-        snprintf(reply, replyLen, "MESHTACORE: HYBRID takes ON, OFF, or nothing");
+        snprintf(reply, replyLen, "MESHTACORE: HYBRID takes ON, OFF, MC, MT, or nothing");
         return;
     }
     radio.setMeshCoreHybridSync(on);
@@ -1584,6 +1609,31 @@ static void handleMeshCoreDropsCommand(char *reply, size_t replyLen)
 #endif
 }
 
+/// The help is longer than one reply, so it goes out paged; paging splits between these lines.
+void NexusModule::sendMeshCoreHelp(char *reply, size_t replyLen)
+{
+    static const char *const lines[] = {
+        "INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>\n",
+        "PATH <target>, TRACE <target>, SEND <target> <msg>\n",
+        "DROP [hex|CLEAR], UNDROP <hex>, DROPS, FAV <hex> [ON|OFF]\n",
+        "RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...]\n",
+        "VECINOS, DESCUBRIR [5-60], IDENTITY, KEY <hex>\n",
+        "PATHSIZE [1-3], FLOODMAX [g u a], CEILING [5-59]\n",
+        "LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...]\n",
+        "HYBRID [ON|OFF|MC|MT], PPING [...], PING <target>\n",
+        "RESET. SAVE keeps them.\n",
+    };
+    if (!activeRequest) {
+        snprintf(reply, replyLen, "MESHTACORE: MeshCore HELP is paged and needs a request");
+        return;
+    }
+    const uint32_t to = activeRequest->to == myNodeInfo.my_node_num ? activeRequest->from : 0xFFFFFFFF;
+    startPaging(to, activeRequest->channel, activeRequest->id, "MeshCore HELP");
+    for (const char *line : lines)
+        appendPaging(line);
+    snprintf(reply, replyLen, "MESHTACORE: Paging MeshCore HELP...");
+}
+
 void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t replyLen, const meshtastic_MeshPacket *mp,
                                         uint32_t replyId, bool toPhoneOnly)
 {
@@ -1597,12 +1647,7 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
     const bool signatureRequired = securityRequiresSignature();
 
     if (word[0] == '\0' || strcasecmp(word, "HELP") == 0) {
-        snprintf(reply, replyLen,
-                 "MESHTACORE: INFO, STATS [FULL], NODES, CONTACTS, REPEATERS, NODE <id>, PATH <target>, TRACE <target>, SEND "
-                 "<target> <msg>, DROP [hex|CLEAR], UNDROP <hex>, DROPS, RELAY [ON|OFF|AUTO], ADVERT [1-168|NOW], REGION [...], "
-                 "VECINOS, DESCUBRIR [5-60], FAV <hex> [ON|OFF], IDENTITY, KEY <hex>, PATHSIZE [1-3], FLOODMAX [g u a], "
-                 "CEILING [5-59], LBT [CLEAR], TXDELAY, TWIN [ON|OFF], CAD [...], HYBRID [ON|OFF], PPING [...], PING <target>, "
-                 "RESET. SAVE keeps them.");
+        sendMeshCoreHelp(reply, replyLen);
     } else if (strcasecmp(word, "INFO") == 0) {
         formatInfo(*radio, reply, replyLen);
     } else if (strcasecmp(word, "STATS") == 0) {

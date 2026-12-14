@@ -151,9 +151,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #endif
 
 // SX126x, LR11x0 and LR20x0: receive with a hybrid sync word so one radio hears both Meshtastic (0x2B) and MeshCore (0x12)
-// frames, and transmit each protocol with its own sync word. SX126x (0x14B4) hears both on air. LR11x0 (0x1B, measured
-// on a T1000-E) keeps Meshtastic whole but only hears MeshCore frames that arrive weak: strong direct ones are lost, and
-// no LR11x0 value hears both. LR20x0 (0x1B) is not measured. On by default; -D...=0 opts out.
+// frames, and transmit each protocol with its own sync word. SX126x (0x14B4) hears both on air. LR11x0 has no value that
+// hears both at every level (measured on a T1000-E): 0x1B, the default, keeps Meshtastic whole and hears only weak
+// MeshCore; 0x22 (/mtc MESHCORE HYBRID MC) is the reverse. LR20x0 takes the same two words, unmeasured. On by default;
+// -D...=0 opts out.
 #ifndef MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
 #define MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC 1
 #endif
@@ -171,10 +172,17 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD
 #define MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD 0x1B
 #endif
+// MeshCore first: high nibble 2 from Meshtastic's 0x2B, low nibble 2 from MeshCore's 0x12 (ZephtaCore's value).
+#ifndef MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD
+#define MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD 0x22
+#endif
 
 // 8-bit hybrid sync word for LR20x0 (high nibble 1 from MeshCore 0x12, low nibble B from Meshtastic 0x2B).
 #ifndef MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD
 #define MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD 0x1B
+#endif
+#ifndef MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD
+#define MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD 0x22
 #endif
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC && !MESHTASTIC_ENABLE_MESHCORE_SNIFFER

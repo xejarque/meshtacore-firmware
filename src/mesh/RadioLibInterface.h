@@ -815,8 +815,15 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /// switch, not saved: with it off the radio does not hear MeshCore, and a reboot turns it on again.
     bool setMeshCoreHybridSync(bool enabled);
     bool isMeshCoreHybridSync() const;
-    /// True when the driver has a hybrid sync word to switch (SX126x, LR11x0).
+    /// True when the driver has a hybrid sync word to switch (SX126x, LR11x0, LR20x0).
     bool supportsMeshCoreHybridSync() const { return meshCoreTxSupported(); }
+    /// The word RX listens on while the hybrid sync is on.
+    virtual uint16_t meshCoreHybridRxWord() const { return MESHTASTIC_MESHCORE_RX_SYNCWORD; }
+    /// True where no single word hears both networks at every level, so one of them has to come first.
+    virtual bool hasMeshCoreSyncPriority() const { return false; }
+    /// Put MeshCore or Meshtastic first, turning the hybrid sync on; /mtc SAVE keeps it. False without a priority.
+    bool setMeshCoreSyncFirst(bool meshCoreFirst);
+    bool isMeshCoreSyncFirst() const { return meshCoreConfig.meshCoreSyncFirst(); }
 
     /// Queue a flood ADVERT now. False while the last one asked for this way is less than MESHCORE_ADVERT_NOW_MIN_MS old.
     bool requestMeshCoreAdvertNow();
@@ -843,6 +850,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // whichever comes first, so a change made before that tick is not overwritten by the file.
     MeshCoreConfig meshCoreConfig;
     bool meshCoreConfigLoaded = false;
+    // The RX running now still listens on the word of the other priority.
+    bool meshCoreSyncStale = false;
+    void applyStaleMeshCoreSync();
     void ensureMeshCoreConfigLoaded();
     /// Push the loaded settings into the repeater.
     void applyMeshCoreConfig();
@@ -905,6 +915,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** The chip's RSSI includes any FEM LNA gain ahead of it; refer it to the antenna so it does not step when the LNA
      *  switches */
     static int32_t rssiAtAntenna(int32_t chipRssi);
+
+    /** Drop what an earlier TX left staged in the chip, before the next one is written */
+    virtual void discardStaleTxBytes() {}
 
     /** startTransmit(), then ask the chips that report it late whether they refused SetTx */
     int16_t startTransmitChecked(const uint8_t *data, size_t len);

@@ -184,6 +184,11 @@ void ReliableRouter::perhapsGenerateImplicitAckForOwnOverheard(const meshtastic_
     // The ack also carries the copy's transport, so sniffReceived() stops the retries only for a LoRa copy.
     const uint8_t channel = old ? old->packet->channel : (tracked ? tracked->channel : p->channel);
     sendAckNak(meshtastic_Routing_Error_NONE, getFrom(p), p->id, channel, 0, false, p);
+
+    // MESHTACORE: the Nexus firewall (DROP ACKS, relay drop) can discard that ack before sniffReceived() sees it, so a
+    // LoRa copy ends the retries here as well.
+    if (old && isLoRaTransport(p->transport_mechanism))
+        stopRetransmission(key);
 }
 
 bool ReliableRouter::shouldFilterReceived(const meshtastic_MeshPacket *p)

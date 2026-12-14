@@ -462,6 +462,7 @@ size_t RadioLibInterface::formatContentionStats(char *buf, size_t len)
 uint32_t RadioLibInterface::meshCoreServiceTick()
 {
     ensureMeshCoreConfigLoaded();
+    applyStaleMeshCoreSync();
     uint32_t next = meshCoreAdvertTick();
     const uint32_t cadNext = meshCoreCadTick();
     if (cadNext < next)
@@ -574,8 +575,11 @@ void RadioLibInterface::reloadMeshCoreConfig()
         LOG_INFO("MeshCore config: no valid %s, settings unchanged", meshCoreConfigPath);
         return;
     }
+    const bool wasMeshCoreFirst = meshCoreConfig.meshCoreSyncFirst();
     meshCoreConfig = loaded;
     applyMeshCoreConfig();
+    if (meshCoreConfig.meshCoreSyncFirst() != wasMeshCoreFirst)
+        meshCoreSyncStale = true;
     LOG_INFO("MeshCore config: relay %u, advert every %uh, path %u byte(s), flood max %u/%u/%u", (unsigned)meshCoreConfig.relay,
              (unsigned)meshCoreConfig.effectiveAdvertHours(), (unsigned)meshCoreConfig.effectivePathHashSize(),
              (unsigned)meshCoreConfig.effectiveFloodMax(), (unsigned)meshCoreConfig.effectiveFloodMaxUnscoped(),
@@ -749,8 +753,9 @@ static constexpr uint32_t MESHCORE_CAD_RADIO_AWAY_RECHECK_MS = 60000;
 
 uint32_t RadioLibInterface::meshCoreCadTick()
 {
-    // FSK/FLRC, or a beacon's temporary preset: nothing measured there says anything about our own channel.
-    if (altModemActive() || RadioTxHooks::radioOverridden())
+    // Nothing to learn while no frame of ours can go out (transparent mode, TX off, FSK/FLRC), and a beacon's temporary
+    // preset says nothing about our own channel.
+    if (!meshCoreTxPossible() || RadioTxHooks::radioOverridden())
         return MESHCORE_CAD_RADIO_AWAY_RECHECK_MS;
     const uint8_t base = meshCoreCadBasePeak();
     switch (meshCoreCadModem.note(sf, bw, base)) {
@@ -881,6 +886,35 @@ void RadioLibInterface::setMeshCoreFloodLimits(uint8_t general, uint8_t unscoped
     meshCoreConfig.floodMaxUnscoped = unscoped;
     meshCoreConfig.floodMaxAdvert = advert;
     applyMeshCoreConfig();
+}
+
+bool RadioLibInterface::setMeshCoreSyncFirst(bool meshCoreFirst)
+{
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+    if (!hasMeshCoreSyncPriority())
+        return false;
+    ensureMeshCoreConfigLoaded();
+    meshCoreConfig.setMeshCoreSyncFirst(meshCoreFirst);
+    meshCoreHybridSync = true;
+    meshCoreSyncStale = true;
+    applyStaleMeshCoreSync();
+    return true;
+#else
+    (void)meshCoreFirst;
+    return false;
+#endif
+}
+
+void RadioLibInterface::applyStaleMeshCoreSync()
+{
+    if (!meshCoreSyncStale)
+        return;
+    RadioSequence seq(this);
+    // A frame on the air or being received keeps the radio: the next service tick tries again.
+    if (disabled || isSending() || (isReceiving && isActivelyReceiving()))
+        return;
+    meshCoreSyncStale = false;
+    startReceive();
 }
 
 bool RadioLibInterface::setMeshCoreHybridSync(bool enabled)
@@ -1190,7 +1224,9 @@ void RadioLibInterface::maybeSendMeshCoreFrame()
     // Outside the radio sequence: the companion's lock is taken before the radio's, never inside it.
     if (own) {
         meshCoreCompanion.noteOnAir(frame, len);
-        wakeMeshCoreRelay(); // its ACK wait may be shorter than the thread's current sleep
+        // Its ACK wait may be shorter than the sleep of the thread that runs the companion's retries.
+        if (meshCoreAdvertThread)
+            meshCoreAdvertThread->setIntervalFromNow(1);
     }
 #endif
     channel.onSent(now, forced);
