@@ -22,6 +22,8 @@
 #include "TypeConversions.h"
 #include "modules/NexusMeshCoreKey.h"
 #include "modules/NexusModule.h"
+#include <algorithm>
+#include <string>
 #include <unity.h>
 
 // The three seeded MeshCore channel keys (16-byte PSKs).
@@ -1653,6 +1655,15 @@ struct GroupSetup {
     }
 };
 
+/// What a listing names, one node per line, as the command that pages it would send it.
+static std::string listing(const MeshCoreCompanion &companion, uint8_t typeFilter)
+{
+    std::string lines;
+    companion.listNodes(
+        typeFilter, [](void *out, const char *line) { static_cast<std::string *>(out)->append(line).append("\n"); }, &lines);
+    return lines;
+}
+
 // A repeater the node DB knows: name plus the public key its path hash is the prefix of.
 static void addRepeater(const uint8_t pub[32], const char *name)
 {
@@ -2965,21 +2976,39 @@ void test_repeater_listing_and_detail_come_from_the_repeater_table()
     s.c.learnRepeater(older, "OldTower", 1.0f, 3);
     s.c.learnRepeater(newer, "NewTower", 4.5f, 2);
 
-    char list[256];
-    TEST_ASSERT_TRUE(s.c.formatNodeList(MeshCoreNode::REPEATER, list, sizeof(list)) > 0);
-    TEST_ASSERT_NOT_NULL(strstr(list, "Repeaters (2)"));
-    TEST_ASSERT_NOT_NULL(strstr(list, "NewTower [550200] 2h SNR:4.5"));
-    TEST_ASSERT_TRUE(strstr(list, "NewTower") < strstr(list, "OldTower")); // newest first
+    const std::string list = listing(s.c, MeshCoreNode::REPEATER);
+    TEST_ASSERT_EQUAL_UINT32(2, s.c.countListedNodes(MeshCoreNode::REPEATER));
+    TEST_ASSERT_NOT_NULL(strstr(list.c_str(), "NewTower [550200] 2h SNR:4.5"));
+    TEST_ASSERT_TRUE(list.find("NewTower") < list.find("OldTower")); // newest first
 
-    char contacts[128];
-    s.c.formatNodeList(MeshCoreNode::CHAT, contacts, sizeof(contacts));
-    TEST_ASSERT_NOT_NULL(strstr(contacts, "no Contacts"));
+    TEST_ASSERT_EQUAL_UINT32(0, s.c.countListedNodes(MeshCoreNode::CHAT));
+    TEST_ASSERT_EQUAL_STRING("", listing(s.c, MeshCoreNode::CHAT).c_str());
 
     char detail[128];
     TEST_ASSERT_TRUE(s.c.formatNodeDetail("NewTower", detail, sizeof(detail)));
     TEST_ASSERT_NOT_NULL(strstr(detail, "REPEATER"));
     TEST_ASSERT_NOT_NULL(strstr(detail, "hops:2"));
     TEST_ASSERT_FALSE(s.c.formatNodeDetail("Nobody", detail, sizeof(detail)));
+}
+
+// A listing is longer than one reply: every known node gets its own line, however many there are, so the caller can page it.
+void test_listing_names_every_contact_past_one_reply(void)
+{
+    GroupSetup s;
+    constexpr size_t contactCount = 12;
+    for (size_t i = 0; i < contactCount; i++) {
+        const uint8_t pub[32] = {0x60, (uint8_t)i};
+        char name[24];
+        snprintf(name, sizeof(name), "Contact number %02u", (unsigned)i);
+        s.c.learnContact(pub, name);
+    }
+
+    const std::string list = listing(s.c, MeshCoreNode::CHAT);
+
+    TEST_ASSERT_EQUAL_UINT32(contactCount, s.c.countListedNodes(MeshCoreNode::CHAT));
+    TEST_ASSERT_TRUE(list.size() > meshtastic::NEXUS_MAX_REPLY);
+    TEST_ASSERT_NOT_NULL(strstr(list.c_str(), "Contact number 11"));
+    TEST_ASSERT_EQUAL_UINT32(contactCount, (size_t)std::count(list.begin(), list.end(), '\n'));
 }
 
 void test_meshcore_node_listing(void)
@@ -2990,15 +3019,13 @@ void test_meshcore_node_listing(void)
     s.c.learnContact(pubA, "UserOne");
     s.c.learnRepeater(pubB, "TowerRpt");
 
-    char list[256];
-    TEST_ASSERT_TRUE(s.c.formatNodeList(0, list, sizeof(list)) > 0);
-    TEST_ASSERT_NOT_NULL(strstr(list, "UserOne"));
-    TEST_ASSERT_NOT_NULL(strstr(list, "TowerRpt"));
+    const std::string list = listing(s.c, 0);
+    TEST_ASSERT_NOT_NULL(strstr(list.c_str(), "UserOne"));
+    TEST_ASSERT_NOT_NULL(strstr(list.c_str(), "TowerRpt"));
 
-    char contacts[256];
-    TEST_ASSERT_TRUE(s.c.formatNodeList(MeshCoreNode::CHAT, contacts, sizeof(contacts)) > 0);
-    TEST_ASSERT_NOT_NULL(strstr(contacts, "UserOne"));
-    TEST_ASSERT_NULL(strstr(contacts, "TowerRpt"));
+    const std::string contacts = listing(s.c, MeshCoreNode::CHAT);
+    TEST_ASSERT_NOT_NULL(strstr(contacts.c_str(), "UserOne"));
+    TEST_ASSERT_NULL(strstr(contacts.c_str(), "TowerRpt"));
 
     char detail[256];
     TEST_ASSERT_TRUE(s.c.formatNodeDetail("UserOne", detail, sizeof(detail)));
@@ -3628,6 +3655,7 @@ void setup()
     RUN_TEST(test_trace_timeout_handling);
     RUN_TEST(test_meshcore_drops_filter);
     RUN_TEST(test_meshcore_node_listing);
+    RUN_TEST(test_listing_names_every_contact_past_one_reply);
     RUN_TEST(test_repeater_adverts_never_take_a_contact_slot);
     RUN_TEST(test_repeater_advert_with_a_bad_signature_is_ignored);
     RUN_TEST(test_repeater_advert_copy_is_dropped_and_a_new_advert_refreshes);

@@ -1341,17 +1341,6 @@ static void handleMeshCoreTraceCommand(const char *args, char *reply, size_t rep
 #endif
 }
 
-static void handleMeshCoreNodesCommand(uint8_t typeFilter, const char *arg, char *reply, size_t replyLen)
-{
-    (void)arg;
-#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
-    meshCoreCompanion.formatNodeList(typeFilter, reply, replyLen);
-#else
-    (void)typeFilter;
-    snprintf(reply, replyLen, "MESHTACORE: companion disabled");
-#endif
-}
-
 static void handleMeshCoreNodeDetailCommand(const char *arg, char *reply, size_t replyLen)
 {
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -1623,15 +1612,53 @@ void NexusModule::sendMeshCoreHelp(char *reply, size_t replyLen)
         "HYBRID [ON|OFF|MC|MT], PPING [...], PING <target>\n",
         "RESET. SAVE keeps them.\n",
     };
-    if (!activeRequest) {
-        snprintf(reply, replyLen, "MESHTACORE: MeshCore HELP is paged and needs a request");
+    if (!startMeshCorePaging("MeshCore HELP", reply, replyLen))
         return;
-    }
-    const uint32_t to = activeRequest->to == myNodeInfo.my_node_num ? activeRequest->from : 0xFFFFFFFF;
-    startPaging(to, activeRequest->channel, activeRequest->id, "MeshCore HELP");
     for (const char *line : lines)
         appendPaging(line);
-    snprintf(reply, replyLen, "MESHTACORE: Paging MeshCore HELP...");
+}
+
+/// Opens a paged MeshCore report for the request being run and writes the reply that announces it. False, with the reason
+/// in reply, when there is no request to send the pages to.
+bool NexusModule::startMeshCorePaging(const char *title, char *reply, size_t replyLen)
+{
+    if (!activeRequest) {
+        snprintf(reply, replyLen, "MESHTACORE: %s is paged and needs a request", title);
+        return false;
+    }
+    const uint32_t to = activeRequest->to == myNodeInfo.my_node_num ? activeRequest->from : 0xFFFFFFFF;
+    startPaging(to, activeRequest->channel, activeRequest->id, title);
+    snprintf(reply, replyLen, "MESHTACORE: Paging %s...", title);
+    return true;
+}
+
+/// NODES, CONTACTS and REPEATERS: longer than one reply on any mesh, so they go out paged, one node a line.
+void NexusModule::sendMeshCoreNodeList(uint8_t typeFilter, char *reply, size_t replyLen)
+{
+#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
+    const char *title = (typeFilter == MeshCoreNode::CHAT)       ? "Contacts"
+                        : (typeFilter == MeshCoreNode::REPEATER) ? "Repeaters"
+                                                                 : "Nodes";
+    const size_t count = meshCoreCompanion.countListedNodes(typeFilter);
+    if (count == 0) {
+        snprintf(reply, replyLen, "MESHTACORE: no %s learned yet", title);
+        return;
+    }
+    char heading[40];
+    snprintf(heading, sizeof(heading), "MeshCore %s (%u)", title, (unsigned)count);
+    if (!startMeshCorePaging(heading, reply, replyLen))
+        return;
+    meshCoreCompanion.listNodes(
+        typeFilter,
+        [](void *module, const char *line) {
+            static_cast<NexusModule *>(module)->appendPaging(line);
+            static_cast<NexusModule *>(module)->appendPaging("\n");
+        },
+        this);
+#else
+    (void)typeFilter;
+    snprintf(reply, replyLen, "MESHTACORE: companion disabled");
+#endif
 }
 
 void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t replyLen, const meshtastic_MeshPacket *mp,
@@ -1653,11 +1680,11 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
     } else if (strcasecmp(word, "STATS") == 0) {
         formatStats(*radio, rest, reply, replyLen);
     } else if (strcasecmp(word, "NODES") == 0) {
-        handleMeshCoreNodesCommand(0, rest, reply, replyLen);
+        sendMeshCoreNodeList(0, reply, replyLen);
     } else if (strcasecmp(word, "CONTACTS") == 0) {
-        handleMeshCoreNodesCommand(MeshCoreNode::CHAT, rest, reply, replyLen);
+        sendMeshCoreNodeList(MeshCoreNode::CHAT, reply, replyLen);
     } else if (strcasecmp(word, "REPEATERS") == 0) {
-        handleMeshCoreNodesCommand(MeshCoreNode::REPEATER, rest, reply, replyLen);
+        sendMeshCoreNodeList(MeshCoreNode::REPEATER, reply, replyLen);
     } else if (strcasecmp(word, "NODE") == 0) {
         handleMeshCoreNodeDetailCommand(rest, reply, replyLen);
     } else if (strcasecmp(word, "PATH") == 0 || strcasecmp(word, "RUTA") == 0) {
