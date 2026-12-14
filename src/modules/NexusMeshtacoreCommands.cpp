@@ -17,8 +17,10 @@
 #include "main.h"
 #include "memGet.h"
 #include "mesh/generated/meshtastic/apponly.pb.h"
+#include "modules/AdminModule.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
+#include "modules/NexusOxiBackupCommand.h"
 #include "modules/NexusRescue.h"
 #include "sleep.h"
 #include <pb_decode.h>
@@ -44,6 +46,13 @@ bool NexusModule::handleMeshtacoreCommand(const meshtastic_MeshPacket &mp, uint3
                strncasecmp(cmd, "VOLTAGE ", 8) == 0) {
         // /mtc VOLT [LIST|WAKE|<1..4> [...]]: voltage threshold rules (NexusMeshtacoreVolt.cpp).
         handleVoltCommand(mp, replyId, cmd);
+    } else if (isCommandWord(cmd, "OXIBACKUP")) {
+        // /mtc OXIBACKUP [NOW|RESTORE [CONFIRM]]: identity and settings in their own flash page (NexusOxiBackupCommand.cpp).
+        const char *args = strchr(cmd, ' ');
+        bool rebootNeeded = false;
+        nexus::runOxiBackupCommand(args ? args + 1 : "", replyMsg, sizeof(replyMsg), &rebootNeeded);
+        if (rebootNeeded && adminModule)
+            adminModule->reboot(5);
     } else if (strcasecmp(cmd, "RESCUE") == 0 || strcasecmp(cmd, "RESCUE SHOW") == 0) {
         // /mtc RESCUE [SHOW]: the copy restored after a factory reset or a wiped /prefs.
         NexusRescue::describe(replyMsg, sizeof(replyMsg));
@@ -285,8 +294,8 @@ void NexusModule::handleChemCommand(const char *arg)
     }
     const bool nimhPack = battery_chemistry == (uint8_t)BatteryChemistry::NIMH;
     snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CHEM %s, full %u mV, cutoff %u mV per %s",
-             batteryChemistryName((BatteryChemistry)battery_chemistry), activeBatteryOcv[0],
-             activeBatteryOcv[NUM_OCV_POINTS - 1], nimhPack ? "3-cell pack" : "cell");
+             batteryChemistryName((BatteryChemistry)battery_chemistry), activeBatteryOcv[0], activeBatteryOcv[NUM_OCV_POINTS - 1],
+             nimhPack ? "3-cell pack" : "cell");
 }
 
 /// Appends the boot-loop and low-flash flags to a HEALTH reply of length len, while they fit.
@@ -360,9 +369,10 @@ void NexusModule::handleHealthCommand()
     float txUtil = (airTime != NULL) ? airTime->utilizationTXPercent() : 0.0f;
     int32_t noise = (RadioLibInterface::instance) ? RadioLibInterface::instance->getAverageNoiseFloor() : -120;
 
-    int len = snprintf(replyMsg, sizeof(replyMsg),
-                       "MESHTACORE HEALTH:\nUp: %s\nBoot: %s\nBat: %s\nHeap: %s\nTemp: %.1fC\nChU: %.1f%% TxU: %.1f%% Noise: %ddBm",
-                       upBuf, bootBuf, batBuf, heapBuf, temp, chUtil, txUtil, (int)noise);
+    int len =
+        snprintf(replyMsg, sizeof(replyMsg),
+                 "MESHTACORE HEALTH:\nUp: %s\nBoot: %s\nBat: %s\nHeap: %s\nTemp: %.1fC\nChU: %.1f%% TxU: %.1f%% Noise: %ddBm",
+                 upBuf, bootBuf, batBuf, heapBuf, temp, chUtil, txUtil, (int)noise);
 #ifdef ARCH_NRF52
     {
         char resets[160];
