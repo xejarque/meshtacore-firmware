@@ -12,6 +12,7 @@
 //   - runVoltageAutomations(): a WAKE rule while hibernating, where every check is a single pass.
 //   - The deferred jobs (NexusDeferredJobs.cpp): sends, BSAVE and macros wait for runOnce(), off the dispatcher's stack.
 //   - FIREWALL <section>, and the CORE_PORTNUMS_ONLY exemption of the Nexus channels.
+//   - CONVOLUTIONAL (LR2021): off until asked, and switching it on says who stops hearing this node.
 //
 // Why it matters: the command line is often the only way into a remote node. A silent or wrong answer makes the operator
 // repeat or trust the wrong thing, a half-written key locks them out, and a WAKE rule that never fires leaves the node
@@ -257,6 +258,53 @@ void test_a_nexus_channel_keeps_every_port_under_core_portnums_only()
     TEST_ASSERT_FALSE(meshtastic::corePortsOnlyApplies(meshtastic_Config_DeviceConfig_RebroadcastMode_ALL, false));
 }
 
+// Stands for an LR2021 (or, with supported = false, any other radio).
+class ConvolutionalRadio : public RadioInterface
+{
+  public:
+    ErrorCode send(meshtastic_MeshPacket *packet) override
+    {
+        packetPool.release(packet);
+        return ERRNO_OK;
+    }
+    uint32_t getPacketTime(uint32_t, bool) override { return 0; }
+
+    int16_t setConvolutionalCodingRate(uint8_t raw) override
+    {
+        if (!supported)
+            return RadioInterface::setConvolutionalCodingRate(raw);
+        rate = raw;
+        return 0;
+    }
+    uint8_t getConvolutionalCodingRate() const override { return rate; }
+
+    bool supported = true;
+    uint8_t rate = 0;
+};
+
+void test_convolutional_is_off_until_asked_and_warns_who_stops_hearing()
+{
+    ConvolutionalRadio *radio = new ConvolutionalRadio();
+    sendingRouter->addInterface(std::unique_ptr<RadioInterface>(radio));
+    router = sendingRouter;
+
+    assertReplyHas("CONVOLUTIONAL: OFF", module->dispatch("CONVOLUTIONAL"));
+    TEST_ASSERT_EQUAL_UINT8(0, radio->rate);
+
+    const char *warning = module->dispatch("CONVOLUTIONAL ON");
+    TEST_ASSERT_EQUAL_UINT8(8, radio->rate);
+    assertReplyHas("Only LR2021 nodes can hear you", warning);
+    assertReplyHas("MeshCore", warning);
+
+    module->dispatch("CONV OFF");
+    TEST_ASSERT_EQUAL_UINT8(0, radio->rate);
+
+    radio->supported = false;
+    assertReplyHas("LR2021 only", module->dispatch("CONVOLUTIONAL ON"));
+
+    router = nullptr;
+}
+
 } // namespace
 
 void setUp(void) {}
@@ -292,6 +340,7 @@ void setup()
     RUN_TEST(test_firewall_with_a_section_answers_like_the_section);
     RUN_TEST(test_a_volt_rule_sends_before_the_node_can_go_to_sleep);
     RUN_TEST(test_a_nexus_channel_keeps_every_port_under_core_portnums_only);
+    RUN_TEST(test_convolutional_is_off_until_asked_and_warns_who_stops_hearing);
     exit(UNITY_END());
 }
 

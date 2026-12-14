@@ -473,6 +473,7 @@ template <typename T> bool LR20x0Interface<T>::reconfigure()
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
             standbySuccess = false;
         }
+        applyConvolutionalCodingRate();
 
         err = setRxSyncWord();
         if (err != RADIOLIB_ERR_NONE) {
@@ -624,6 +625,9 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
             RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_INVALID_RADIO_SETTING);
             return false;
         }
+
+        // begin() put RadioLib's own coding rate back
+        applyConvolutionalCodingRate();
 
         // Nexus-28005 (2026-09-13): re-apply the stored side detector
         // table after a band-hop begin(). fullBegin() hardware-resets the
@@ -839,6 +843,38 @@ template <typename T> void LR20x0Interface<T>::discardUnreadRxFrame()
 {
     // The FIFO appends, so a frame left in it is read out as the start of the next one, which then fails to decode
     module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_CLEAR_RX_FIFO, NULL, 0, true, true); // private in RadioLib
+}
+
+namespace
+{
+// RadioLib keeps the LoRa coding rate in a protected LRxxxx member, and its public setCodingRate() stops at raw 0x07.
+// Naming the member through a derived class is the access a subclass has; R itself is never constructed.
+template <class R> struct LoRaCodingRateAccess : R {
+    static uint8_t &of(R &radio) { return radio.*(&LoRaCodingRateAccess::codingRate); }
+};
+} // namespace
+
+template <typename T> void LR20x0Interface<T>::applyConvolutionalCodingRate()
+{
+    if (!convolutionalCr || altModemActive())
+        return;
+    LoRaCodingRateAccess<T>::of(lora) = convolutionalCr;
+    // autoLDRO() resends SetLoraModulationParams with the coding rate above (LDRO stays automatic, as it was)
+    const int16_t err = lora.autoLDRO();
+    if (err != RADIOLIB_ERR_NONE)
+        LOG_ERROR("LR20x0 convolutional CR%u %s%d", convolutionalCr, radioLibErr, err);
+}
+
+template <typename T> int16_t LR20x0Interface<T>::setConvolutionalCodingRate(uint8_t raw)
+{
+    if (raw != 0 && raw != LR2021_CR_LI_CONV_4_6 && raw != LR2021_CR_LI_CONV_4_8)
+        return RADIOLIB_ERR_INVALID_CODING_RATE;
+    if (raw && altModemActive())
+        return RADIOLIB_ERR_WRONG_MODEM;
+    convolutionalCr = raw;
+    // The full reconfigure restores the configured rate on OFF, re-arms the side detectors
+    // SetLoraModulationParams disables, and restarts RX
+    return reconfigure() ? RADIOLIB_ERR_NONE : RADIOLIB_ERR_UNKNOWN;
 }
 
 template <typename T> float LR20x0Interface<T>::readFrequencyError()
