@@ -822,8 +822,8 @@ A rule fires after three consecutive readings, taken 15 s apart, and re-arms onc
 
 ### External QSPI flash (`EXT`)
 
-nRF52840 boards with a QSPI chip, in builds with `NEXUS_ENABLE_EXTERNAL_FLASH` (ThinkNode M1, Seeed Wio L1, Seeed
-X1, XIAO nRF52840 kit). The chip is split into a 1 MB `ota` area (header only) and two LittleFS areas, `ext` and
+nRF52840 boards with a QSPI chip. **Off in every build by default**: add `-DNEXUS_ENABLE_EXTERNAL_FLASH=1` to the
+env's `build_flags` (the ThinkNode M1, Seeed Wio L1, Seeed X1 and XIAO nRF52840 kit already define the QSPI pins). The chip is split into a 1 MB `ota` area (header only) and two LittleFS areas, `ext` and
 `secondary`. **Nothing is stored there yet**, and it does not free any firmware flash. It sleeps when idle.
 
 | Command                                 | Effect                                                  |
