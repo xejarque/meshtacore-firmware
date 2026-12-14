@@ -192,8 +192,8 @@ void test_nexus_prefix_roots_mt_mc_mtc_and_jentastic()
     strncpy(owner.short_name, "TEST", sizeof(owner.short_name));
 
     size_t kind = 0;
-    const char *roots[] = {"/mt-node TEST INFO",    "/mc-node TEST INFO",   "/mtc-node TEST INFO",
-                           "/MTC-NODE TEST INFO",  "/nexus-node TEST INFO", "/jt-node TEST INFO",
+    const char *roots[] = {"/mt-node TEST INFO",   "/mc-node TEST INFO",        "/mtc-node TEST INFO",
+                           "/MTC-NODE TEST INFO",  "/nexus-node TEST INFO",     "/jt-node TEST INFO",
                            "/jent-node TEST INFO", "/jentastic-node TEST INFO", "/JENTASTIC-NODE TEST INFO"};
     for (const char *line : roots) {
         const char *cmd = module.matchTargetedCmd(line, &kind);
@@ -202,8 +202,8 @@ void test_nexus_prefix_roots_mt_mc_mtc_and_jentastic()
         TEST_ASSERT_EQUAL_size_t(TestNexusModule::TARGET_NAME, kind);
     }
 
-    const char *retired[] = {"/mcore-node TEST INFO", "/mtcx-node TEST INFO", "/nexusx-node TEST INFO",
-                             "/jtx-node TEST INFO", "/jentx-node TEST INFO"};
+    const char *retired[] = {"/mcore-node TEST INFO", "/mtcx-node TEST INFO", "/nexusx-node TEST INFO", "/jtx-node TEST INFO",
+                             "/jentx-node TEST INFO"};
     for (const char *line : retired)
         TEST_ASSERT_NULL_MESSAGE(module.matchTargetedCmd(line, &kind), line);
 }

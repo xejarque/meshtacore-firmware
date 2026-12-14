@@ -21,7 +21,7 @@ inline const JentasticName *jentasticNames(size_t *count)
 {
     static const JentasticName NAMES[] = {
         {"SETCHNAME", "CHNAME"}, {"SETCHPSK", "CHPSK"}, {"SETHEX", "HEX"},  {"SETHEXOUT", "HEXOUT"},
-        {"SETPOWER", "TXPOWER"}, {"SETROLE", "ROLE"},   {"SETTINGS", "ST"},  
+        {"SETPOWER", "TXPOWER"}, {"SETROLE", "ROLE"},   {"SETTINGS", "ST"},
     };
     *count = sizeof(NAMES) / sizeof(NAMES[0]);
     return NAMES;
