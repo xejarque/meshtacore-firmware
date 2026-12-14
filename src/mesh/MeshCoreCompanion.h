@@ -236,6 +236,10 @@ class MeshCoreCompanion
     void noteHeardRoute(uint32_t packetId, uint32_t frameHash, uint32_t fromNum, uint8_t channel, const uint8_t *path,
                         uint8_t hashSize, uint8_t hopCount, uint8_t routeType, float snr, int32_t rssi);
 
+    /// Hand the client one route of one of its texts, so it can keep and draw every route. It never goes on air.
+    void sendRouteReport(uint32_t packetId, uint8_t routeType, uint8_t hashSize, uint8_t hopCount, const uint8_t *path, float snr,
+                         int32_t rssi);
+
     /// Record a text we transmitted, so the repeaters that re-flood it are heard as its routes. Carries no route itself.
     void noteSentText(uint32_t packetId, uint32_t frameHash, uint32_t fromNum, uint8_t channel);
 

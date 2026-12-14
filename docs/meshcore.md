@@ -15,6 +15,7 @@ The work lives in the `main` branch and is experimental. See [Status](../README.
 - [Identity and ADVERTs](#identity-and-adverts)
 - [Client bridge: group text](#client-bridge-group-text)
 - [Client bridge: direct messages](#client-bridge-direct-messages)
+- [Client bridge: route reports](#client-bridge-route-reports)
 - [Threads, timers and coexistence](#threads-timers-and-coexistence)
 - [Persistence](#persistence)
 - [Limits and known failure modes](#limits-and-known-failure-modes)
@@ -367,6 +368,22 @@ An incoming `TXT_MSG` is ours when its destination hash equals the first byte of
 Text with a non-plain type is ignored.
 
 The hop count shown comes from a flood. A routed text arrives with its path used up, so the distance measured before is kept. What the node writes in a contact's name (delivery reports, `.path` and `..trace` replies) carries that same distance.
+
+## Client bridge: route reports
+
+With `MESHTASTIC_MESHCORE_PATH_COMMAND` built in, each route a text is heard by (a received text and its later copies, or the repeats of a text we sent) goes to the client as a `PRIVATE_APP` packet from our own node. Nothing goes on air. Reports are made only while a client is connected, never queued for later, and are dropped while the queue to the phone is down to its last quarter. A client that does not know them ignores them.
+
+| Field      | Bytes            | Content                                  |
+| ---------- | ---------------- | ---------------------------------------- |
+| Magic      | 4                | `MCRT`                                   |
+| Version    | 1                | `1`                                      |
+| Packet id  | 4                | id the client knows the text by, LE      |
+| Route type | 1                | MeshCore route type                      |
+| Hash size  | 1                | bytes per path hash                      |
+| Hop count  | 1                | repeaters crossed                        |
+| SNR        | 1                | signed, in quarter dB                    |
+| RSSI       | 2                | signed, dBm, LE                          |
+| Path       | hops x hash size | one hash per repeater, in crossing order |
 
 ## Nexus commands
 

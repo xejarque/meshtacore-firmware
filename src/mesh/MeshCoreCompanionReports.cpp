@@ -10,6 +10,7 @@
 #include "Channels.h"
 #include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
+#include "MeshService.h"
 #include "NodeDB.h"
 #include "PathReport.h"
 #include "PingReport.h"
@@ -84,6 +85,8 @@ void MeshCoreCompanion::noteHeardRoute(uint32_t packetId, uint32_t frameHash, ui
         fromNum = owner->fromNum;
         channel = owner->channel;
     }
+    // Reported before the slot is chosen: the client keeps every route, ".path" only the few that fit here.
+    sendRouteReport(packetId, routeType, hashSize, hopCount, path, snr, rssi);
 
     HeardPath *slot = nullptr;
     if (owner) {
@@ -114,6 +117,52 @@ void MeshCoreCompanion::noteHeardRoute(uint32_t packetId, uint32_t frameHash, ui
     h.heardMs = millis();
     if (keep && path)
         memcpy(h.path, path, keep);
+}
+
+void MeshCoreCompanion::sendRouteReport(uint32_t packetId, uint8_t routeType, uint8_t hashSize, uint8_t hopCount,
+                                        const uint8_t *path, float snr, int32_t rssi)
+{
+    // "MCRT", version, packet id (LE), route type, hash size, hop count, SNR in quarter dB, RSSI (LE), path.
+    static constexpr uint8_t MAGIC[] = {'M', 'C', 'R', 'T'};
+    static constexpr uint8_t VERSION = 1;
+    static constexpr size_t HEADER_LEN = sizeof(MAGIC) + 1 + 4 + 3 + 1 + 2;
+    const size_t pathBytes = (size_t)hopCount * hashSize;
+    // ::service is the phone link; MeshCoreCompanion::service() is our own tick.
+    if (!::service || !nodeDB || (pathBytes && !path) || HEADER_LEN + pathBytes > meshtastic_Constants_DATA_PAYLOAD_LEN)
+        return;
+    // Never queued for an absent phone, where it would crowd out packets an official app still wants.
+    if (::service->api_state == MeshService::STATE_DISCONNECTED)
+        return;
+    // A report is worth less than anything else waiting: it leaves the last quarter of the queue alone.
+    if (::service->toPhoneQueueRoom() <= (int)(MAX_RX_TOPHONE / 4))
+        return;
+
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return;
+    p->from = nodeDB->getNodeNum();
+    p->to = p->from;
+    p->id = generatePacketId();
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    // A private port in our own name: a client that does not know it ignores it.
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+
+    uint8_t *out = p->decoded.payload.bytes;
+    memcpy(out, MAGIC, sizeof(MAGIC));
+    out += sizeof(MAGIC);
+    *out++ = VERSION;
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        *out++ = (uint8_t)(packetId >> shift);
+    *out++ = routeType;
+    *out++ = hashSize;
+    *out++ = hopCount;
+    *out++ = (uint8_t)(int8_t)lroundf(std::max(-32.0f, std::min(31.75f, snr)) * 4.0f);
+    *out++ = (uint8_t)((uint16_t)(int16_t)rssi & 0xFF);
+    *out++ = (uint8_t)((uint16_t)(int16_t)rssi >> 8);
+    if (pathBytes)
+        memcpy(out, path, pathBytes);
+    p->decoded.payload.size = HEADER_LEN + pathBytes;
+    ::service->sendToPhone(p);
 }
 
 void MeshCoreCompanion::heardForget(uint32_t frameHash)

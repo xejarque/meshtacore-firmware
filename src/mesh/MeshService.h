@@ -225,6 +225,9 @@ class MeshService
 
     bool isToPhoneQueueEmpty();
 
+    /// Packets the queue to the phone still takes before it drops or displaces one.
+    int toPhoneQueueRoom() { return toPhoneQueue.numFree(); }
+
     ErrorCode sendQueueStatusToPhone(const meshtastic_QueueStatus &qs, ErrorCode res, uint32_t mesh_packet_id);
 
     /// Seconds since the packet arrived, or SINCE_UNKNOWN if it carries no trustworthy rx_time.

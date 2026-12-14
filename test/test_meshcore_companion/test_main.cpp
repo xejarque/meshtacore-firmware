@@ -22,6 +22,7 @@
 #include "TypeConversions.h"
 #include "modules/NexusMeshCoreKey.h"
 #include "modules/NexusModule.h"
+#include "support/MockMeshService.h"
 #include <algorithm>
 #include <string>
 #include <unity.h>
@@ -2147,6 +2148,58 @@ void test_channel_echo_delivery_report_carries_the_echo_signal(void)
     TEST_ASSERT_EQUAL_HEX8(0xAB, report.relay_node);
 }
 
+#if MESHTASTIC_MESHCORE_PATH_COMMAND
+// Every route a text is heard by reaches the client as a private-port report tied to the id it knows the text by.
+void test_each_heard_route_of_our_text_is_reported_to_the_client(void)
+{
+    GroupSetup s;
+    MockMeshService phone;
+    phone.api_state = MeshService::STATE_BLE;
+    MeshService *previousService = service;
+    service = &phone;
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN], echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Alice", 1700000000, "hola", frame, sizeof(frame));
+    s.c.noteTransmitted(frame, len);
+    TEST_ASSERT_TRUE(s.c.trackGroupText(frame, len, 0x00ABC779, 0));
+
+    const size_t echoLen = repeaterEcho(frame, len, echo);
+    s.c.handleFrame(echo, echoLen, -4.25f, -90);
+
+    meshtastic_MeshPacket *report = phone.getForPhone();
+    service = previousService;
+    TEST_ASSERT_NOT_NULL(report);
+    TEST_ASSERT_EQUAL(meshtastic_PortNum_PRIVATE_APP, report->decoded.portnum);
+    TEST_ASSERT_EQUAL_UINT32(nodeDB->getNodeNum(), report->from);
+    // repeaterEcho adds one two-byte hop, AB CD. RSSI -90 and SNR -4.25 dB travel little endian and in quarter dB.
+    const uint8_t expected[] = {'M', 'C', 'R',  'T',  1,    0x79, 0xC7, 0xAB, 0x00, (uint8_t)(echo[0] & 0x03),
+                                2,   1,   0xEF, 0xA6, 0xFF, 0xAB, 0xCD};
+    TEST_ASSERT_EQUAL_UINT(sizeof(expected), report->decoded.payload.size);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, report->decoded.payload.bytes, sizeof(expected));
+    packetPool.release(report);
+}
+
+// With no phone connected nothing is queued, so the reports never crowd out what an official app reads later.
+void test_heard_routes_are_not_queued_for_an_absent_phone(void)
+{
+    GroupSetup s;
+    MockMeshService phone;
+    MeshService *previousService = service;
+    service = &phone;
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN], echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Alice", 1700000000, "hola", frame, sizeof(frame));
+    s.c.noteTransmitted(frame, len);
+    TEST_ASSERT_TRUE(s.c.trackGroupText(frame, len, 0x00ABC779, 0));
+
+    s.c.handleFrame(echo, repeaterEcho(frame, len, echo), -4.25f, -90);
+
+    meshtastic_MeshPacket *report = phone.getForPhone();
+    service = previousService;
+    TEST_ASSERT_NULL(report);
+}
+#endif
+
 // A relayed channel text reaches the client with the signal it was heard with and the hops it crossed.
 void test_relayed_channel_text_carries_the_signal_it_was_heard_with(void)
 {
@@ -3667,6 +3720,8 @@ void setup()
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);
     RUN_TEST(test_heard_routes_keep_the_shortest_per_text);
+    RUN_TEST(test_each_heard_route_of_our_text_is_reported_to_the_client);
+    RUN_TEST(test_heard_routes_are_not_queued_for_an_absent_phone);
     RUN_TEST(test_heard_routes_forget_the_oldest_text);
     RUN_TEST(test_heard_routes_keep_echoes_of_the_last_sent_text_only);
     RUN_TEST(test_path_command_plain_path_is_not_intercepted);
