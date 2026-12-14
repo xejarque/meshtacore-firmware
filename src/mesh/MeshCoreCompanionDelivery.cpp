@@ -53,7 +53,8 @@ void MeshCoreCompanion::queuePathReturn(const MeshCoreNode &c, const uint8_t *pa
         LOG_WARN("MeshCore path return could not be queued");
 }
 
-void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode)
+void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode,
+                                       const MeshCoreFrameProof *proof)
 {
     meshtastic_Routing r = meshtastic_Routing_init_default;
     r.which_variant = meshtastic_Routing_error_reason_tag;
@@ -75,7 +76,18 @@ void MeshCoreCompanion::reportDelivery(uint32_t fromNum, uint32_t packetId, mesh
     // The router drops a packet whose hop_start is missing, so the delivery report carries real hop fields.
     p->decoded.has_bitfield = true;
     p->decoded.bitfield = 0;
-    hopFields(replyRoute(contactByNodeNum(fromNum)).pathHashCount, &p->hop_start, &p->hop_limit);
+    const bool measuredHops = proof && proof->flood;
+    const uint8_t hops = measuredHops ? proof->pathHashCount : replyRoute(contactByNodeNum(fromNum)).pathHashCount;
+    hopFields(hops, &p->hop_start, &p->hop_limit);
+    // The same fields a received packet carries, so clients show the confirming frame's signal as they do any other.
+    if (proof) {
+        p->rx_snr = proof->snr;
+        p->has_rx_rssi = true;
+        p->rx_rssi = proof->rssi;
+        p->rx_frequency_error = proof->freqErr;
+        p->rx_coding_rate = proof->codingRate;
+        p->relay_node = proof->lastHop;
+    }
     if (relayNode >= 0)
         p->relay_node = (uint8_t)relayNode;
     p->transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
@@ -134,7 +146,7 @@ void MeshCoreCompanion::settleEcho(uint32_t hash)
         if (e.used && e.group && e.ackHashes[0] == hash) {
             e.release();
             groupEchoed++;
-            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE);
+            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE, -1, &frameProof);
             return;
         }
     }
@@ -243,7 +255,7 @@ MeshCoreNode *MeshCoreCompanion::settleAck(uint32_t hash)
                 continue;
             e.release();
             dmAcked++;
-            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE);
+            reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_NONE, -1, &frameProof);
             MeshCoreNode *c = contactByNodeNum(e.contactNum);
             // A direct text acknowledged over the route still stored: that route delivered.
             if (c && e.direct && c->hasOutPath() && routeFingerprint(*c) == e.routeFp)
@@ -262,7 +274,7 @@ void MeshCoreCompanion::settleRelay(uint32_t hash, uint8_t relayHop)
             const MeshCoreNode *c = e.direct ? contactByNodeNum(e.contactNum) : nullptr;
             if (c && c->hasOutPath() && c->outPathHops() > 0)
                 relayHop = c->outPath[0]; // a route's first hop is the one that passed it on
-            reportDelivery(nodeDB->getNodeNum(), e.packetId, meshtastic_Routing_Error_NONE, relayHop);
+            reportDelivery(nodeDB->getNodeNum(), e.packetId, meshtastic_Routing_Error_NONE, relayHop, &frameProof);
             return;
         }
     }

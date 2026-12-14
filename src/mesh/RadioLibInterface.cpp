@@ -1096,7 +1096,13 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
                 // The frequency error comes with the captured frame when the readout task took it; on the thread path the
                 // chip still holds this frame's status, so it is read here, as addReceiveMetadata() does for Meshtastic.
                 const float mcFreqErr = captured ? captured->frequencyError : readFrequencyError();
-                meshCoreCompanion.handleFrame((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr);
+                uint8_t mcCodingRate = 0;
+                bool mcHasCrc = false;
+                const bool mcHeaderRead = captured ? captured->headerInfoValid : readRxHeaderInfo(mcCodingRate, mcHasCrc);
+                if (captured && mcHeaderRead)
+                    mcCodingRate = captured->rxCR;
+                meshCoreCompanion.handleFrame((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr,
+                                              mcHeaderRead ? mcCodingRate : 0);
 #endif
             }
             wakeMeshCoreRelay(); // when the adaptive relay delay elapses

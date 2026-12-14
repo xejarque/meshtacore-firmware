@@ -2121,6 +2121,51 @@ void test_path_command_answers_our_channel_text_with_its_echo(void)
     TEST_ASSERT_NULL(strstr(body, "rutas")); // one echo, one route
 }
 
+// The delivery report of a channel text carries what the radio measured on the repeater's echo. Regression guard: it went
+// out with no signal and no hops, so clients showed "0,0 dB · 0 hops".
+void test_channel_echo_delivery_report_carries_the_echo_signal(void)
+{
+    GroupSetup s;
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN], echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Alice", 1700000000, "hola", frame, sizeof(frame));
+    s.c.noteTransmitted(frame, len);
+    TEST_ASSERT_TRUE(s.c.trackGroupText(frame, len, 0x00ABC779, 0));
+
+    const size_t echoLen = repeaterEcho(frame, len, echo);
+    s.c.handleFrame(echo, echoLen, -4.0f, -90, 120.0f, 2);
+
+    const meshtastic_MeshPacket &report = s.capture.received.back();
+    TEST_ASSERT_EQUAL(meshtastic_PortNum_ROUTING_APP, report.decoded.portnum);
+    TEST_ASSERT_EQUAL_UINT32(0x00ABC779, report.decoded.request_id);
+    TEST_ASSERT_EQUAL_FLOAT(-4.0f, report.rx_snr);
+    TEST_ASSERT_TRUE(report.has_rx_rssi);
+    TEST_ASSERT_EQUAL_INT32(-90, report.rx_rssi);
+    TEST_ASSERT_EQUAL_FLOAT(120.0f, report.rx_frequency_error);
+    TEST_ASSERT_EQUAL_UINT8(2, report.rx_coding_rate);
+    TEST_ASSERT_EQUAL_UINT8(1, report.hop_start - report.hop_limit);
+    TEST_ASSERT_EQUAL_HEX8(0xAB, report.relay_node);
+}
+
+// A relayed channel text reaches the client with the signal it was heard with and the hops it crossed.
+void test_relayed_channel_text_carries_the_signal_it_was_heard_with(void)
+{
+    GroupSetup s;
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN], relayed[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Bob", 1700000000, "hola", frame, sizeof(frame));
+    const size_t relayedLen = repeaterEcho(frame, len, relayed);
+    s.c.handleFrame(relayed, relayedLen, -4.0f, -90, 120.0f, 2);
+
+    const meshtastic_MeshPacket &text = s.capture.received.back();
+    TEST_ASSERT_EQUAL(meshtastic_PortNum_TEXT_MESSAGE_APP, text.decoded.portnum);
+    TEST_ASSERT_EQUAL_FLOAT(-4.0f, text.rx_snr);
+    TEST_ASSERT_TRUE(text.has_rx_rssi);
+    TEST_ASSERT_EQUAL_INT32(-90, text.rx_rssi);
+    TEST_ASSERT_EQUAL_UINT8(2, text.rx_coding_rate);
+    TEST_ASSERT_EQUAL_UINT8(1, text.hop_start - text.hop_limit);
+}
+
 // Our channel text that no repeater has re-flooded yet has no route: ".path" says so, it does not stay silent.
 void test_path_command_own_text_without_echo_is_no_data(void)
 {
@@ -3591,6 +3636,8 @@ void setup()
     RUN_TEST(test_contact_and_channel_sender_share_one_node);
     RUN_TEST(test_group_text_marks_replies_and_known_mentions);
     RUN_TEST(test_direct_relay_echo_reports_relayed_then_delivered);
+    RUN_TEST(test_channel_echo_delivery_report_carries_the_echo_signal);
+    RUN_TEST(test_relayed_channel_text_carries_the_signal_it_was_heard_with);
     RUN_TEST(test_relayed_direct_message_times_out_silently);
     RUN_TEST(test_unrelayed_direct_message_times_out_as_failed);
     RUN_TEST(test_unanswered_direct_message_floods_three_attempts);

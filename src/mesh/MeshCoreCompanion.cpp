@@ -74,7 +74,7 @@ bool MeshCoreCompanion::cachedChannelHash(ChannelIndex ch, const uint8_t *key, s
     return true;
 }
 
-void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr)
+void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr, uint8_t codingRate)
 {
     concurrency::RecursiveLockGuard guard(lock);
     storeChanges++;
@@ -84,6 +84,15 @@ void MeshCoreCompanion::handleFrame(const uint8_t *raw, size_t len, float snr, i
     MeshCoreRepeater::FrameInfo info;
     if (!MeshCoreRepeater::parse(raw, len, &info))
         return;
+
+    const bool crossedRepeater = info.path_hash_count > 0 && info.path_hash_size <= info.header_len && info.header_len <= len;
+    frameProof = {snr,
+                  rssi,
+                  freqErr,
+                  codingRate,
+                  info.path_hash_count,
+                  crossedRepeater ? raw[info.header_len - info.path_hash_size] : (uint8_t)0,
+                  isRouteFlood(info)};
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     const size_t pathBytes = (size_t)info.path_hash_count * info.path_hash_size;
@@ -196,8 +205,8 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
             if (contact) {
                 // The "name: " prefix is not signed: anyone holding the channel key can write it. The text still lands on
                 // the contact's node (one node per person), but it proves nothing about the contact: the store keeps the
-                // route, signal and recency the signed advert or the MAC-checked direct messages gave it, and the injected
-                // packet carries that stored route instead of this frame's.
+                // route, signal and recency the signed advert or the MAC-checked direct messages gave it. The injected
+                // packet still says how this frame was heard, as any received packet does.
                 fromNum = contact->nodeNum;
                 textRx = storedRoute(*contact);
                 ensureSenderNode(fromNum, contact->name, true, contact->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, textRx);
@@ -213,7 +222,7 @@ void MeshCoreCompanion::handleGroupText(const uint8_t *raw, size_t len, const Me
 
         // Looked up before this text is noted, so a text can never quote itself.
         const uint32_t replyId = replyTarget(body, nullptr);
-        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx, freqErr);
+        const uint32_t packetId = injectText(fromNum, NODENUM_BROADCAST, i, body, replyId, false, nullptr, textRx, freqErr, true);
         if (!packetId)
             return;
 
@@ -385,7 +394,8 @@ void MeshCoreCompanion::verifyDeferredAdvert()
 }
 
 uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId,
-                                       bool direct, const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr)
+                                       bool direct, const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr,
+                                       bool heardOnAir)
 {
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
     if (!p)
@@ -419,7 +429,8 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     p->decoded.bitfield = 0;
     // Hops are the repeaters the frame crossed (its path). A hop_limit below hop_start also keeps this
     // synthetic packet's relay gate closed, and a next hop that is not us closes it for direct frames.
-    hopFields(rx.pathHashCount, &p->hop_start, &p->hop_limit);
+    const bool measuredHops = heardOnAir && frameProof.flood;
+    hopFields(measuredHops ? frameProof.pathHashCount : rx.pathHashCount, &p->hop_start, &p->hop_limit);
     if (!direct && nodeDB) {
         const uint8_t ourRelay = nodeDB->getLastByteOfNodeNum(nodeDB->getNodeNum());
         p->next_hop = (uint8_t)(ourRelay + 1);
@@ -430,8 +441,14 @@ uint32_t MeshCoreCompanion::injectText(uint32_t fromNum, uint32_t to, uint8_t ch
     // The frequency error the radio measured for this frame, so PPING's Δf is the real one. Set for every frame, direct
     // or relayed: the metrics line reports it either way.
     p->rx_frequency_error = freqErr;
-    // Clients show signal strength only for a direct frame; a relayed one shows its hop count.
-    if (rx.pathHashCount == 0 && rx.hasSignal) {
+    // A text heard on air reports how this radio heard it, relayed or not: the signal is the last repeater's. A report
+    // written by us has only the sender's stored route, whose signal means something when the node was heard directly.
+    if (heardOnAir) {
+        p->rx_snr = frameProof.snr;
+        p->has_rx_rssi = true;
+        p->rx_rssi = frameProof.rssi;
+        p->rx_coding_rate = frameProof.codingRate;
+    } else if (rx.pathHashCount == 0 && rx.hasSignal) {
         p->rx_snr = rx.snr;
         p->has_rx_rssi = true;
         p->rx_rssi = rx.rssi;
@@ -454,7 +471,7 @@ uint32_t MeshCoreCompanion::injectDirectText(const MeshCoreNode &c, const char *
 {
     // A node-DB reset or eviction may have removed it.
     ensureSenderNode(c.nodeNum, c.name, true, c.pub, meshtastic_Config_DeviceConfig_Role_CLIENT, rx);
-    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx, freqErr);
+    return injectText(c.nodeNum, nodeDB->getNodeNum(), 0, text, 0, true, &c, rx, freqErr, true);
 }
 
 void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const MeshCoreRepeater::FrameInfo &info, float snr,

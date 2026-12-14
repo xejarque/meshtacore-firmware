@@ -47,6 +47,17 @@ struct MeshCoreRx {
     }
 };
 
+/// What the radio measured on the frame being handled, copied onto the report of a delivery that frame proves.
+struct MeshCoreFrameProof {
+    float snr = 0;
+    int32_t rssi = 0;
+    float freqErr = 0;
+    uint8_t codingRate = 0; // raw LoRa header value, 0 when the radio gave none
+    uint8_t pathHashCount = 0;
+    uint8_t lastHop = 0; // first byte of the last repeater's hash, 0 when the frame crossed none
+    bool flood = false;  // only a flood's path tells how far the frame came
+};
+
 /**
  * MeshCore group-text bridge for the Meshtastic client.
  *
@@ -389,7 +400,8 @@ class MeshCoreCompanion
     /// Consume a received MeshCore frame: GRP_TXT on any MC: channel and TXT_MSG for us are injected into the
     /// router, an ACK settles a pending direct message, an ADVERT teaches us a contact. freqErr is the frequency
     /// error the radio measured for the frame, carried onto the injected packet so PPING reports a real Δf.
-    void handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr = 0.0f);
+    /// codingRate is the frame's, reported with the delivery it may prove.
+    void handleFrame(const uint8_t *raw, size_t len, float snr, int32_t rssi, float freqErr = 0.0f, uint8_t codingRate = 0);
 
     /// Install our MeshCore identity (Ed25519 seed and public key); direct messages need it.
     void setIdentity(const uint8_t seed[32], const uint8_t pub[32]);
@@ -625,7 +637,7 @@ class MeshCoreCompanion
     /// Inject a bridged text as received: the one place that builds the synthetic packet, for both channels and DMs.
     /// contact is the sender when direct; rx is the hop count and signal the client is shown.
     uint32_t injectText(uint32_t fromNum, uint32_t to, uint8_t channel, const char *text, uint32_t replyId, bool direct,
-                        const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr = 0.0f);
+                        const MeshCoreNode *contact, const MeshCoreRx &rx, float freqErr = 0.0f, bool heardOnAir = false);
     /// Inject a received direct text; returns the packet id the client sees, or 0 when it could not be injected.
     uint32_t injectDirectText(const MeshCoreNode &c, const char *text, const MeshCoreRx &rx, float freqErr);
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
@@ -677,7 +689,10 @@ class MeshCoreCompanion
         return meshCoreRouteFingerprint(c.outPath, c.outPathLen, MeshCoreNode::MAX_PATH_HOPS);
     }
     /// Tell the client how a direct message ended, as if the contact itself had answered. relayNode >= 0 marks a relay.
-    void reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode = -1);
+    /// proof is the frame heard on air that shows the delivery, null when none does.
+    void reportDelivery(uint32_t fromNum, uint32_t packetId, meshtastic_Routing_Error err, int relayNode = -1,
+                        const MeshCoreFrameProof *proof = nullptr);
+    MeshCoreFrameProof frameProof; // of the frame handleFrame() is working on
     /// Hand a delivery report to the client, whoever it speaks for.
     static void deliverReport(meshtastic_MeshPacket *p);
     /// An empty slot to wait in; when all are taken the oldest one gives way and is reported failed.
