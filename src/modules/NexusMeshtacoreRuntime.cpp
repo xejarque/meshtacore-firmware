@@ -46,6 +46,8 @@ bool NexusModule::wokeFromBatteryWake()
 {
 #ifdef ARCH_ESP32
     return esp_reset_reason() == ESP_RST_DEEPSLEEP;
+#elif defined(ARCH_NRF54L)
+    return (readResetReason() & RESET_RESETREAS_LPCOMP_Msk) != 0;
 #elif defined(ARCH_NRF52)
     return (readResetReason() & POWER_RESETREAS_LPCOMP_Msk) != 0;
 #else

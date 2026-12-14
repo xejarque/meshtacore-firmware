@@ -190,19 +190,14 @@ int32_t TouchScreenBase::runOnce()
 
 #if defined RAK14014
     // Speed up the processing speed of the keyboard in virtual keyboard mode
-    auto state = cannedMessageModule->getRunState();
-    if (state == CANNED_MESSAGE_RUN_STATE_FREETEXT) {
-        if (_tapped) {
-            _tapped = false;
-            e.touchEvent = static_cast<char>(TOUCH_ACTION_TAP);
-            LOG_INPUT("action TAP(%d/%d)", _last_x, _last_y);
-        }
-    } else {
-        if (_tapped && Throttle::hasElapsed(_pressStartMs, TIME_LONG_PRESS - 50)) {
-            _tapped = false;
-            e.touchEvent = static_cast<char>(TOUCH_ACTION_TAP);
-            LOG_INPUT("action TAP(%d/%d)", _last_x, _last_y);
-        }
+    bool typingOnVirtualKeyboard = false;
+#if !defined(MESHTASTIC_EXCLUDE_CANNEDMESSAGES)
+    typingOnVirtualKeyboard = cannedMessageModule->getRunState() == CANNED_MESSAGE_RUN_STATE_FREETEXT;
+#endif
+    if (_tapped && (typingOnVirtualKeyboard || Throttle::hasElapsed(_pressStartMs, TIME_LONG_PRESS - 50))) {
+        _tapped = false;
+        e.touchEvent = static_cast<char>(TOUCH_ACTION_TAP);
+        LOG_INPUT("action TAP(%d/%d)", _last_x, _last_y);
     }
 #else
     // fire TAP event when no 2nd tap occurred within time
