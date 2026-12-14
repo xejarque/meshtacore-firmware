@@ -172,7 +172,7 @@ bool FloodingRouter::roleAllowsCancelingDupe(const meshtastic_MeshPacket *p)
             return false; // Force router behavior for IDR nodes
         }
 
-        if (meshtastic::nexusModule->base_texts && p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
+        if (meshtastic::nexusModule->isRelayedText(p)) {
             return false; // Force router behavior for TEXT messages only
         }
     }

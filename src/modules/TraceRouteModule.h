@@ -55,6 +55,9 @@ class TraceRouteModule : public ProtobufModule<meshtastic_RouteDiscovery>,
     /* Update the route array of a decoded RouteDiscovery with this node's hop and re-encode it into p */
     void updateRoute(meshtastic_MeshPacket &p, meshtastic_RouteDiscovery *r);
 
+    NodeNum tracingNode = 0;
+    uint32_t tracingRequestId = 0; // MESHTACORE: id of the request sent, so a Nexus TRACE reports only its own reply
+
   private:
     void setResultText(const String &text);
     void clearResultLines();
@@ -93,7 +96,6 @@ class TraceRouteModule : public ProtobufModule<meshtastic_RouteDiscovery>,
     String resultText;
     std::vector<String> resultLines;
     bool resultLinesDirty = false;
-    NodeNum tracingNode = 0;
     bool initialized = false;
 };
 

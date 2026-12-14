@@ -176,6 +176,7 @@ private:
     void setHibernating(bool hib);
     uint16_t getVoltageReadingMv(uint8_t channel);
     void runVoltageAutomations();
+    bool holdsForMoreReadings(const NexusVoltRule &rule); // true if the next readings still meet the rule
     void applyRuleAction(const NexusVoltRule &rule);
     void continueHibernation();
     void runRuleCommand(const char *command);
@@ -643,6 +644,37 @@ public:
 #else
     bool base_texts = true;
 #endif
+    static constexpr uint8_t RELAYED_TEXT_RING = 16;
+    struct RelayedText {
+        uint32_t from;
+        uint32_t id;
+    };
+    RelayedText relayedTexts[RELAYED_TEXT_RING] = {};
+    uint8_t relayedTextNext = 0;
+    // BASETEXTS: a duplicate arrives encrypted, so the texts this node relays are remembered while still readable.
+    void noteRelayedText(const meshtastic_MeshPacket *p)
+    {
+        if (!base_texts || !isDecodedText(p))
+            return;
+        relayedTexts[relayedTextNext] = {p->from, p->id};
+        relayedTextNext = (uint8_t)((relayedTextNext + 1) % RELAYED_TEXT_RING);
+    }
+    bool isRelayedText(const meshtastic_MeshPacket *p) const
+    {
+        if (!base_texts)
+            return false;
+        if (isDecodedText(p))
+            return true;
+        for (const RelayedText &text : relayedTexts)
+            if (text.id != 0 && text.id == p->id && text.from == p->from)
+                return true;
+        return false;
+    }
+    static bool isDecodedText(const meshtastic_MeshPacket *p)
+    {
+        return p->which_payload_variant == meshtastic_MeshPacket_decoded_tag &&
+               p->decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP;
+    }
 
     // Internal state
     uint8_t R_S_mode = 0;
@@ -1089,6 +1121,11 @@ public:
 
 private:
     void handleNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly = false, int redirect_depth = 0);
+    void dispatchNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId, bool toPhoneOnly,
+                              int redirect_depth);
+    void finishNexusCommandReply(const meshtastic_MeshPacket &mp, const char *cmd, uint32_t replyId, bool toPhoneOnly,
+                                 unsigned pagingGenerationBefore);
+    bool replySuppressed = false; // set by a command whose answer must not be sent by finishNexusCommandReply()
     int onInputEvent(const InputEvent *event);
     void updateSigint(const meshtastic_MeshPacket &mp);
     int nexus_base64_decode(unsigned char *out, size_t out_len, size_t *out_written, const char *in);

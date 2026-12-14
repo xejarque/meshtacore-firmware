@@ -16,15 +16,39 @@ class NexusModuleTestShim : public NexusModule
     bool saveVault() override { return true; }
 
     /// Runs `cmd` (a command body, after the root) as a command typed on this node's own phone, and returns the reply.
-    const char *run(const char *cmd)
+    const char *run(const char *cmd) { return run(cmd, ownPhonePacket()); }
+
+    /// The same, for a command that arrived as `mp`
+    const char *run(const char *cmd, const meshtastic_MeshPacket &mp)
     {
-        meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
-        mp.to = NODENUM_BROADCAST;
-        mp.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
         memset(replyMsg, 0, sizeof(replyMsg));
         handleNexusCommand(mp, cmd, false, 0, true);
         return replyMsg;
     }
+
+    static meshtastic_MeshPacket ownPhonePacket()
+    {
+        meshtastic_MeshPacket mp = meshtastic_MeshPacket_init_zero;
+        mp.to = NODENUM_BROADCAST;
+        mp.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+        return mp;
+    }
+
+    /// What the reply tail sends for a command that wrote nothing
+    const char *replyForSilentCommand(const char *cmd)
+    {
+        memset(replyMsg, 0, sizeof(replyMsg));
+        replySuppressed = false;
+        finishNexusCommandReply(ownPhonePacket(), cmd, 0, true, pagingGeneration);
+        return replyMsg;
+    }
+
+    const uint8_t *secondaryKey(int slot) const { return nexus_secondary_keys[slot - 1]; }
+    bool scanActive() const { return netscan_active || clientscan_active; }
+
+    void setHibernatingForTest(bool hibernating) { is_hibernating = hibernating; }
+    bool hibernating() const { return is_hibernating; }
+    void evaluateVoltRules() { runVoltageAutomations(); }
 };
 
 } // namespace meshtastic

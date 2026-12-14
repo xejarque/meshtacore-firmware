@@ -855,30 +855,6 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 #endif
 
 
-    // Shared scratch region for CLI command format buffers. The dispatch
-    // chain guarantees mutual exclusion: only one arm runs per call, so
-    // all these typed-array views safely alias the same 1024 B. Access via
-    // `cmdBuf.<member>` (e.g. `memset(cmdBuf.sensBuf, 0, sizeof(cmdBuf.sensBuf));`)
-    // — each member is a real array, so `sizeof()` returns its declared size
-    // and the compiler keeps the snprintf bounds checks honest.
-    //
-    // lBuf is 250 to cover both the 160-byte users (PRWHITELIST/RDROP/IDR)
-    // and the 250-byte ZH user; the smaller consumers leave 90 bytes unused
-    // in their window but it's still inside the 1024 B union allocation.
-    union CmdBuf {
-        char raw[1024];
-        char sensBuf[768];
-        char mcuBuf[512];
-        char rlsBuf[512];
-        char otaInfo[384];
-        char b64[400];
-        char pbuf[256];
-        char envBuf[200];
-        char mBuf[160];
-        char lBuf[250];
-    };
-    static CmdBuf cmdBuf;
-
     // 0. Redirection Logic (Meta-command)
     if (strncasecmp(cmd, "R ", 2) == 0 || strncasecmp(cmd, "REDIRECT ", 9) == 0) {
         const char *p = skipToken(cmd);
@@ -961,6 +937,44 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         LOG_WARN("MTC: Blocking broadcast NAME/OWNER for safety.");
         return; // Silent ignore to prevent mass-wiping a network
     }
+
+    replySuppressed = false;
+    dispatchNexusCommand(mp, cmd, isBroadcast, replyId, toPhoneOnly, redirect_depth);
+    finishNexusCommandReply(mp, cmd, replyId, toPhoneOnly, pagingGenerationBefore);
+}
+
+// The command chain. Every return from here lands in finishNexusCommandReply(), so an arm that writes its error into
+// replyMsg and returns early is still answered.
+void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const char *cmd, bool isBroadcast, uint32_t replyId,
+                                       bool toPhoneOnly, int redirect_depth)
+{
+    // By reference: sizeof(replyMsg) has to stay NEXUS_MAX_REPLY, not the size of a pointer.
+    char (&replyMsg)[NEXUS_MAX_REPLY] = this->replyMsg;
+    const bool isDM = (mp.to == myNodeInfo.my_node_num);
+
+    // Shared scratch region for CLI command format buffers. The dispatch
+    // chain guarantees mutual exclusion: only one arm runs per call, so
+    // all these typed-array views safely alias the same 1024 B. Access via
+    // `cmdBuf.<member>` (e.g. `memset(cmdBuf.sensBuf, 0, sizeof(cmdBuf.sensBuf));`)
+    // — each member is a real array, so `sizeof()` returns its declared size
+    // and the compiler keeps the snprintf bounds checks honest.
+    //
+    // lBuf is 250 to cover both the 160-byte users (PRWHITELIST/RDROP/IDR)
+    // and the 250-byte ZH user; the smaller consumers leave 90 bytes unused
+    // in their window but it's still inside the 1024 B union allocation.
+    union CmdBuf {
+        char raw[1024];
+        char sensBuf[768];
+        char mcuBuf[512];
+        char rlsBuf[512];
+        char otaInfo[384];
+        char b64[400];
+        char pbuf[256];
+        char envBuf[200];
+        char mBuf[160];
+        char lBuf[250];
+    };
+    static CmdBuf cmdBuf;
 
     if (strncasecmp(cmd, "HOPMASK ", 8) == 0) {
         const char *p = skipToken(cmd);
@@ -1269,7 +1283,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             uint8_t decoded[32] = {0};
             size_t written = 0;
             int err = this->nexus_base64_decode(decoded, sizeof(decoded), &written, b64);
-            if (err != 0 || written != sizeof(zero_hop_mask)) {
+            if (err != 0) {
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH IMPORT failed (too long, need %u bytes)", (unsigned)sizeof(zero_hop_mask));
+            } else if (written != sizeof(zero_hop_mask)) {
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: ZH IMPORT failed (got %u bytes, need %u)", (unsigned)written, (unsigned)sizeof(zero_hop_mask));
             } else {
                 memcpy(zero_hop_mask, decoded, sizeof(zero_hop_mask));
@@ -1823,7 +1839,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     // Direct macro
                     snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Executing macro '%s'...", name);
                     handleNexusCommand(mp, nexus_macros[slot].command, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1);
-                    return; // Prevent duplicate reply
+                    replySuppressed = true; // the nested command already answered
+                    return;
                 }
             } else snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Macro '%s' not found", name);
         } else if (!isRun && strncasecmp(sub, "DEL ", 4) == 0) {
@@ -1913,7 +1930,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                     anyChar = 1;
                     if (c >= '0' && c <= '9') { hexLen++; b64Len++; hasPrintable++; continue; }
                     if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { hexLen++; b64Len++; hasPrintable++; continue; }
-                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { hasB64Only = 0; hasPrintable++; hasHexOnly = 0; continue; }
+                    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) { b64Len++; hasPrintable++; hasHexOnly = 0; continue; } // g-z: base64, not hex
                     if (c == '+' || c == '/' || c == '=') { hexLen = 0; b64Len++; hasHexOnly = 0; continue; }
                     // Other char -> text
                     hasHexOnly = 0; hasB64Only = 0;
@@ -2198,6 +2215,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 // Delegate to existing handler with the sub-command as the new cmd.
                 // Original reply_id is preserved; sub-handler fills replyMsg.
                 handleNexusCommand(mp, sub, isBroadcast, replyId, toPhoneOnly, redirect_depth + 1);
+                replySuppressed = true; // the nested command already answered
                 return;
             }
         } else {
@@ -2365,8 +2383,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         } else if (strncasecmp(sub, "0x", 2) == 0) {
             // FEATURES 0x<hex>: set mask directly via 0x-prefixed hex.
             char *endp = nullptr;
+            errno = 0;
             unsigned long long v = strtoull(sub + 2, &endp, 16);
-            if (endp == sub + 2 || (v == ULLONG_MAX && errno == ERANGE)) {
+            if (!isxdigit((unsigned char)sub[2]) || *endp != '\0' || errno == ERANGE) {
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE FEATURES: bad hex '%s'", sub);
             } else {
                 setNexusFeaturesHex((uint64_t)v);
@@ -4466,7 +4485,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             // (return; removed — see code review 1D comment above.)
         }
 
-        if (!securityReject) {
+        // A change already wrote its confirmation; only the overview prints the table.
+        if (isOverview && !securityReject) {
         // Overview. Multiline, fits in NEXUS_MAX_REPLY (200 B). 6 bits + replay stats.
         // Mask line was removed (Nexus-28004, 2026-09-01) — per-bit on/off
         // below already encode the bitmask, no need to dump the raw hex too.
@@ -6186,6 +6206,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 int n = snprintf(smsg + off2, sizeof(smsg) - off2, "PS:");
                 if (n > 0 && (size_t)n < sizeof(smsg) - off2) off2 += n;
                 bool overflowed = false;
+                uint32_t rowsAdded = 0;
                 for (uint32_t k = 0; k < toShow && !overflowed; k++) {
                     int pct = (total > 0)
                               ? (int)((uint64_t)entries[k].pkts * 100u / total)
@@ -6202,12 +6223,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                         break;
                     }
                     off2 += m;
+                    rowsAdded++;
                 }
                 smsg[off2] = '\0';
                 sendNexusStatusMessage(smsg);
-                // Count actual rows appended (loop ran k+1 times; subtract 1 if
-                // the last appended row was rejected for overflow).
-                uint32_t rowsAdded = overflowed ? (toShow > 0 ? toShow - 1 : 0) : toShow;
                 snprintf(replyMsg, sizeof(replyMsg),
                          "MESHTACORE: Status sent (%u of %u active ports, %s)",
                          (unsigned)rowsAdded,
@@ -6988,7 +7007,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     }
     else if (strcasecmp(cmd, "SHORTRSSI") == 0 || strcasecmp(cmd, "SR") == 0) {
         // Self-echo guard: don't reply to loopback / uninitialized rx metrics
-        if (isFromUs(&mp)) return;
+        if (isFromUs(&mp)) {
+            replySuppressed = true;
+            return;
+        }
 
         uint32_t hopsUsed = (mp.hop_start >= mp.hop_limit) ? (mp.hop_start - mp.hop_limit) : 0;
         uint8_t relayByte = (uint8_t)(mp.relay_node & 0xFF);
@@ -7007,7 +7029,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
     }
     else if (strcasecmp(cmd, "RSSITEL") == 0 || strcasecmp(cmd, "RT") == 0) {
         // Self-echo guard: don't reply to loopback / uninitialized rx metrics
-        if (isFromUs(&mp)) return;
+        if (isFromUs(&mp)) {
+            replySuppressed = true;
+            return;
+        }
 
         uint32_t hopsUsed = (mp.hop_start >= mp.hop_limit) ? (mp.hop_start - mp.hop_limit) : 0;
         uint8_t relayByte = (uint8_t)(mp.relay_node & 0xFF);
@@ -7104,7 +7129,10 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         // / MQTT-echo / retransmission reaches handleReceived with mp.from == our
         // node num, and rx_rssi / rx_snr / rx_frequency_error are uninitialized →
         // we'd report all-zeroed metrics. Skip silently.
-        if (isFromUs(&mp)) return;
+        if (isFromUs(&mp)) {
+            replySuppressed = true;
+            return;
+        }
         // Report signal metrics of the command packet itself
         uint32_t hopsUsed = (mp.hop_start >= mp.hop_limit) ? (mp.hop_start - mp.hop_limit) : 0;
 
@@ -7395,8 +7423,8 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid trace target '%s'", target);
         }
     }
-    else if (strncasecmp(cmd, "GROUP ", 6) == 0) {
-        const char *p = cmd + 6;
+    else if (strncasecmp(cmd, "GROUP ", 6) == 0 || strcasecmp(cmd, "GROUP") == 0) {
+        const char *p = cmd + 5;
         while (*p == ' ') p++;
 
         if (strncasecmp(p, "ADD ", 4) == 0) {
@@ -7476,6 +7504,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         else if (strcasecmp(p, "LIST") == 0 || *p == '\0') {
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE Groups: [%s] [%s] [%s] [%s]",
                      nexus_groups[0], nexus_groups[1], nexus_groups[2], nexus_groups[3]);
+        }
+        else {
+            snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE GROUP: unknown '%.30s'. Use ADD <name>|REM <name>|CLEAR|LIST", p);
         }
     }
     else if (strncasecmp(cmd, "CRON ", 5) == 0 || strcasecmp(cmd, "CRON") == 0) {
@@ -8115,6 +8146,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 memset(cmdBuf.pbuf, 0, sizeof(cmdBuf.pbuf));
 
                 if (!headerStarted) {
+                    if (replyMsg[0] == '\0') // else: "No packets seen from ..."
                      snprintf(replyMsg, sizeof(replyMsg), all ? "MESHTACORE: Watchlist empty or no packets." : "MESHTACORE: Node not in watchlist.");
                 } else {
                     snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Sending paged stats%s...", all ? " for all" : "");
@@ -8149,6 +8181,9 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
                 tp->decoded.payload.size = 0; // Standard Traceroute Start
                 if (service) service->sendToMesh(tp);
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NETSCAN started. Collecting for 60s...");
+            } else {
+                netscan_active = false; // nothing was sent: do not block the next NETSCAN
+                snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: NETSCAN failed: radio queue full, try again.");
             }
         }
     }
@@ -8209,8 +8244,11 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
 
                     LOG_INFO("MTC: ClientScan initialized for ID !%08x (%us)", (unsigned int)clientscan_target_id, (unsigned int)duration);
 
-                    // We don't want handleNexusCommand to send another reply
-                    replyMsg[0] = '\0';
+                    // The trigger packet above is the reply; do not send another.
+                    replySuppressed = true;
+                } else {
+                    clientscan_active = false; // nothing was sent: do not block the next CLIENTSCAN
+                    snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: CLIENTSCAN failed: radio queue full, try again.");
                 }
             } else {
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Invalid ClientScan duration (1-600s)");
@@ -8397,24 +8435,26 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             size_t len = strlen(input);
             bool success = false;
 
+            uint8_t key[32] = {0}; // decoded aside: a bad key must not touch the stored one
             if (len == 64 && !isAllHex(input, 64)) {
                 success = false;
             } else if (len == 64) {
                 // Hex path
                 for (int i = 0; i < 32; i++) {
                     char byteStr[3] = { input[i*2], input[i*2+1], '\0' };
-                    nexus_secondary_keys[idx - 1][i] = (uint8_t)strtoul(byteStr, NULL, 16);
+                    key[i] = (uint8_t)strtoul(byteStr, NULL, 16);
                 }
                 success = true;
             } else {
                 // Base64 path
                 size_t written = 0;
-                if (nexus_base64_decode(nexus_secondary_keys[idx - 1], 32, &written, input) == 0 && written == 32) {
+                if (nexus_base64_decode(key, sizeof(key), &written, input) == 0 && written == 32) {
                     success = true;
                 }
             }
 
             if (success) {
+                memcpy(nexus_secondary_keys[idx - 1], key, sizeof(key));
                 // saveVault();
                 snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: SKEY %d updated.", idx);
             } else {
@@ -8780,7 +8820,7 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             trustedEmoji = "📄";
         }
 
-        char matchLabel[24];
+        char matchLabel[24] = {0};
         bool trustedMatch = false;
         if (nexusModule)
             trustedMatch = nexusModule->verifyTrustedSignature(&mp, matchLabel, sizeof(matchLabel));
@@ -8812,8 +8852,8 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
         const char *prefixEmoji;
         if (strcmp(upstreamEmoji, "\xE2\x9C\x85") == 0) // ✅
             prefixEmoji = "\xE2\x9C\x85";                // ✅
-        else if (strcmp(upstreamEmoji, "\xE2\x9D\x8C") == 0) // 🚫
-            prefixEmoji = "\xE2\x9D\x8C";                // 🚫
+        else if (strcmp(upstreamEmoji, "🚫") == 0)
+            prefixEmoji = "🚫";
         else
             prefixEmoji = "\xF0\x9F\x93\x84";             // 📄
 
@@ -8857,6 +8897,20 @@ if (strncasecmp(p, "DEDUP_INT ", 10) == 0) { valid = parseUInt(p + 10, tmNum); m
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Unknown command '%s'", cmd);
         }
     }
+}
+
+// Sends what the chain left in replyMsg. Every command is answered; the arms whose answer already went another way (a
+// nested command, the CLIENTSCAN trigger) or that must stay quiet set replySuppressed.
+void NexusModule::finishNexusCommandReply(const meshtastic_MeshPacket &mp, const char *cmd, uint32_t replyId, bool toPhoneOnly,
+                                          unsigned pagingGenerationBefore)
+{
+    char (&replyMsg)[NEXUS_MAX_REPLY] = this->replyMsg;
+    const bool isDM = (mp.to == myNodeInfo.my_node_num);
+
+    if (replySuppressed)
+        return;
+    if (replyMsg[0] == '\0' && !pagingRendering && pagingGeneration == pagingGenerationBefore)
+        snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: '%.40s' gave no reply (bad arguments? try HELP)", cmd);
 
     if (pagingRendering || pagingGeneration != pagingGenerationBefore) {
         pagingWindow.finish(paging_buf);

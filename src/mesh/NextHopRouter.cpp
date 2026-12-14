@@ -319,8 +319,14 @@ bool NextHopRouter::perhapsRebroadcast(const meshtastic_MeshPacket *p)
                     if (res == ERRNO_SHOULD_RELEASE)
                         packetPool.release(tosend);
                     // Duplicates arrive encrypted; keep the portnum, but only for a copy the queue took
-                    else if (res == ERRNO_OK && repeatScalingModule)
-                        repeatScalingModule->noteScheduled(p);
+                    else if (res == ERRNO_OK) {
+                        if (repeatScalingModule)
+                            repeatScalingModule->noteScheduled(p);
+#if HAS_NEXUS
+                        if (meshtastic::nexusModule)
+                            meshtastic::nexusModule->noteRelayedText(p); // MESHTACORE: BASETEXTS
+#endif
+                    }
 
                     return true;
                 }
