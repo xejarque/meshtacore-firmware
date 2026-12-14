@@ -2036,7 +2036,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
             const CmdRoot *roots = cmdRoots(&rootCount);
             for (size_t p = 0; p < rootCount && type == -1; p++) {
                 for (int s = 0; s < 5; s++) {
-                    char full[16];
+                    char full[24]; // the longest root and suffix, "/jentastic-device", is 17
                     snprintf(full, sizeof(full), "%s%s", roots[p].root, suffixes[s]);
                     size_t flen = strlen(full);
                     if (strncasecmp(cmdBuf, full, flen) == 0 && (cmdBuf[flen] == ' ' || cmdBuf[flen] == '\0')) {

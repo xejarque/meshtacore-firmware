@@ -45,7 +45,20 @@ The `/mtc` command engine processes commands received over Meshtastic mesh packe
 | `/mt-mac`, `/mc-mac`, `/mtc-mac <hex4> <cmd>`           | Targeted              | Sent by the **last 2 bytes** of the MAC address as a hex suffix (e.g. `/mtc-mac 1a2b INFO`).                                                                                               |
 | `/mt-group`, `/mc-group`, `/mtc-group <grp> <cmd>`      | Group                 | Sent to all nodes in group `<grp>`.                                                                                                                                                        |
 
-The local roots (`/mtl`, `/mcl`, `/mtcl`) take no `-device`/`-node`/`-mac`/`-group` suffix and are refused when they arrive over the mesh. The old `/nexus*`, `/mcore*`, `/nl` and `/ml` roots no longer exist.
+The local roots (`/mtl`, `/mcl`, `/mtcl`) take no `-device`/`-node`/`-mac`/`-group` suffix and are refused when they arrive over the mesh. The old `/mcore*`, `/nl` and `/ml` roots no longer exist.
+
+### The Nexus app (`/nexus`, `/jt`, `/jent`, `/jentastic`)
+
+Jentastic's roots work too, so the Nexus Android app ([derpyspike/nexus-android](https://github.com/derpyspike/nexus-android)) can drive this firmware:
+
+- `/nexus <cmd>` runs like `/mtc <cmd>`, and `/nexus-local` like `/mtcl`. The same goes for `/jt`, `/jent` and `/jentastic`, with the `-device`, `-node`, `-mac` and `-group` suffixes.
+- The same security and channel rules as `/mtc` apply. A command typed on this node's own phone runs on any channel; one from another node needs the Nexus channel.
+- Under these roots, Jentastic's names for the setters run as ours: `SETCHNAME` is `CHNAME`, `SETCHPSK` is `CHPSK`, `SETHEX` is `HEX`, `SETHEXOUT` is `HEXOUT`, `SETPOWER` is `TXPOWER`, `SETROLE` is `ROLE` and `SETTINGS` is `ST`. Under `/mtc` only our names work.
+- The replies are this firmware's. The app shows them as text; its charts (HEAP, LORACHIPSTATS, CHANNELSTATS, FIREWALLSTATS, HOPMATRIX) may not draw.
+- Not in this firmware: `JC` (JenCore), `SPLIT` and `APC`.
+- The app sends on the channel picked in its settings, or else on the first channel named `Jenny` or `Nexus`. Pick one of your channels there; it does not need a channel of its own.
+
+`test/test_nexus_compat` runs every command of the app's catalog against the dispatcher.
 
 ### Command Redirection (`/mtc R`)
 

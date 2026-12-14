@@ -12,6 +12,8 @@
 #include <string.h>
 #include <strings.h>
 
+#include "modules/NexusCompat.h"
+
 // True when cmd is exactly `word`, or `word` followed by whitespace and arguments. SAVEX or LOADFOO are not commands.
 inline bool isCommandWord(const char *cmd, const char *word)
 {
@@ -19,11 +21,12 @@ inline bool isCommandWord(const char *cmd, const char *word)
     return strncasecmp(cmd, word, n) == 0 && (cmd[n] == '\0' || isspace((unsigned char)cmd[n]));
 }
 
-// Which radio a command root addresses: /mt Meshtastic, /mc MeshCore, /mtc both.
-enum CmdScope : uint8_t { SCOPE_MT, SCOPE_MC, SCOPE_BOTH };
+// Which radio a command root addresses: /mt Meshtastic, /mc MeshCore, /mtc both. SCOPE_NEXUS is both too, for Jentastic's
+// roots (/nexus, /jt, /jent, /jentastic) that the Nexus app sends: their bodies use Jentastic's names (NexusCompat.h).
+enum CmdScope : uint8_t { SCOPE_MT, SCOPE_MC, SCOPE_BOTH, SCOPE_NEXUS };
 
-// The three command roots. `root` takes the -device/-node/-mac/-group suffixes (or none, for a broadcast); `local` is the
-// short local-only form (/mtl, /mcl, /mtcl): it never leaves the radio and carries no suffixes.
+// The command roots. `root` takes the -device/-node/-mac/-group suffixes (or none, for a broadcast); `local` is the
+// local-only form (/mtl, /mcl, /mtcl, /nexus-local...): it never leaves the radio and carries no suffixes.
 struct CmdRoot {
     const char *root;
     const char *local;
@@ -32,7 +35,15 @@ struct CmdRoot {
 
 inline const CmdRoot *cmdRoots(size_t *count)
 {
-    static const CmdRoot ROOTS[] = {{"/mt", "/mtl", SCOPE_MT}, {"/mc", "/mcl", SCOPE_MC}, {"/mtc", "/mtcl", SCOPE_BOTH}};
+    static const CmdRoot ROOTS[] = {
+        {"/mt", "/mtl", SCOPE_MT},
+        {"/mc", "/mcl", SCOPE_MC},
+        {"/mtc", "/mtcl", SCOPE_BOTH},
+        {"/nexus", "/nexus-local", SCOPE_NEXUS},
+        {"/jt", "/jt-local", SCOPE_NEXUS},
+        {"/jent", "/jent-local", SCOPE_NEXUS},
+        {"/jentastic", "/jentastic-local", SCOPE_NEXUS},
+    };
     *count = sizeof(ROOTS) / sizeof(ROOTS[0]);
     return ROOTS;
 }
@@ -65,9 +76,12 @@ inline bool matchLocalShortcut(const char *cmd, const char **tail, CmdScope *sco
 // Adapts a command body to the root it came in on. /mc runs MeshCore commands, so it prepends MCORE (into buf), unless the
 // body already starts with MCORE or MESHCORE. /mt refuses the MESHCORE/MCORE family and returns nullptr so the caller can
 // point the operator at /mc. /mtc runs the body as typed. A /mc body too long for buf also returns nullptr: running a
-// truncated command would do something else than what was sent. Callers tell the two apart by scope.
+// truncated command would do something else than what was sent. Callers tell the two apart by scope. The Jentastic roots
+// run the body with its command word in this firmware's name (toOurCommandName()).
 inline const char *applyCommandScope(CmdScope scope, const char *body, char *buf, size_t bufLen)
 {
+    if (scope == SCOPE_NEXUS)
+        return toOurCommandName(body, buf, bufLen);
     if (scope == SCOPE_MC) {
         if (body[0] == '\0')
             return "MCORE";

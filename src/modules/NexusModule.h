@@ -87,6 +87,7 @@ static constexpr uint64_t VARIANT_LNA2_SHIFT     = 4;
 class NexusModule : public MeshModule,
                     public concurrency::OSThread,
                     public ScanI2CConsumer {
+    friend class NexusModuleTestShim; // test/support/NexusModuleTestShim.h - native suites run the command dispatcher
 public:
     // Voltage threshold rules (VOLT), ported from JenTastic 2.8.105. In the JenTastic vault they are v68; here they are v70 because this
     // fork's v68/v69 already carry other fields. See NexusMeshtacoreVolt.cpp.
