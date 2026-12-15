@@ -124,12 +124,12 @@ NRF52 PRO MICRO PIN ASSIGNMENT
 
 // SX128X CONFIG
 #ifdef USE_SX1280
-#define SX128X_CS LORA_CS // P1.13 — mismo CS que SX126x
-#define SX128X_DIO1 (0 + 10) // P0.10 — mismo que SX126x DIO1
-#define SX128X_BUSY (0 + 29) // P0.29 — mismo que SX126x BUSY
-#define SX128X_RESET LORA_RESET // P0.09 — mismo que SX126x RESET
-#define SX128X_RXEN (0 + 17) // P0.17 — mismo que SX126x RXEN
-#define SX128X_TXEN (32 + 6) // P1.06
+#define SX128X_CS LORA_CS       // P1.13 - mismo CS que SX126x
+#define SX128X_DIO1 (0 + 10)    // P0.10 - mismo que SX126x DIO1
+#define SX128X_BUSY (0 + 29)    // P0.29 - mismo que SX126x BUSY
+#define SX128X_RESET LORA_RESET // P0.09 - mismo que SX126x RESET
+#define SX128X_RXEN (0 + 17)    // P0.17 - mismo que SX126x RXEN
+#define SX128X_TXEN (32 + 6)    // P1.06
 #define SX128X_MAX_POWER 3
 #endif
 
@@ -200,6 +200,12 @@ settings.
 #define PIN_EINK_DC (32 + 2)
 #define PIN_EINK_RES (32 + 1)
 #define PIN_EINK_BUSY (32 + 6)
+
+// P1.06 is both the SX1280 TXEN and the e-ink panel's BUSY here; only one of them can own it.
+#if defined(USE_SX1280) && (defined(USE_EINK) || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS) ||                                   \
+                            (defined(MESHTASTIC_USE_EINK_UI) && MESHTASTIC_USE_EINK_UI))
+#error "P1.06 is SX128X_TXEN and PIN_EINK_BUSY: an e-ink build cannot also drive the SX1280 TXEN"
+#endif
 
 #ifdef __cplusplus
 }

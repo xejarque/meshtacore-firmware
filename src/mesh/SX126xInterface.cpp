@@ -12,6 +12,7 @@
 #include <esp_sleep.h>
 #endif
 
+#include "Sx126xSyncWordRegister.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
 
@@ -675,12 +676,8 @@ void SX126xInterface::configHardwareForSend()
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
 void SX126xInterface::setSyncWordRegister(uint16_t registerValue)
 {
-    // RadioLib packs (syncWord, controlBits) nibble-wise into the register: MSB = sw.hi|cb.hi, LSB = sw.lo|cb.lo
-    const uint8_t msb = registerValue >> 8;
-    const uint8_t lsb = registerValue & 0xFF;
-    const uint8_t sw = (msb & 0xF0) | (lsb >> 4);
-    const uint8_t controlBits = ((msb & 0x0F) << 4) | (lsb & 0x0F);
-    int err = lora.setSyncWord(sw, controlBits);
+    const Sx126xSyncWordParts parts = splitSx126xSyncWordRegister(registerValue);
+    int err = lora.setSyncWord(parts.syncWord, parts.controlBits);
     if (err != RADIOLIB_ERR_NONE)
         LOG_ERROR("SX126X setSyncWord 0x%04x %s%d", registerValue, radioLibErr, err);
 }
@@ -724,18 +721,20 @@ void SX126xInterface::startReceive()
 
     setTransmitEnable(false);
 
-    applyReceiveConfig();
-
     auto tryStartRx = [&]() -> int16_t { return startRxCommand(); };
 
     int16_t err = trySetStandby();
-    if (err == RADIOLIB_ERR_NONE)
+    if (err == RADIOLIB_ERR_NONE) {
+        applyReceiveConfig(); // in standby, as LR11x0 and LR20x0 do: sync word and preamble are set before RX starts
         err = tryStartRx();
+    }
 
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("SX126X startReceive %s%d", radioLibErr, err);
-        if (maybeRecoverChipStateLoss())
+        if (maybeRecoverChipStateLoss()) {
+            applyReceiveConfig(); // the re-init programmed the plain Meshtastic sync word, deaf to MeshCore
             err = tryStartRx();
+        }
     }
 
     if (err != RADIOLIB_ERR_NONE) {

@@ -32,7 +32,7 @@ Every MeshCore feature is compiled in by default; pass `-D<flag>=0` to opt out. 
 | `MESHTASTIC_ENABLE_MESHCORE_SNIFFER`     | Frame parsing and RX classification. Everything else requires it.          |
 | `MESHTASTIC_ENABLE_MESHCORE_RELAY`       | Flood and direct forwarding.                                               |
 | `MESHTASTIC_ENABLE_MESHCORE_COMPANION`   | `MC:` channel bridge, direct messages, contacts.                           |
-| `MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC` | The SX126x and LR11x0 hybrid receive sync word.                            |
+| `MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC` | The SX126x, LR11x0 and LR20x0 hybrid receive sync word.                    |
 | `MESHTASTIC_MESHCORE_RX_SYNCWORD`        | Value written to the sync word register while receiving. Default `0x14B4`. |
 
 Dependencies are enforced with `#error` in `src/configuration.h`: relay, companion and hybrid sync all require the sniffer, and the companion requires the radio's raw TX path.
@@ -49,13 +49,13 @@ Meshtastic transmits with sync word `0x2B`; MeshCore uses RadioLib's private syn
 
 `0x14B4` was measured SX1262 to SX1262 and receives both networks. The mirror candidate `0x2424` received Meshtastic only. The hybrid register is therefore a bench-verified value, not a protocol guarantee: reception quality is expected to depend on the radio and the preset, and packet loss has not been measured yet.
 
-The register is written in `SX126xInterface::startReceive()`, immediately before the radio is armed for RX. `setSyncWordRegister()` performs the nibble split; it exists because RadioLib's public API only accepts a sync word plus control bits, not the raw register value.
+The register is written by `SX126xInterface::applyReceiveConfig()`, which every RX arm goes through (`startReceive()` and the readout task's re-arm), immediately before the radio is armed for RX. `setSyncWordRegister()` performs the nibble split; it exists because RadioLib's public API only accepts a sync word plus control bits, not the raw register value.
 
 LR11x0 (LR1110, LR1120, LR1121) takes an 8-bit sync word instead of a register. Hybrid receive uses `0x1B` (`MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD`): the high nibble `1` comes from MeshCore's `0x12` and the low nibble `B` from Meshtastic's `0x2B`. It was verified on a T1000-E (LR1110); the LR1120 and LR1121 share the driver and have not been measured. It is written in `LR11x0Interface::setRxSyncWord()`. SX128x has no hybrid receive; LR20x0 takes the same words as LR11x0 (`MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD`), unmeasured.
 
 No 8-bit value hears both networks at every level on the LR1110: a strong frame whose low nibble differs from the receive word ends in a header error, while weak ones pass. `0x1B` therefore puts Meshtastic first. `/mtc MESHCORE HYBRID MC` switches to `0x22` (`MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD`), which puts MeshCore first and hears only weak Meshtastic, and `HYBRID MT` goes back. `/mtc SAVE` keeps the choice.
 
-`/mtc MESHCORE HYBRID OFF` puts the plain Meshtastic sync word back on SX126x and LR11x0 and re-arms RX. While it is off the radio does not hear MeshCore at all. The switch lives in RAM: a reboot turns hybrid receive on again.
+`/mtc MESHCORE HYBRID OFF` puts the plain Meshtastic sync word back on SX126x, LR11x0 and LR20x0 and re-arms RX. While it is off the radio does not hear MeshCore at all. The switch lives in RAM: a reboot turns hybrid receive on again.
 
 ### Transmit
 
