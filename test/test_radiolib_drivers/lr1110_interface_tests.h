@@ -30,8 +30,8 @@ static void test_lr1110_raw_setup_failure_then_resend()
     powerMon = &monitor;
     config.lora.tx_enabled = true;
     const uint8_t frame[] = {0x15, 0, 1, 2, 3};
-    for (uint16_t refused : {RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD, RADIOLIB_LR11X0_CMD_SET_PACKET_PARAMS,
-                             RADIOLIB_LR11X0_CMD_SET_TX, 0}) {
+    for (uint16_t refused :
+         {RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD, RADIOLIB_LR11X0_CMD_SET_PACKET_PARAMS, RADIOLIB_LR11X0_CMD_SET_TX, 0}) {
         freshHal();
         hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
         if (refused)
