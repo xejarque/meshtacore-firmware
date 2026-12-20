@@ -1569,16 +1569,35 @@ bool INTERRUPT_ATTR RadioLibInterface::requestRearmFromIsr()
     return true;
 }
 
+TickType_t RadioLibInterface::dualSyncWaitTicks() const
+{
+    const uint32_t remUs = dualSyncWaitUs();
+    if (remUs == UINT32_MAX)
+        return portMAX_DELAY;
+    if (remUs == 0)
+        return 0;
+    constexpr uint32_t tickUs = (configTICK_RATE_HZ > 0) ? (1000000UL / configTICK_RATE_HZ) : 1000UL;
+    const uint32_t ticks = (remUs + tickUs - 1) / tickUs;
+    return static_cast<TickType_t>(ticks > 0 ? ticks : 1);
+}
+
 void RadioLibInterface::rxReadoutTaskMain(void *arg)
 {
     auto *self = static_cast<RadioLibInterface *>(arg);
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const TickType_t waitTicks = self->dualSyncWaitTicks();
+        const uint32_t notified = ulTaskNotifyTake(pdTRUE, waitTicks);
         if (self->rxRearmFromTaskPending) {
             self->rxRearmFromTaskPending = false;
             self->rearmReceiveFromTask();
         }
-        self->readOutFromTask();
+        if (notified) {
+            self->readOutFromTask();
+        } else {
+            RadioSequence seq(self);
+            if (!self->rxRearmFromTaskPending)
+                self->serviceDualSyncLocked();
+        }
     }
 }
 
@@ -1600,6 +1619,7 @@ void RadioLibInterface::readOutFromTask()
             // the open handoff to checkCadHandoffTimeout().
             iface->clearIrq(cadHandoffRxErrorIrqs);
         }
+        handleDualSyncIrqLocked();
         return; // otherwise an edge for a frame already taken
     }
     const size_t len = iface->getPacketLength();
@@ -1609,6 +1629,7 @@ void RadioLibInterface::readOutFromTask()
         // A length that would overrun the buffer, or the thread has not taken the last 8: the frame is lost. Clear its
         // flags so the next RX_DONE raises a fresh edge.
         clearReadIrqs();
+        onDualSyncRxEndedLocked();
         if (len > sizeof(rxRing[0].data))
             rxReadoutBadLength = rxReadoutBadLength + 1;
         else
@@ -1625,6 +1646,7 @@ void RadioLibInterface::readOutFromTask()
         // to judge - which is why this belongs to the reader.
         clearReadIrqs();
     }
+    onDualSyncRxEndedLocked();
     f.info.snr = iface->getSNR();
     f.info.rssi = rssiAtAntenna(lround(iface->getRSSI()));
     f.info.frequencyError = readFrequencyError();

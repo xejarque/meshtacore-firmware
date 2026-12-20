@@ -16,14 +16,98 @@ class TestLr1110Interface : public LR1110Interface
     bool pending() const { return isRawSending() || rawTxLen != 0; }
     void setRadioIsr(void (*)()) override { ++arms; }
     unsigned arms = 0;
+    bool hostDualSync = false;
+    uint32_t simNowUs = 0;
+
+    bool dualSyncSupportedByHost() const override { return hostDualSync; }
+    uint32_t dualSyncNowUs() const override { return simNowUs; }
+
+    using LR11x0Interface<LR1110>::dualSync;
+    using LR11x0Interface<LR1110>::dualSyncRestoreFailed;
+    using LR11x0Interface<LR1110>::handleDualSyncIrqLocked;
+    using LR11x0Interface<LR1110>::onDualSyncRxEndedLocked;
+    using LR11x0Interface<LR1110>::serviceDualSyncLocked;
+    using LR11x0Interface<LR1110>::startReceive;
+
+    bool tryResume() { return static_cast<RadioLibInterface *>(this)->resumeRunningReceive(); }
+
+    void setModem(uint8_t newSf, float newBw, uint16_t newPreamble = 16, uint8_t newSync = 0x2B, bool hybrid = true,
+                  bool mcFirst = false)
+    {
+        sf = newSf;
+        bw = newBw;
+        preambleLength = newPreamble;
+        syncWord = newSync;
+        const bool wasDisabled = disabled;
+        disabled = true;
+        setMeshCoreSyncFirst(mcFirst);
+        disabled = wasDisabled;
+        meshCoreHybridSync = hybrid;
+    }
+
+    void resetStateForTest()
+    {
+        rawSending = false;
+        rawTxLen = 0;
+        rxOffline = false;
+        isReceiving = false;
+        chipRecoveryFailures = 0;
+        lastChipRecoveryMs = 0;
+        dualSync.cancel();
+        dualSyncRestoreFailed = false;
+        arms = 0;
+    }
 };
+
+static TestLr1110Interface &lr1110TestInstance(RecordingHal &hal)
+{
+    static RecordingLockingHal locking(hal);
+    static auto *iface = new TestLr1110Interface(&locking);
+    return *iface;
+}
+
+static void lr1110AnswerIrq(RecordingHal &hal, uint32_t irq)
+{
+    hal.replies.erase(std::remove_if(hal.replies.begin(), hal.replies.end(),
+                                     [](const RecordingHal::Reply &r) {
+                                         return r.prefix.size() == 6 &&
+                                                std::all_of(r.prefix.begin(), r.prefix.end(), [](uint8_t b) { return b == 0; });
+                                     }),
+                      hal.replies.end());
+    hal.reply({0, 0, 0, 0, 0, 0}, 0x04,
+              {0x04, 0x04, static_cast<uint8_t>(irq >> 24), static_cast<uint8_t>(irq >> 16), static_cast<uint8_t>(irq >> 8),
+               static_cast<uint8_t>(irq)},
+              0);
+}
+
+static uint32_t lr1110Dio1IrqMask(const RecordingHal &hal)
+{
+    const auto *t = hal.last(op16(RADIOLIB_LR11X0_CMD_SET_DIO_IRQ_PARAMS));
+    if (!t || t->size() < 6)
+        return 0;
+    return (static_cast<uint32_t>((*t)[2]) << 24) | (static_cast<uint32_t>((*t)[3]) << 16) |
+           (static_cast<uint32_t>((*t)[4]) << 8) | static_cast<uint32_t>((*t)[5]);
+}
+
+static std::vector<uint8_t> lr1110SyncWrites(const RecordingHal &hal)
+{
+    std::vector<uint8_t> out;
+    const auto op = op16(RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD);
+    for (const auto &t : hal.transactions) {
+        if (t.size() == 3 && t[0] == op[0] && t[1] == op[1])
+            out.push_back(t[2]);
+    }
+    return out;
+}
 
 // A refused setup must leave the same interface ready for the next channel attempt.
 static void test_lr1110_raw_setup_failure_then_resend()
 {
     auto &hal = freshHal();
-    static RecordingLockingHal locking(hal);
-    static auto *iface = new TestLr1110Interface(&locking);
+    auto &iface = lr1110TestInstance(hal);
+    iface.resetStateForTest();
+    iface.hostDualSync = false;
+    iface.setModem(7, 62.5f);
     static PowerMon monitor;
     auto *saved = powerMon;
     const bool enabled = config.lora.tx_enabled;
@@ -36,10 +120,10 @@ static void test_lr1110_raw_setup_failure_then_resend()
         hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
         if (refused)
             hal.rejectUnless(op16(refused), [](const std::vector<uint8_t> &) { return false; }, 0x02);
-        const bool sent = static_cast<RadioInterface *>(iface)->sendRawFrame(frame, sizeof(frame));
+        const bool sent = static_cast<RadioInterface *>(&iface)->sendRawFrame(frame, sizeof(frame));
         TEST_ASSERT_EQUAL_INT(refused == 0, sent);
-        TEST_ASSERT_EQUAL_INT(sent, iface->pending());
-        TEST_ASSERT_EQUAL_UINT32(sent, iface->arms);
+        TEST_ASSERT_EQUAL_INT(sent, iface.pending());
+        TEST_ASSERT_EQUAL_UINT32(sent, iface.arms);
         TEST_ASSERT_EQUAL_UINT32(sent || refused == RADIOLIB_LR11X0_CMD_SET_TX, hal.count(op16(RADIOLIB_LR11X0_CMD_SET_TX)));
         const auto *sync = hal.first(op16(RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD));
         TEST_ASSERT_NOT_NULL(sync);
@@ -53,5 +137,184 @@ static void test_lr1110_raw_setup_failure_then_resend()
     }
     config.lora.tx_enabled = enabled;
     powerMon = saved;
+}
+
+// Re-arming RX after TX must program the expected sync word and fail closed if the chip refuses it.
+static void test_lr1110_rearm_after_tx_programs_rx_word_and_rejects_failure()
+{
+    auto &hal = freshHal();
+    auto &iface = lr1110TestInstance(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    // Dynamic dual RX enabled at SF7/BW62.5 starts at 0x2B and routes PREAMBLE_DETECTED to DIO1.
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+    lr1110AnswerIrq(hal, 0);
+    iface.startReceive();
+    TEST_ASSERT_FALSE(iface.rxOffline);
+    TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+    const auto dynWrites = lr1110SyncWrites(hal);
+    TEST_ASSERT_EQUAL_UINT32(1, dynWrites.size());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, dynWrites[0]);
+    TEST_ASSERT_TRUE((lr1110Dio1IrqMask(hal) & RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED) != 0);
+
+    // Equal preambles (SF9) preserve static priority fallback (0x1B MT-first, 0x22 MC-first) without preamble IRQ.
+    for (bool mcFirst : {false, true}) {
+        freshHal();
+        hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+        lr1110AnswerIrq(hal, 0);
+        iface.resetStateForTest();
+        iface.hostDualSync = true;
+        iface.setModem(9, 62.5f, 16, 0x2B, true, mcFirst);
+        iface.startReceive();
+        TEST_ASSERT_FALSE(iface.rxOffline);
+        TEST_ASSERT_FALSE(iface.isLrDualSyncActive());
+        const auto w = lr1110SyncWrites(hal);
+        TEST_ASSERT_EQUAL_UINT32(1, w.size());
+        TEST_ASSERT_EQUAL_UINT8(mcFirst ? 0x22 : 0x1B, w[0]);
+        TEST_ASSERT_EQUAL_UINT32(0, lr1110Dio1IrqMask(hal) & RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+    }
+
+    // Refusing SetLoRaSyncWord during startReceive() must leave RX marked offline, never armed on TX's word.
+    freshHal();
+    hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+    hal.rejectUnless(op16(RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.lastChipRecoveryMs = Time::skipZero(Time::getMillis());
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    TEST_ASSERT_TRUE(iface.rxOffline);
+    TEST_ASSERT_FALSE(iface.isLrDualSyncActive());
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR11X0_CMD_SET_RX)));
+    TEST_ASSERT_FALSE(iface.dualSync.chipSyncWordValid());
+
+    powerMon = saved;
+}
+
+// Reproduces the SF7/BW62.5 dynamic dual-RX preamble timeline (0x2B -> +40 ms 0x12 -> +62 ms 0x2B).
+static void test_lr1110_dynamic_dual_rx_preamble_timeline()
+{
+    auto &hal = freshHal();
+    auto &iface = lr1110TestInstance(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+    lr1110AnswerIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 1000;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    // Preamble detected at t=1000 us clears PREAMBLE_DETECTED and waits 40 ms.
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR11X0_CMD_CLEAR_IRQ)));
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+    TEST_ASSERT_EQUAL_UINT32(0, lr1110SyncWrites(hal).size());
+
+    // Duplicate preamble does not reset the deadline; nothing written at 40999 us.
+    iface.simNowUs = 15000;
+    iface.handleDualSyncIrqLocked();
+    iface.simNowUs = 40999;
+    lr1110AnswerIrq(hal, 0);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_EQUAL_UINT32(0, lr1110SyncWrites(hal).size());
+
+    // At 41000 us (+40 ms), switches to 0x12.
+    iface.simNowUs = 41000;
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+    TEST_ASSERT_EQUAL_UINT32(1, lr1110SyncWrites(hal).size());
+    TEST_ASSERT_EQUAL_UINT8(0x12, lr1110SyncWrites(hal)[0]);
+
+    // Before 103000 us, stays on 0x12; at 103000 us (+62 ms), restores 0x2B.
+    iface.simNowUs = 102999;
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_EQUAL_UINT32(1, lr1110SyncWrites(hal).size());
+    iface.simNowUs = 103000;
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    const auto writes = lr1110SyncWrites(hal);
+    TEST_ASSERT_EQUAL_UINT32(2, writes.size());
+    TEST_ASSERT_EQUAL_UINT8(0x12, writes[0]);
+    TEST_ASSERT_EQUAL_UINT8(0x2B, writes[1]);
+
+    powerMon = saved;
+}
+
+// Verifies valid-header handling, stale HEADER_ERR suppression, cancel on TX, and write-failure fallback.
+static void test_lr1110_dynamic_dual_rx_header_cancel_and_failure()
+{
+    auto &hal = freshHal();
+    auto &iface = lr1110TestInstance(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+    lr1110AnswerIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 0;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    // Valid header during WaitSwitch cancels switch to 0x12.
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+    iface.handleDualSyncIrqLocked();
+    iface.simNowUs = 40000;
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_SYNC_WORD_HEADER_VALID);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    TEST_ASSERT_EQUAL_UINT32(0, lr1110SyncWrites(hal).size());
+
+    // Valid header with stale HEADER_ERR during HoldAlt defers restore until RX ends.
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+    iface.handleDualSyncIrqLocked();
+    iface.simNowUs = 80000;
+    lr1110AnswerIrq(hal, 0);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+    iface.simNowUs = 142000;
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_SYNC_WORD_HEADER_VALID | RADIOLIB_LR11X0_IRQ_HEADER_ERR);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+    TEST_ASSERT_TRUE(iface.dualSync.isRestorePending());
+    iface.onDualSyncRxEndedLocked();
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, lr1110SyncWrites(hal).back());
+
+    // A rejected dynamic switch must mark RX offline instead of claiming 0x12 succeeded.
+    hal.transactions.clear();
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
+    iface.handleDualSyncIrqLocked();
+    hal.rejectUnless(op16(RADIOLIB_LR11X0_CMD_SET_LORA_SYNC_WORD), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    iface.simNowUs = 190000;
+    lr1110AnswerIrq(hal, 0);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.rxOffline);
+    TEST_ASSERT_TRUE(iface.dualSyncRestoreFailed);
+    TEST_ASSERT_FALSE(iface.tryResume());
+    TEST_ASSERT_FALSE(iface.dualSync.chipSyncWordValid());
+
+    powerMon = saved;
+}
+
+static void runLr1110InterfaceTests()
+{
+    RUN_TEST(test_lr1110_raw_setup_failure_then_resend);
+    RUN_TEST(test_lr1110_rearm_after_tx_programs_rx_word_and_rejects_failure);
+    RUN_TEST(test_lr1110_dynamic_dual_rx_preamble_timeline);
+    RUN_TEST(test_lr1110_dynamic_dual_rx_header_cancel_and_failure);
 }
 #endif

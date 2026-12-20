@@ -319,10 +319,13 @@ static void formatInfo(const RadioLibInterface &radio, char *reply, size_t reply
              (unsigned)relay.getFloodMax(), (unsigned)relay.getFloodMaxUnscoped(), (unsigned)relay.getFloodMaxAdvert());
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
     used = strlen(reply);
-    if (radio.isMeshCoreHybridSync())
-        snprintf(reply + used, replyLen - used, ", sync 0x%02X/0x12", (unsigned)radio.meshCoreHybridRxWord());
-    else
+    if (!radio.isMeshCoreHybridSync())
         snprintf(reply + used, replyLen - used, ", hybrid sync OFF");
+    else if (radio.isLrDualSyncActive())
+        snprintf(reply + used, replyLen - used, ", sync dynamic 0x2B->0x12 (fallback 0x%02X)",
+                 (unsigned)radio.meshCoreHybridRxWord());
+    else
+        snprintf(reply + used, replyLen - used, ", sync 0x%02X/0x12", (unsigned)radio.meshCoreHybridRxWord());
 #endif
 }
 
@@ -1007,6 +1010,9 @@ static void formatHybridState(const RadioLibInterface &radio, char *reply, size_
         snprintf(reply, replyLen, "MESHTACORE: hybrid sync OFF (Meshtastic only)");
     else if (!radio.hasMeshCoreSyncPriority())
         snprintf(reply, replyLen, "MESHTACORE: hybrid sync ON (Meshtastic and MeshCore heard)");
+    else if (radio.isLrDualSyncActive())
+        snprintf(reply, replyLen, "MESHTACORE: hybrid sync ON, dynamic 0x2B->0x12 (%s first 0x%02X fallback for equal preambles)",
+                 radio.isMeshCoreSyncFirst() ? "MeshCore" : "Meshtastic", (unsigned)radio.meshCoreHybridRxWord());
     else
         snprintf(reply, replyLen, "MESHTACORE: hybrid sync ON, %s first (0x%02X): strong %s frames may be lost",
                  radio.isMeshCoreSyncFirst() ? "MeshCore" : "Meshtastic", (unsigned)radio.meshCoreHybridRxWord(),
