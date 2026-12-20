@@ -104,7 +104,7 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /**
      *  We override to turn on transmitter power as needed.
      */
-    virtual void configHardwareForSend() override;
+    virtual int16_t configHardwareForSend() override;
 
     /**
      * Add SNR data to received messages

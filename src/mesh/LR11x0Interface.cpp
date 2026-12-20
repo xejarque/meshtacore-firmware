@@ -682,7 +682,7 @@ template <typename T> int16_t LR11x0Interface<T>::setRxSyncWord()
     return err;
 }
 
-template <typename T> void LR11x0Interface<T>::configHardwareForSend()
+template <typename T> int16_t LR11x0Interface<T>::configHardwareForSend()
 {
     rxArmedContinuous = false; // the transmission takes the chip out of RX
 #ifdef MESHTASTIC_RX_READOUT_TASK
@@ -693,19 +693,24 @@ template <typename T> void LR11x0Interface<T>::configHardwareForSend()
     // RX runs on the hybrid sync word; each protocol must go out on its own. Already in standby here (startSend()).
     if (!altModemActive()) {
         const uint8_t txWord = isRawSending() ? meshCoreSyncWord : syncWord;
-        const int16_t err = lora.setSyncWord(txWord);
-        if (err != RADIOLIB_ERR_NONE)
+        const int16_t err = checkedTxCommand(lora.setSyncWord(txWord));
+        if (err != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR11x0 setSyncWord 0x%02x %s%d", txWord, radioLibErr, err);
+            return err;
+        }
     }
 #endif
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     // MeshCore listens for a longer preamble at low SF (RadioLibWrapper::preambleLengthForSF: 32 at SF<=8, else 16).
     // startReceive() always puts ours back.
     const uint16_t meshCorePreamble = sf <= 8 ? 32 : 16;
-    if (!altModemActive() && isRawSending() && meshCorePreamble != preambleLength)
-        lora.setPreambleLength(meshCorePreamble);
+    if (!altModemActive() && isRawSending() && meshCorePreamble != preambleLength) {
+        const int16_t err = checkedTxCommand(lora.setPreambleLength(meshCorePreamble));
+        if (err != RADIOLIB_ERR_NONE)
+            return err;
+    }
 #endif
-    RadioLibInterface::configHardwareForSend();
+    return RadioLibInterface::configHardwareForSend();
 }
 
 // For power draw measurements, helpful to force radio to stay sleeping

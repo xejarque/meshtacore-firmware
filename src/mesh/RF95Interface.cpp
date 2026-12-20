@@ -397,11 +397,11 @@ void RF95Interface::setStandby()
 
 /** We override to turn on transmitter power as needed.
  */
-void RF95Interface::configHardwareForSend()
+int16_t RF95Interface::configHardwareForSend()
 {
     setTransmitEnable(true);
 
-    RadioLibInterface::configHardwareForSend();
+    return RadioLibInterface::configHardwareForSend();
 }
 
 void RF95Interface::startReceive()

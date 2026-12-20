@@ -12,6 +12,7 @@
 // the verdict itself so a refusal cannot fail the next command: a Mesh-Tracker X1 failed init() that way and booted
 // with no radio interface.
 
+#include "PowerMon.h"
 #include "RecordingHal.h"
 #include "TestUtil.h"
 #include "lr2021_tests.h"
@@ -60,6 +61,10 @@ class TestLr2021Interface : public LR2021Interface
     {
     }
 
+    unsigned irqArms = 0;
+    void setRadioIsr(void (*)()) override { ++irqArms; }
+    bool rawPending() const { return isRawSending() || rawTxLen != 0; }
+
     using LR20x0Interface<LR2021Radio>::applyRegulator;
     using LR20x0Interface<LR2021Radio>::isChannelActive;
     using LR20x0Interface<LR2021Radio>::launchTransmit;
@@ -99,6 +104,40 @@ static TestLr2021Interface &lr20x0Interface(RecordingHal &hal)
     hal.transactions.clear();
     return *iface;
 }
+
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+static void checkRawRefusal(uint16_t command, unsigned launches)
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    hal.rejectUnless(op16(command), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    const uint8_t frame[] = {1, 2, 3, 4};
+    PowerMon monitor;
+    auto *saved = powerMon;
+    const bool enabled = config.lora.tx_enabled;
+    powerMon = &monitor;
+    config.lora.tx_enabled = true;
+    iface.irqArms = 0;
+    const bool sent = static_cast<RadioInterface &>(iface).sendRawFrame(frame, sizeof(frame));
+    config.lora.tx_enabled = enabled;
+    powerMon = saved;
+    TEST_ASSERT_FALSE(sent);
+    TEST_ASSERT_FALSE(iface.rawPending());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(command)));
+    TEST_ASSERT_EQUAL_UINT32(launches, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
+    TEST_ASSERT_EQUAL_UINT32(0, iface.irqArms);
+}
+
+static void test_raw_refused_sync_does_not_launch()
+{
+    checkRawRefusal(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD, 0);
+}
+
+static void test_raw_refused_tx_does_not_arm_irq()
+{
+    checkRawRefusal(RADIOLIB_LR2021_CMD_SET_TX, 1);
+}
+#endif
 
 // The exit byte the interface sends is one the chip takes, and the CAD it asks for actually starts.
 static void test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts()
@@ -216,6 +255,10 @@ static void test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself()
 
 static void runLr20x0InterfaceTests()
 {
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+    RUN_TEST(test_raw_refused_sync_does_not_launch);
+    RUN_TEST(test_raw_refused_tx_does_not_arm_irq);
+#endif
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);
     RUN_TEST(test_lr20x0_isChannelActive_reports_cad_done_free);

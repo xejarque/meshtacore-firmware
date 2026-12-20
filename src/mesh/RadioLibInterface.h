@@ -911,8 +911,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool receiveDetected(uint16_t irq, unsigned long syncWordHeaderValidFlag, unsigned long preambleDetectedFlag);
 
     /** Do any hardware setup needed on entry into send configuration for the radio.
-     * Subclasses can customize, but must also call this base method */
-    virtual void configHardwareForSend();
+     * Call the base method on success. A setup error must prevent launch. */
+    virtual int16_t configHardwareForSend();
+    int16_t checkedTxCommand(int16_t res);
 
     /** Put radioBuffer's first numbytes on air; a subclass may launch a payload it staged during the scan */
     virtual int16_t launchTransmit(size_t numbytes);
