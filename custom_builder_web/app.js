@@ -525,14 +525,14 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // A board with no network of its own can only reach MQTT through the phone, and has no WiFi
-  // config at all. The selector marks those groups with data-networking="0".
+  // config at all. The selector marks those options or groups with data-networking="0".
   let proxyAutoSet = false;
 
   function boardHasNetworking() {
     if (!boardTarget || boardTarget.value === "custom") return true;
     const opt = boardTarget.selectedOptions && boardTarget.selectedOptions[0];
     const group = opt && opt.parentElement;
-    return !(group && group.dataset && group.dataset.networking === "0");
+    return ![opt, group].some((el) => el?.dataset?.networking === "0");
   }
 
   function applyBoardCapabilities() {
