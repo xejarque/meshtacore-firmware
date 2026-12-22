@@ -401,28 +401,23 @@ document.addEventListener("DOMContentLoaded", () => {
       if (muteNoticeMeshcoreRelay)
         muteNoticeMeshcoreRelay.style.display = "block";
     } else {
-      if (nexusBaseTexts) {
+      // Only what CLIENT_MUTE locked gets restored: otherwise the user's current choice would be overwritten.
+      if (nexusBaseTexts?.disabled) {
         nexusBaseTexts.disabled = false;
         nexusBaseTexts.checked =
           prevBaseTexts !== undefined ? prevBaseTexts : true;
       }
       if (muteNoticeBaseTexts) muteNoticeBaseTexts.style.display = "none";
 
-      if (rebroadcastMode) {
+      if (rebroadcastMode?.disabled) {
         rebroadcastMode.disabled = false;
-        rebroadcastMode.value =
-          prevRebroadcast && prevRebroadcast !== "NONE"
-            ? prevRebroadcast
-            : "ALL";
+        rebroadcastMode.value = prevRebroadcast;
       }
       if (muteNoticeRebroadcast) muteNoticeRebroadcast.style.display = "none";
 
-      if (meshcoreRelayMode) {
+      if (meshcoreRelayMode?.disabled) {
         meshcoreRelayMode.disabled = false;
-        meshcoreRelayMode.value =
-          prevMeshcoreRelay && prevMeshcoreRelay !== "OFF"
-            ? prevMeshcoreRelay
-            : "AUTO";
+        meshcoreRelayMode.value = prevMeshcoreRelay;
       }
       if (muteNoticeMeshcoreRelay)
         muteNoticeMeshcoreRelay.style.display = "none";
@@ -475,7 +470,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     // The board never changes the profile or the role: a screenless board can be a Companion too.
     chosenBoard = boardTarget.value;
-    updatePresetUI();
+    applyBoardAndDriver();
   });
 
   // Preset Selector Logic (Companion, Client Base, Router)
@@ -493,12 +488,25 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Writes the build target derived from the chosen board, the profile's screen and the radio driver.
   function syncBoard(profileHasScreen) {
+    const wasScreenless = NodeProfiles.isScreenlessBoard(boardTarget.value);
     boardTarget.value = NodeProfiles.resolveBoard(chosenBoard, {
       hasScreen: profileHasScreen,
       radioDriver: solarRadioDriver ? solarRadioDriver.value : "sx1262",
     });
+    if (!hasScreen) return;
+    // A screenless board has no screen whatever the profile says (a Companion can run on it).
+    if (NodeProfiles.isScreenlessBoard(boardTarget.value))
+      hasScreen.checked = false;
+    else if (wasScreenless) hasScreen.checked = profileHasScreen;
   }
 
+  // A new board or driver only moves the build target: what the user already chose stays as it is.
+  function applyBoardAndDriver() {
+    syncBoard(NodeProfiles.getProfile(selectedProfileId()).hasScreen);
+    applyBoardCapabilities();
+  }
+
+  // A new profile resets the settings it owns to its defaults.
   function updatePresetUI() {
     const profile = NodeProfiles.getProfile(selectedProfileId());
 
@@ -519,13 +527,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (solarIncludeGps) solarIncludeGps.value = profile.includeGps;
     if (gpsMode) gpsMode.value = profile.gpsMode;
 
-    syncBoard(profile.hasScreen);
-    // A screenless board has no screen whatever the profile says (a Companion can run on it).
-    if (hasScreen && NodeProfiles.isScreenlessBoard(boardTarget.value))
-      hasScreen.checked = false;
-
-    applyBoardCapabilities();
-    if (typeof updateLivePreview === "function") updateLivePreview();
+    applyBoardAndDriver();
   }
 
   // A board with no network of its own can only reach MQTT through the phone, and has no WiFi
@@ -593,7 +595,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (solarRadioDriver) {
     // The driver changes the board only through the profile logic, never on its own.
-    solarRadioDriver.addEventListener("change", updatePresetUI);
+    solarRadioDriver.addEventListener("change", applyBoardAndDriver);
   }
 
   // Toggle Custom Master Key input

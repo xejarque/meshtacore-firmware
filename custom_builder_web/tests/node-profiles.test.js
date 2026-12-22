@@ -39,7 +39,10 @@ test("only Router (id solar_repeater) may run the ROUTER role", () => {
 
 test("Companion with screen and GPS adds no build flags", () => {
   assert.deepEqual(
-    NodeProfiles.buildFlags("companion", { hasScreen: true, includeGps: "yes" }),
+    NodeProfiles.buildFlags("companion", {
+      hasScreen: true,
+      includeGps: "yes",
+    }),
     [],
   );
 });
