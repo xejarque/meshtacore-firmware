@@ -35,7 +35,7 @@ const form = (over = {}) => ({
 // No manifest/nexusOptions: only the form-to-prefs logic is under test.
 const ctx = (channels = []) => ({ channels });
 
-test("only the solar repeater profile asks the firmware to allow ROUTER", () => {
+test("only the Router profile (id solar_repeater) asks the firmware to allow ROUTER", () => {
   const solar = buildUserPrefs(
     form({ node_preset: "solar_repeater", device_role: "ROUTER" }),
     ctx(),
@@ -47,6 +47,9 @@ test("only the solar repeater profile asks the firmware to allow ROUTER", () => 
   );
   for (const over of [
     { node_preset: "companion", device_role: "ROUTER" },
+    { node_preset: "client_base", device_role: "ROUTER" },
+    { node_preset: "client_base", device_role: "CLIENT_BASE" },
+    { node_preset: "companion", device_role: "CLIENT_MUTE" },
     { node_preset: "solar_repeater", device_role: "CLIENT" },
     { node_preset: "companion", device_role: "CLIENT" },
   ])

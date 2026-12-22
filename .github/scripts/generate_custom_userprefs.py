@@ -98,7 +98,7 @@ def router_role_warning(prefs: dict):
     ):
         return (
             "ROUTER role requested without USERPREFS_ALLOW_ROUTER_ROLE: the firmware will fall back to CLIENT. "
-            "The web builder adds the flag for the solar repeater profile."
+            "The web builder adds the flag for the Router profile (id solar_repeater)."
         )
     return None
 
