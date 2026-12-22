@@ -1585,7 +1585,11 @@ void RadioLibInterface::rxReadoutTaskMain(void *arg)
 {
     auto *self = static_cast<RadioLibInterface *>(arg);
     for (;;) {
-        const TickType_t waitTicks = self->dualSyncWaitTicks();
+        TickType_t waitTicks;
+        {
+            RadioSequence seq(self);
+            waitTicks = self->dualSyncWaitTicks();
+        }
         const uint32_t notified = ulTaskNotifyTake(pdTRUE, waitTicks);
         if (self->rxRearmFromTaskPending) {
             self->rxRearmFromTaskPending = false;
@@ -1619,8 +1623,8 @@ void RadioLibInterface::readOutFromTask()
             // the open handoff to checkCadHandoffTimeout().
             iface->clearIrq(cadHandoffRxErrorIrqs);
         }
-        handleDualSyncIrqLocked();
-        return; // otherwise an edge for a frame already taken
+        if (!dualSyncFrameReadyLocked())
+            return;
     }
     const size_t len = iface->getPacketLength();
     const uint8_t head = rxRingHead;

@@ -25,6 +25,7 @@ class TestLr1110Interface : public LR1110Interface
     using LR11x0Interface<LR1110>::dualSync;
     using LR11x0Interface<LR1110>::dualSyncRestoreFailed;
     using LR11x0Interface<LR1110>::handleDualSyncIrqLocked;
+    using LR11x0Interface<LR1110>::dualSyncFrameReadyLocked;
     using LR11x0Interface<LR1110>::onDualSyncRxEndedLocked;
     using LR11x0Interface<LR1110>::serviceDualSyncLocked;
     using LR11x0Interface<LR1110>::startReceive;
@@ -66,7 +67,7 @@ static TestLr1110Interface &lr1110TestInstance(RecordingHal &hal)
     return *iface;
 }
 
-static void lr1110AnswerIrq(RecordingHal &hal, uint32_t irq)
+static void lr1110AnswerIrq(RecordingHal &hal, uint32_t irq, uint8_t mode = 0x04)
 {
     hal.replies.erase(std::remove_if(hal.replies.begin(), hal.replies.end(),
                                      [](const RecordingHal::Reply &r) {
@@ -75,7 +76,7 @@ static void lr1110AnswerIrq(RecordingHal &hal, uint32_t irq)
                                      }),
                       hal.replies.end());
     hal.reply({0, 0, 0, 0, 0, 0}, 0x04,
-              {0x04, 0x04, static_cast<uint8_t>(irq >> 24), static_cast<uint8_t>(irq >> 16), static_cast<uint8_t>(irq >> 8),
+              {0x04, mode, static_cast<uint8_t>(irq >> 24), static_cast<uint8_t>(irq >> 16), static_cast<uint8_t>(irq >> 8),
                static_cast<uint8_t>(irq)},
               0);
 }
@@ -215,9 +216,18 @@ static void test_lr1110_dynamic_dual_rx_preamble_timeline()
     hal.transactions.clear();
 
     // Preamble detected at t=1000 us clears PREAMBLE_DETECTED and waits 40 ms.
+    // RX_DONE joined PREAMBLE after the readout task's first negative check. Consume it on the same wake.
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR11X0_IRQ_RX_DONE);
+    TEST_ASSERT_TRUE(iface.dualSyncFrameReadyLocked());
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    hal.transactions.clear();
+
     lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED);
-    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_FALSE(iface.dualSyncFrameReadyLocked());
     TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR11X0_CMD_CLEAR_IRQ)));
+    // The radio thread resumes frame A after the readout task has already seen frame B's preamble.
+    lr1110AnswerIrq(hal, 0, RADIOLIB_LR11X0_STAT_2_MODE_RX);
+    TEST_ASSERT_TRUE(iface.tryResume());
     TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
     TEST_ASSERT_EQUAL_UINT32(0, lr1110SyncWrites(hal).size());
 

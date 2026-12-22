@@ -922,20 +922,7 @@ template <typename T> bool LR11x0Interface<T>::resumeRunningReceive()
         dualSync.cancel();
         return false;
     }
-    if (dualSync.isEnabled()) {
-        const LrDualSync::Action action = dualSync.beginRxEnd(true);
-        if (action.type != LrDualSync::ActionType::None) {
-            const bool ok = writeDualSyncWord(action.syncWord) == RADIOLIB_ERR_NONE;
-            dualSync.completeAction(action, ok, dualSyncNowUs());
-            if (!ok) {
-                dualSyncRestoreFailed = true;
-                rxArmedContinuous = false;
-                return false;
-            }
-        }
-    }
-    // No flag clearing here: whoever gave up on a frame unread dropped its flags (clearReadIrqs()), and readData()
-    // drops them for a frame it read, so a latched RX_DONE now is the next frame's.
+    // Readout already ended the captured frame. Any active sync window or latched RX_DONE belongs to the next frame.
     activeReceiveStart = 0; // the frame it timed is done; a preamble now is the next one
     RadioLibInterface::startReceive();
     enableInterrupt(isrRxLevel0);

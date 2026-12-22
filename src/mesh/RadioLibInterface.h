@@ -1126,6 +1126,14 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** LR dynamic dual-RX hooks driven by the readout task under RadioSequence; no-op on other radios. */
     virtual uint32_t dualSyncWaitUs() const { return UINT32_MAX; }
     virtual void handleDualSyncIrqLocked() {}
+    bool dualSyncFrameReadyLocked()
+    {
+        if (!isLrDualSyncActive())
+            return false;
+        handleDualSyncIrqLocked();
+        // RX_DONE can join a high PREAMBLE line before its selective clear, producing no second edge.
+        return iface->checkIrq(RADIOLIB_IRQ_RX_DONE) == 1;
+    }
     virtual void onDualSyncRxEndedLocked() {}
     virtual void serviceDualSyncLocked() {}
 

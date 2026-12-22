@@ -75,6 +75,7 @@ class TestLr2021Interface : public LR2021Interface
     using LR20x0Interface<LR2021Radio>::dualSync;
     using LR20x0Interface<LR2021Radio>::dualSyncRestoreFailed;
     using LR20x0Interface<LR2021Radio>::handleDualSyncIrqLocked;
+    using LR20x0Interface<LR2021Radio>::dualSyncFrameReadyLocked;
     using LR20x0Interface<LR2021Radio>::isChannelActive;
     using LR20x0Interface<LR2021Radio>::launchTransmit;
     using LR20x0Interface<LR2021Radio>::onDualSyncRxEndedLocked;
@@ -287,9 +288,20 @@ static void test_lr20x0_dynamic_dual_rx_timeline_and_failure()
     iface.startReceive();
     hal.transactions.clear();
 
+    // RX_DONE joined PREAMBLE after the readout task's first negative check. Consume it on the same wake.
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR2021_IRQ_RX_DONE);
+    TEST_ASSERT_TRUE(iface.dualSyncFrameReadyLocked());
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    hal.transactions.clear();
+
     lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
-    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_FALSE(iface.dualSyncFrameReadyLocked());
     TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+    // The radio thread resumes frame A after the readout task has already seen frame B's preamble.
+    lr2021AnswerStatusIrq(hal, 0);
+    hal.reply({0, 0}, 0x04, {0x04, 0x04}, 0);
+    TEST_ASSERT_TRUE(iface.tryResume());
+    hal.replies.pop_back();
     TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
 
     iface.simNowUs = 40999;
