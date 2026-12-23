@@ -30,6 +30,10 @@
 #include "platform/nrf52/NexusExtStorage.h" // guards itself: ARCH_NRF52 is not defined yet this early
 #include "modules/NexusModule.h"
 #include "modules/NexusTeleDia.h"
+#if HAS_POWERBANK
+#include "graphics/draw/PowerBankPage.h"
+#include "power/PowerBank.h"
+#endif
 #include "modules/NexusOxiBackupCommand.h"
 // Decaf-split (Nexus-28006): NexusModule_private.h is only present
 // in private builds. Gate the include so public builds compile cleanly
