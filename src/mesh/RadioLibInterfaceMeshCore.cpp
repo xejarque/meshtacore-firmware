@@ -258,6 +258,19 @@ static bool saveMeshCoreConfigImage(const MeshCoreConfig &settings)
 
 static const char *meshCoreRegionsPath = "/prefs/meshcore_regions.bin";
 
+#if defined(USERPREFS_MESHCORE_REGIONS_DEF) && defined(MTC_BUILDER_PREFS)
+static bool meshCoreFileExists(const char *path)
+{
+#ifdef FSCom
+    concurrency::LockGuard g(spiLock);
+    return FSCom.exists(path);
+#else
+    (void)path;
+    return false;
+#endif
+}
+#endif
+
 static bool loadMeshCoreRegionsData(MeshCoreRegionMap &map)
 {
 #ifdef FSCom
@@ -565,8 +578,18 @@ void RadioLibInterface::reloadMeshCoreConfig()
 {
     reloadMeshCoreRegions();
     MeshCoreConfig loaded;
-    if (loadMeshCoreConfigImage(&loaded) != MeshCoreConfigFile::Valid) {
+    const MeshCoreConfigFile found = loadMeshCoreConfigImage(&loaded);
+    if (found != MeshCoreConfigFile::Valid) {
         applyFactoryUserPrefs(meshCoreConfig);
+#ifdef MTC_BUILDER_PREFS
+        // Stored now, or an update to a firmware built without these settings would lose them.
+        if (found == MeshCoreConfigFile::Missing) {
+            MeshCoreConfig baked;
+            applyFactoryUserPrefs(baked);
+            if (!saveMeshCoreConfigImage(baked))
+                LOG_WARN("MeshCore config: could not store the build settings");
+        }
+#endif
 #ifdef USERPREFS_MESHCORE_RELAY_MODE
         meshCoreRepeater.setRelayMode(meshCoreConfig.relay);
 #endif
@@ -640,6 +663,10 @@ bool RadioLibInterface::reloadMeshCoreRegions()
         meshCoreRepeater.getRegionMap().setDefaultRegion(def);
 #endif
     LOG_INFO("MeshCore regions: factory defaults installed (%d regions)", meshCoreRepeater.getRegionMap().getCount());
+#ifdef MTC_BUILDER_PREFS
+    if (!meshCoreFileExists(meshCoreRegionsPath))
+        saveMeshCoreRegions();
+#endif
     return true;
 #endif
     return false;

@@ -91,4 +91,5 @@ test_traffic_management	writes=config.proto,module.proto,device.proto,channels.p
 test_transmit_history	writes=transmit_history.dat	persistence round-trip: what it asserts is that retransmission state survives a save/load
 test_transparent_mode	writes=config.proto,module.proto,device.proto,channels.proto,nodes.proto,warm.dat,config.proto.bak	the ingress harness builds a NodeDB (isToUs needs nodeDB->getNodeNum()), whose constructor persists a default set when the prefs directory is empty; the warm store checkpoints warm.dat; loading a good config also writes its backup copy
 test_warm_store	writes=warm.dat	persistence round-trip of the warm-tier snapshot, which is the tier's whole contract
+test_nexus_vault	writes=config.proto,module.proto,device.proto,channels.proto,nodes.proto,config.proto.bak,nexus_rescue.bin	the first-vault tests build a NexusModule over a NodeDB, whose constructors persist a default set and the rescue copy
 test_oxi_backup	writes=config.proto,module.proto,device.proto,channels.proto,nodes.proto,config.proto.bak	the restore tests need a NodeDB, whose constructor persists a default set, and save a rescue copy to restore over

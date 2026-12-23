@@ -178,6 +178,11 @@ public:
     // Build-time starting values (USERPREFS_NEXUS_*, NexusUserPrefs.cpp). Only for a device with no vault: a saved vault
     // is the operator's choice and wins. Runs before applyZeroHopRoleDefaults so the role defaults add to it.
     void applyFactoryUserPrefs();
+    // Stores the live settings as the first vault, so they outlive an update to a firmware that does not carry them.
+    // False, and nothing written, when /nexus.bin exists, readable or not.
+    bool persistFirstVault();
+    // Copies the build's master keys to free secondary slots, once per set of keys: one revoked later stays revoked.
+    bool adoptMasterKeysOnce();
     // /mtc PPING (NexusCommands.cpp): the Meshtastic public ping. Independent from /mtc MESHCORE PPING, which only
     // switches the MeshCore channels; both share the reporting settings through applyPpingSetting, but each keeps its own
     // header mode (meshcore picks which one HEADER acts on).

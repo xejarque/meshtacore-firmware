@@ -413,6 +413,10 @@ NexusModule::NexusModule()
     // The module framework never calls MeshModule::setup(), so the init-time side effects (unexpected-reboot counter,
     // STATION_G3 PA/LNA boot detect) run from here, after loadVault().
     initOnce();
+#ifdef MTC_BUILDER_PREFS
+    if (!persistFirstVault())
+        adoptMasterKeysOnce();
+#endif
 }
 
 NexusModule::~NexusModule() {
@@ -1019,8 +1023,10 @@ void NexusModule::updateTargetStats(const meshtastic_MeshPacket &mp) {
 }
 
 
-bool NexusModule::checkMasterKeys(const uint8_t *senderPubKey) {
-    static const uint8_t* masterKeys[] = {
+/// The NEXUS_MASTER_KEY_* keys compiled into this build.
+static const uint8_t *const *buildMasterKeys(int &numKeys)
+{
+    static const uint8_t *masterKeys[] = {
 #ifdef NEXUS_MASTER_KEY_1
         (const uint8_t[])NEXUS_MASTER_KEY_1,
 #endif
@@ -1034,8 +1040,64 @@ bool NexusModule::checkMasterKeys(const uint8_t *senderPubKey) {
         (const uint8_t[])NEXUS_MASTER_KEY_4,
 #endif
     };
+    numKeys = sizeof(masterKeys) / sizeof(masterKeys[0]);
+    return masterKeys;
+}
 
-    const int numKeys = sizeof(masterKeys) / sizeof(masterKeys[0]);
+bool NexusModule::persistFirstVault()
+{
+#ifdef FSCom
+    {
+        concurrency::LockGuard guard(spiLock);
+        if (FSCom.exists("/nexus.bin"))
+            return false;
+    }
+    LOG_INFO("MTC: storing the build settings in the vault");
+    int numKeys = 0;
+    buildMasterKeys(numKeys);
+    return numKeys ? adoptMasterKeysOnce() : saveVault();
+#else
+    return false;
+#endif
+}
+
+bool NexusModule::adoptMasterKeysOnce()
+{
+#ifdef FSCom
+    static constexpr const char *MARK_FILE = "/prefs/mtc_master";
+    int numKeys = 0;
+    const uint8_t *const *masterKeys = buildMasterKeys(numKeys);
+    if (!numKeys)
+        return false;
+    uint32_t mark = 0, stored = 0;
+    for (int i = 0; i < numKeys; i++)
+        mark = mark * 31 + crc32Buffer(masterKeys[i], 32);
+    bool vaultUnreadable;
+    {
+        concurrency::LockGuard guard(spiLock);
+        vaultUnreadable = vaultVersionLoaded == 0 && FSCom.exists("/nexus.bin");
+        File f = FSCom.open(MARK_FILE, FILE_O_READ);
+        if (f) {
+            f.read(reinterpret_cast<uint8_t *>(&stored), sizeof(stored));
+            f.close();
+        }
+    }
+    if (stored == mark || vaultUnreadable)
+        return false;
+    nexus::adoptKeys(nexus_secondary_keys, masterKeys, numKeys);
+    if (!saveVault())
+        return false;
+    SafeFile out(MARK_FILE, true);
+    out.write(reinterpret_cast<const uint8_t *>(&mark), sizeof(mark));
+    return out.close();
+#else
+    return false;
+#endif
+}
+
+bool NexusModule::checkMasterKeys(const uint8_t *senderPubKey) {
+    int numKeys = 0;
+    const uint8_t *const *masterKeys = buildMasterKeys(numKeys);
     // Nexus-28006 (2026-09-16) — code review 1C fix.
     // Previously: if (numKeys == 0) return false;
     //

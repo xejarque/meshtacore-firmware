@@ -1007,6 +1007,10 @@ an area is taken as empty and formatted, so on a chip that another firmware used
 
 The builder (and `userPrefs.jsonc`) can set the starting value of settings that are otherwise runtime-only. They apply only to a
 device with **no vault** (first boot, factory reset): a vault saved with `/mtc SAVE` is the operator's choice and always wins.
+
+A firmware made with the web builder stores these values, and the MeshCore ones, on its first boot, with its master keys in the
+free `SKEY` slots. They survive reboots and an update to any later firmware, the stock one included. To apply a new set of builder
+values to a node that already has a vault, build with the clean install option, which wipes the node.
 Out-of-range values are ignored by the firmware and dropped by `generate_custom_userprefs.py` (warning in the CI log).
 The single source is `custom_builder_web/options.manifest.json`; the code is `NexusModule::applyFactoryUserPrefs()`
 (`src/modules/NexusUserPrefs.cpp`) and, for MeshCore, `RadioLibInterface::reloadMeshCoreConfig()`.
