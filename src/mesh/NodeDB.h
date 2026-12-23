@@ -843,13 +843,9 @@ class NodeDB
     /// rewrites the store once when something changed (never while storage locked).
     void nodeDBSelfCare();
 
-#if WARM_NODE_COUNT > 0
-    /// A database from a larger-cap build (e.g. the pre-fork 150-node nRF52 store)
-    /// can exceed MAX_NUM_NODES on load. Rank the hot store, demote the oldest
-    /// overflow into the warm tier preserving {num, last_heard, public_key} so PKI
-    /// DMs survive instead of dropping on truncation.
+    /// A database from a larger-cap build can exceed MAX_NUM_NODES on load: keep protected and recent nodes, and hand
+    /// the rest to the warm tier where there is one.
     void demoteOldestHotNodesToWarm();
-#endif
 
     /// Reinit device state from scratch (not loading from disk)
     void installDefaultDeviceState(), installDefaultNodeDatabase(), installDefaultChannels(),
