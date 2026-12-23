@@ -582,6 +582,8 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
         delay(10); // same TCXO settle window as init()
 
         rxArmedContinuous = false; // begin() resets the chip
+        dualSync.cancel();
+        dualSyncRestoreFailed = false;
         int res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
         if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
             LOG_WARN("LR20x0 band-hop begin SPI_CMD_FAILED, retrying");
@@ -740,6 +742,8 @@ template <typename T> int16_t LR20x0Interface<T>::trySetStandby()
     isReceiving = false; // If we were receiving, not any more
     activeReceiveStart = 0;
     rxArmedContinuous = false;
+    dualSync.cancel();
+    dualSyncRestoreFailed = false;
     disableInterrupt();
     completeSending(); // If we were sending, not anymore
     RadioLibInterface::setStandby();
@@ -783,27 +787,137 @@ template <typename T> void LR20x0Interface<T>::addReceiveMetadata(meshtastic_Mes
     mp->rx_frequency_error = readFrequencyError();
 }
 
+template <typename T> LrDualSync::Config LR20x0Interface<T>::computeDualSyncConfig() const
+{
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+    const bool hybridOn = meshCoreHybridSync && dualSyncSupportedByHost();
+    return LrDualSync::computeConfig(hybridOn, altModemActive(), syncWord, meshCoreSyncWord, preambleLength, sf,
+                                     LrDualSync::bwKhzToHz(bw));
+#else
+    return {};
+#endif
+}
+
+template <typename T> uint32_t LR20x0Interface<T>::rxIrqMask() const
+{
+    return RADIOLIB_IRQ_RX_DEFAULT_MASK | (dualSync.isEnabled() ? (1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED) : 0UL);
+}
+
+template <typename T> LrDualSync::IrqFlags LR20x0Interface<T>::readDualSyncIrqFlags()
+{
+    const uint32_t raw = lora.getIrqFlags();
+    const bool preamble = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED)) != 0;
+    const bool headerValid = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_HEADER_VALID)) != 0;
+    const bool headerErr = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_HEADER_ERR)) != 0;
+    const bool rxDone = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_RX_DONE)) != 0;
+    const bool crcErr = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_CRC_ERR)) != 0;
+    const bool timeout = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_TIMEOUT)) != 0;
+    // HEADER_ERR never reaches the IRQ line, so beside a new preamble it is left over from an earlier frame.
+    const bool staleHeaderErr = headerErr && preamble && !headerValid && !rxDone && !crcErr && !timeout;
+    if (staleHeaderErr)
+        lora.clearIrq(1UL << RADIOLIB_IRQ_HEADER_ERR);
+    // A stale HEADER_ERR can also stay latched beside a fresh HEADER_VALID on LR20x0.
+    return {preamble, headerValid, rxDone || crcErr || timeout || (headerErr && !headerValid && !staleHeaderErr)};
+}
+
+template <typename T> int16_t LR20x0Interface<T>::writeDualSyncWord(uint8_t word)
+{
+    const int16_t err = checkedTxCommand(lora.setSyncWord(word));
+    if (err != RADIOLIB_ERR_NONE)
+        LOG_ERROR("LR20x0 dual sync setSyncWord 0x%02x %s%d", word, radioLibErr, err);
+    return err;
+}
+
+template <typename T> void LR20x0Interface<T>::failDualSyncWrite()
+{
+    dualSyncRestoreFailed = true;
+    rxArmedContinuous = false;
+    rxOffline = true;
+    // One protocol is deaf until RX restarts: do it now, not at the next maintenance tick
+    notifyReadout();
+}
+
+template <typename T> uint32_t LR20x0Interface<T>::dualSyncWaitUs() const
+{
+    if (!rxArmedContinuous || !dualSync.isActive() || dualSync.isRestorePending())
+        return UINT32_MAX;
+    return dualSync.remainingUs(dualSyncNowUs());
+}
+
+template <typename T> void LR20x0Interface<T>::handleDualSyncIrqLocked()
+{
+    if (!rxArmedContinuous || !dualSync.isEnabled())
+        return;
+    const uint32_t nowUs = dualSyncNowUs();
+    const LrDualSync::IrqFlags irq = readDualSyncIrqFlags();
+    if (irq.preamble)
+        lora.clearIrq(1UL << RADIOLIB_IRQ_PREAMBLE_DETECTED);
+    if (irq.terminal) {
+        onDualSyncRxEndedLocked();
+        return;
+    }
+    dualSync.onIrq(irq, nowUs);
+    const LrDualSync::Action action = dualSync.takeDueAction(nowUs, irq);
+    if (action.type != LrDualSync::ActionType::None) {
+        const bool ok = writeDualSyncWord(action.syncWord) == RADIOLIB_ERR_NONE;
+        dualSync.completeAction(action, ok, nowUs);
+        if (!ok)
+            failDualSyncWrite();
+    }
+}
+
+template <typename T> void LR20x0Interface<T>::onDualSyncRxEndedLocked()
+{
+    if (!dualSync.isEnabled())
+        return;
+    const LrDualSync::Action action = dualSync.beginRxEnd(rxArmedContinuous);
+    if (action.type != LrDualSync::ActionType::None) {
+        const bool ok = writeDualSyncWord(action.syncWord) == RADIOLIB_ERR_NONE;
+        dualSync.completeAction(action, ok, dualSyncNowUs());
+        if (!ok)
+            failDualSyncWrite();
+    }
+}
+
+template <typename T> void LR20x0Interface<T>::serviceDualSyncLocked()
+{
+    if (!rxArmedContinuous || !dualSync.isActive())
+        return;
+    const uint32_t nowUs = dualSyncNowUs();
+    const LrDualSync::IrqFlags irq = readDualSyncIrqFlags();
+    const LrDualSync::Action action = dualSync.takeDueAction(nowUs, irq);
+    if (action.type == LrDualSync::ActionType::None)
+        return;
+    const bool ok = writeDualSyncWord(action.syncWord) == RADIOLIB_ERR_NONE;
+    dualSync.completeAction(action, ok, nowUs);
+    if (!ok)
+        failDualSyncWrite();
+}
+
 /** We override to turn on transmitter power as needed.
  */
 template <typename T> int16_t LR20x0Interface<T>::setRxSyncWord()
 {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
-    // RX listens on the hybrid word so one radio hears Meshtastic (0x2B) and MeshCore (0x12). The alternate modem has
-    // no LoRa sync word of its own to protect, so it keeps the plain Meshtastic one.
-    // /mtc MESHCORE HYBRID OFF puts the plain Meshtastic word back, so MeshCore is not heard.
-    const uint8_t word = (altModemActive() || !meshCoreHybridSync) ? syncWord : (uint8_t)meshCoreHybridRxWord();
+    // Dynamic dual RX starts at Meshtastic's word; static fallback honors the priority word.
+    const uint8_t word = (altModemActive() || !meshCoreHybridSync)
+                             ? syncWord
+                             : (dualSync.isEnabled() ? dualSync.config().baseSyncWord : (uint8_t)meshCoreHybridRxWord());
 #else
     const uint8_t word = syncWord;
 #endif
-    const int16_t err = lora.setSyncWord(word);
+    const int16_t err = checkedTxCommand(lora.setSyncWord(word));
+    dualSync.noteChipSyncWord(word, err == RADIOLIB_ERR_NONE);
     if (err != RADIOLIB_ERR_NONE)
         LOG_ERROR("LR20x0 setSyncWord 0x%02x %s%d", word, radioLibErr, err);
     return err;
 }
 
-template <typename T> void LR20x0Interface<T>::configHardwareForSend()
+template <typename T> int16_t LR20x0Interface<T>::configHardwareForSend()
 {
     rxArmedContinuous = false; // the transmission takes the chip out of RX
+    dualSync.cancel();
+    dualSyncRestoreFailed = false;
 #ifdef MESHTASTIC_RX_READOUT_TASK
     rearmState = REARM_NONE; // only this TX's TX_DONE may re-arm, never a stale one from a TX the poll completed
     rxArmedBeforeTxDone = false;
@@ -812,19 +926,24 @@ template <typename T> void LR20x0Interface<T>::configHardwareForSend()
     // RX runs on the hybrid sync word; each protocol must go out on its own. Already in standby here (startSend()).
     if (!altModemActive()) {
         const uint8_t txWord = isRawSending() ? meshCoreSyncWord : syncWord;
-        const int16_t err = lora.setSyncWord(txWord);
-        if (err != RADIOLIB_ERR_NONE)
+        const int16_t err = checkedTxCommand(lora.setSyncWord(txWord));
+        if (err != RADIOLIB_ERR_NONE) {
             LOG_ERROR("LR20x0 setSyncWord 0x%02x %s%d", txWord, radioLibErr, err);
+            return err;
+        }
     }
 #endif
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
     // MeshCore listens for a longer preamble at low SF (RadioLibWrapper::preambleLengthForSF: 32 at SF<=8, else 16).
     // startReceive() always puts ours back.
     const uint16_t meshCorePreamble = sf <= 8 ? 32 : 16;
-    if (!altModemActive() && isRawSending() && meshCorePreamble != preambleLength)
-        lora.setPreambleLength(meshCorePreamble);
+    if (!altModemActive() && isRawSending() && meshCorePreamble != preambleLength) {
+        const int16_t err = checkedTxCommand(lora.setPreambleLength(meshCorePreamble));
+        if (err != RADIOLIB_ERR_NONE)
+            return err;
+    }
 #endif
-    RadioLibInterface::configHardwareForSend();
+    return RadioLibInterface::configHardwareForSend();
 }
 
 template <typename T> void LR20x0Interface<T>::discardStaleTxBytes()
@@ -926,9 +1045,11 @@ template <typename T> int16_t LR20x0Interface<T>::applyReceiveConfig()
     if (altModemActive())
         return RADIOLIB_ERR_NONE; // the alternate modem programmed its own sync word and preamble in bits
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
-    setRxSyncWord(); // a failure is logged there and RX still starts
+    const int16_t syncErr = setRxSyncWord();
+    if (syncErr != RADIOLIB_ERR_NONE)
+        return syncErr;
 #endif
-    return lora.setPreambleLength(preambleLength); // Solve RX ack fail after direct message sent.  Not sure why this is needed.
+    return checkedTxCommand(lora.setPreambleLength(preambleLength)); // Solve RX ack fail after direct message sent.
 }
 
 template <typename T> void LR20x0Interface<T>::startReceive()
@@ -940,25 +1061,32 @@ template <typename T> void LR20x0Interface<T>::startReceive()
     int16_t err = trySetStandby();
 
     if (err == RADIOLIB_ERR_NONE) {
-        applyReceiveConfig(); // back to the hybrid sync word and our preamble after a TX
-
-        // We use a 16 bit preamble so this should save some power by letting radio sit in standby mostly.
-        err =
-            lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+        ensureRxReadoutTask();
+        dualSync.configure(computeDualSyncConfig());
+        dualSyncRestoreFailed = false;
+        err = applyReceiveConfig(); // back to the RX sync word and our preamble after a TX
+        if (err == RADIOLIB_ERR_NONE)
+            err = checkedTxCommand(
+                lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, rxIrqMask(), 0));
     }
 
     if (err != RADIOLIB_ERR_NONE) {
         LOG_ERROR("StartReceive error: %d", err);
         if (maybeRecoverChipStateLoss()) {
-            applyReceiveConfig();
-            err = lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS,
-                                    RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+            dualSync.configure(computeDualSyncConfig());
+            dualSyncRestoreFailed = false;
+            err = applyReceiveConfig();
+            if (err == RADIOLIB_ERR_NONE)
+                err = checkedTxCommand(
+                    lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, rxIrqMask(), 0));
         }
     }
 
     if (err != RADIOLIB_ERR_NONE) {
         // No assert: leave RX off rather than reboot; periodicRadioMaintenance() re-arms it, throttled
         LOG_ERROR("LR20x0 RX offline %s%d", radioLibErr, err);
+        dualSync.cancel();
+        rxArmedContinuous = false;
         rxOffline = true;
         return;
     }
@@ -1003,15 +1131,16 @@ template <typename T> bool LR20x0Interface<T>::resumeRunningReceive()
 {
     // A continuous RX keeps listening after RX_DONE and after CRC or header errors, so pick it back up instead of a standby
     // and restart. Checked on the chip, as the LR2021 datasheet does not say it for every error.
-    if (!rxArmedContinuous)
+    if (!rxArmedContinuous || dualSyncRestoreFailed)
         return false;
     const uint8_t mode = readChipMode();
     if (mode != LR20X0_CHIP_MODE_RX) {
         LOG_WARN("LR20x0 RX not running after a frame (chip mode %u), restarting it", (unsigned)mode);
         rxArmedContinuous = false;
+        dualSync.cancel();
         return false;
     }
-    // No flag clearing, as in SX126xInterface::resumeRunningReceive(): a latched RX_DONE here is a next frame
+    // Readout already ended the captured frame. Any active sync window or latched RX_DONE belongs to the next frame.
     activeReceiveStart = 0; // the frame it timed is done; a preamble now is the next one
     RadioLibInterface::startReceive();
     enableInterrupt(isrRxLevel0);
@@ -1038,12 +1167,15 @@ template <typename T> void LR20x0Interface<T>::rearmReceiveFromTask()
         return;
     // What startReceive() sends, less the standby: after TX_DONE the chip has already fallen back to standby.
     // The last TX may have left the raw MeshCore sync word or an alt-modem config: restore the RX one first.
+    dualSync.configure(computeDualSyncConfig());
+    dualSyncRestoreFailed = false;
     int16_t err = applyReceiveConfig();
     if (err == RADIOLIB_ERR_NONE)
         err =
-            lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, RADIOLIB_IRQ_RX_DEFAULT_MASK, 0);
+            checkedTxCommand(lora.startReceive(RADIOLIB_LR2021_RX_TIMEOUT_INF, MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, rxIrqMask(), 0));
     rearmErr = err;
     if (err != RADIOLIB_ERR_NONE) {
+        dualSync.cancel();
         rearmState = REARM_FAILED;
         return;
     }
@@ -1064,7 +1196,8 @@ template <typename T> bool LR20x0Interface<T>::adoptReceiveArmedFromIsr()
     rxArmedBeforeTxDone = false; // this is the TX_DONE; frames the task read meanwhile were delivered ahead of it
     if (state == REARM_FAILED)
         LOG_WARN("LR20x0 RX re-arm at TX_DONE failed %s%d, restarting RX", radioLibErr, rearmErr);
-    if (state != REARM_ARMED)
+    // A sync word write that failed since the task armed it left the word unknown: only a restart knows it again
+    if (state != REARM_ARMED || dualSyncRestoreFailed)
         return false;
     RadioLibInterface::startReceive();
     rxArmedContinuous = true; // the task armed a continuous RX
@@ -1102,12 +1235,15 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
     // SetLoraCadParams exit mode: 0x00 CAD only, 0x01 RX on detection, 0x10 TX when clear, as on LR11x0. RadioLib's
     // RADIOLIB_LR2021_CAD_EXIT_MODE_RX is 0x02, which the chip refuses with a processing error (-706), so no scan runs.
     static constexpr uint8_t CAD_EXIT_MODE_RX = 0x01;
+    // Dual RX needs the preamble interrupt, which a CAD handoff lacks: go back to standby and re-arm it instead.
+    static constexpr uint8_t CAD_EXIT_MODE_STANDBY = 0x00;
+    const bool handOffToRx = !dualSync.isEnabled() || cadScanIsProbe();
     ChannelScanConfig_t cfg = {.cad = {.symNum = symNum,
                                        .detPeak = cadDetPeakOr(detPeak),
                                        // ignored: SetLoraCadParams has no det_min - that byte carries
                                        // pnr_delta, which scanChannel() takes from lora.fastCad below
                                        .detMin = RADIOLIB_LR2021_CAD_PARAM_DEFAULT,
-                                       .exitMode = CAD_EXIT_MODE_RX,
+                                       .exitMode = handOffToRx ? CAD_EXIT_MODE_RX : CAD_EXIT_MODE_STANDBY,
                                        .timeout = cadRxTimeoutUsec,
                                        // DS rev 2.2 6.8.3: only routes IRQs to a pin, so keep
                                        // preamble/header off it - they would fire the ISR mid-frame
@@ -1136,12 +1272,13 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
 
     int16_t result = trySetStandby();
     if (result == RADIOLIB_ERR_NONE) {
-        result = lora.scanChannel(cfg);
+        result = boundedScanChannel(lora, cfg);
         if (result == RADIOLIB_LORA_DETECTED) {
             // The chip auto-entered RX. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.
             lora.clearIrqFlags(RADIOLIB_LR2021_IRQ_CAD_DONE | RADIOLIB_LR2021_IRQ_CAD_DETECTED);
-            noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
+            if (handOffToRx)
+                noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
         }
         if (result != RADIOLIB_CHANNEL_FREE) {
@@ -1177,7 +1314,12 @@ template <typename T> bool LR20x0Interface<T>::isActivelyReceiving()
         }
         return detected;
     }
-    return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    if (dualSync.isActive())
+        return true;
+    const uint32_t irq = lora.getIrqStatus();
+    if (wakeForLatchedPreamble(irq & RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED))
+        return true;
+    return receiveDetected(irq, RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
 }
 
 #ifdef LR20X0_AGC_RESET
@@ -1191,6 +1333,7 @@ template <typename T> bool LR20x0Interface<T>::resetAGC()
 
     // 1. Warm sleep - powers down the analog frontend, resetting AGC state
     rxArmedContinuous = false; // the warm sleep stops RX
+    dualSync.cancel();
     lora.sleep(true, 0);
 
     // 2. Wake to RC standby for stable calibration
@@ -1230,6 +1373,8 @@ template <typename T> bool LR20x0Interface<T>::sleep()
 {
     // \todo Display actual typename of the adapter, not just `LR20x0`
     LOG_DEBUG_RADIO("LR20x0 entering sleep mode");
+    rxArmedContinuous = false;
+    dualSync.cancel();
     // trySetStandby() and the sleep command below are one sequence: a readout landing between them talks to a chip
     // that is on its way down, and the standby would be undone by the arm a readout's caller can follow it with.
     RadioSequence seq(this);

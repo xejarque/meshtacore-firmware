@@ -2,8 +2,10 @@
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_custom_userprefs as gen  # noqa: E402
@@ -131,6 +133,23 @@ class CustomPrefsSanitizing(unittest.TestCase):
             sorted(extra), ["NEXUS_MASTER_KEY_1", "USERPREFS_CONFIG_DEVICE_ROLE"]
         )
         self.assertEqual(len(dropped), 3)
+
+
+class BuilderMark(unittest.TestCase):
+    """The mark makes the firmware store the builder's settings, so a later stock build keeps them. The stock
+    userPrefs.jsonc must not carry it: those builds would store their defaults and shadow the builder's.
+    """
+
+    def test_only_builder_output_is_marked(self):
+        stock = Path(__file__).resolve().parents[2] / "userPrefs.jsonc"
+        self.assertNotIn("MTC_BUILDER_PREFS", gen.load_userprefs(stock))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "userPrefs.jsonc"
+            with mock.patch.object(
+                sys, "argv", ["gen", "--file", str(stock), "--output", str(out)]
+            ):
+                gen.main()
+            self.assertEqual(json.loads(out.read_text())["MTC_BUILDER_PREFS"], "1")
 
 
 class RouterRole(unittest.TestCase):

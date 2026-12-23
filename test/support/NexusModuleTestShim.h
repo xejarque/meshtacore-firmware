@@ -12,8 +12,13 @@ namespace meshtastic
 class NexusModuleTestShim : public NexusModule
 {
   public:
-    // A NexusModule never writes its vault here: the suites check replies, not persistence.
-    bool saveVault() override { return true; }
+    // A NexusModule only writes its vault when a suite asks for it: most check replies, not persistence.
+    bool writesVault = false;
+    bool saveVault() override { return writesVault ? NexusModule::saveVault() : true; }
+
+    /// The first-boot store of a build made with the web builder.
+    bool persistFirst() { return persistFirstVault(); }
+    void setSecondaryKey(int slot, uint8_t fill) { memset(nexus_secondary_keys[slot - 1], fill, 32); }
 
     /// Runs `cmd` (a command body, after the root) as a command typed on this node's own phone, and returns the reply.
     const char *run(const char *cmd) { return run(cmd, ownPhonePacket()); }

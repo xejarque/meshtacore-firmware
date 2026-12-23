@@ -5,6 +5,7 @@
 #include "NodeDB.h"
 #include "PowerMon.h"
 #include "RadioTxHook.h"
+#include "RawTunnel.h"
 #include "SPILock.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
@@ -1092,7 +1093,6 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
             // the relay.
             if (meshCoreRepeater.handleReceivedFrame((const uint8_t *)&radioBuffer, length, mcSnr,
                                                      getPacketTime(length, false))) {
-#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
                 // The frequency error comes with the captured frame when the readout task took it; on the thread path the
                 // chip still holds this frame's status, so it is read here, as addReceiveMetadata() does for Meshtastic.
                 const float mcFreqErr = captured ? captured->frequencyError : readFrequencyError();
@@ -1101,9 +1101,13 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
                 const bool mcHeaderRead = captured ? captured->headerInfoValid : readRxHeaderInfo(mcCodingRate, mcHasCrc);
                 if (captured && mcHeaderRead)
                     mcCodingRate = captured->rxCR;
+#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
                 meshCoreCompanion.handleFrame((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr,
                                               mcHeaderRead ? mcCodingRate : 0);
 #endif
+                // After the companion, so the texts it makes take their place in the phone queue first.
+                rawtunnel::forwardToPhone((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr,
+                                          mcHeaderRead ? mcCodingRate : 0);
             }
             wakeMeshCoreRelay(); // when the adaptive relay delay elapses
             airTime->logAirtime(RX_LOG, rxMsec);
@@ -1463,6 +1467,25 @@ void RadioLibInterface::clearReadIrqs()
     discardUnreadRxFrame();
 }
 
+bool RadioLibInterface::notifyReadout()
+{
+    // One notification slot: a pending TX completion must not be overwritten. Its own onNotify() drains the captured
+    // ring at the top.
+    if (pendingNotification() == ISR_TX)
+        return false;
+    // Any other pending value (a TX delay, a poll tick, or ISR_RX itself) can be replaced with ISR_RX: that path
+    // re-schedules the TX delay, and onNotify's top-level recovery delivers the ring.
+    return notify(ISR_RX, true);
+}
+
+bool RadioLibInterface::wakeForLatchedPreamble(bool irqPreamble)
+{
+    if (!irqPreamble || !isLrDualSyncActive())
+        return false;
+    wakeRxReadout();
+    return true;
+}
+
 bool RadioLibInterface::checkRxDoneIrqFlag()
 {
     if (iface->checkIrq(RADIOLIB_IRQ_RX_DONE)) {
@@ -1474,6 +1497,8 @@ bool RadioLibInterface::checkRxDoneIrqFlag()
         notify(ISR_RX, true);
         return true;
     }
+    if (isLrDualSyncActive())
+        wakeForLatchedPreamble(iface->checkIrq(RADIOLIB_IRQ_PREAMBLE_DETECTED) == 1);
     return false;
 }
 
@@ -1569,16 +1594,39 @@ bool INTERRUPT_ATTR RadioLibInterface::requestRearmFromIsr()
     return true;
 }
 
+TickType_t RadioLibInterface::dualSyncWaitTicks() const
+{
+    const uint32_t remUs = dualSyncWaitUs();
+    if (remUs == UINT32_MAX)
+        return portMAX_DELAY;
+    if (remUs == 0)
+        return 0;
+    constexpr uint32_t tickUs = (configTICK_RATE_HZ > 0) ? (1000000UL / configTICK_RATE_HZ) : 1000UL;
+    const uint32_t ticks = (remUs + tickUs - 1) / tickUs;
+    return static_cast<TickType_t>(ticks > 0 ? ticks : 1);
+}
+
 void RadioLibInterface::rxReadoutTaskMain(void *arg)
 {
     auto *self = static_cast<RadioLibInterface *>(arg);
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        TickType_t waitTicks;
+        {
+            RadioSequence seq(self);
+            waitTicks = self->dualSyncWaitTicks();
+        }
+        const uint32_t notified = ulTaskNotifyTake(pdTRUE, waitTicks);
         if (self->rxRearmFromTaskPending) {
             self->rxRearmFromTaskPending = false;
             self->rearmReceiveFromTask();
         }
-        self->readOutFromTask();
+        if (notified) {
+            self->readOutFromTask();
+        } else {
+            RadioSequence seq(self);
+            if (!self->rxRearmFromTaskPending)
+                self->serviceDualSyncLocked();
+        }
     }
 }
 
@@ -1600,7 +1648,8 @@ void RadioLibInterface::readOutFromTask()
             // the open handoff to checkCadHandoffTimeout().
             iface->clearIrq(cadHandoffRxErrorIrqs);
         }
-        return; // otherwise an edge for a frame already taken
+        if (!dualSyncFrameReadyLocked())
+            return;
     }
     const size_t len = iface->getPacketLength();
     const uint8_t head = rxRingHead;
@@ -1609,6 +1658,7 @@ void RadioLibInterface::readOutFromTask()
         // A length that would overrun the buffer, or the thread has not taken the last 8: the frame is lost. Clear its
         // flags so the next RX_DONE raises a fresh edge.
         clearReadIrqs();
+        onDualSyncRxEndedLocked();
         if (len > sizeof(rxRing[0].data))
             rxReadoutBadLength = rxReadoutBadLength + 1;
         else
@@ -1625,6 +1675,7 @@ void RadioLibInterface::readOutFromTask()
         // to judge - which is why this belongs to the reader.
         clearReadIrqs();
     }
+    onDualSyncRxEndedLocked();
     f.info.snr = iface->getSNR();
     f.info.rssi = rssiAtAntenna(lround(iface->getRSSI()));
     f.info.frequencyError = readFrequencyError();
@@ -1637,17 +1688,6 @@ void RadioLibInterface::readOutFromTask()
     __asm__ __volatile__("" ::: "memory"); // the entry is written before the head that publishes it
     rxRingHead = next;
     notifyReadout();
-}
-
-bool RadioLibInterface::notifyReadout()
-{
-    // One notification slot: a pending TX completion must not be overwritten. Its own onNotify() drains the captured
-    // ring at the top.
-    if (pendingNotification() == ISR_TX)
-        return false;
-    // Any other pending value (a TX delay, a poll tick, or ISR_RX itself) can be replaced with ISR_RX: that path
-    // re-schedules the TX delay, and onNotify's top-level recovery delivers the ring.
-    return notify(ISR_RX, true);
 }
 
 bool RadioLibInterface::takeCapturedFrame(CapturedRxInfo &info)
@@ -1691,9 +1731,10 @@ void RadioLibInterface::checkTxDoneIrqFlag()
     }
 }
 
-void RadioLibInterface::configHardwareForSend()
+int16_t RadioLibInterface::configHardwareForSend()
 {
     powerMon->setState(meshtastic_PowerMon_State_Lora_TXOn);
+    return RADIOLIB_ERR_NONE;
 }
 
 int16_t RadioLibInterface::launchTransmit(size_t numbytes)
@@ -1704,10 +1745,13 @@ int16_t RadioLibInterface::launchTransmit(size_t numbytes)
 int16_t RadioLibInterface::startTransmitChecked(const uint8_t *data, size_t len)
 {
     discardStaleTxBytes();
-    int16_t res = iface->startTransmit(data, len);
+    return checkedTxCommand(iface->startTransmit(data, len));
+}
+
+int16_t RadioLibInterface::checkedTxCommand(int16_t res)
+{
 #if !RADIOLIB_SPI_PARANOID
-    // Without paranoid SPI nothing reads SetTx's status (LR11x0/LR20x0 report it on the next transfer), so a refused
-    // SetTx would wait for a TX_DONE that never comes. Chips without checkStatusCb (SX12xx) have nothing to read.
+    // LR11x0/LR20x0 report a refused command on the next transfer. Check before another write replaces its status.
     if (res == RADIOLIB_ERR_NONE && module.spiConfig.checkStatusCb)
         res = module.spiConfig.checkStatusCb(&module);
 #endif
@@ -1792,7 +1836,14 @@ bool RadioLibInterface::startSend(meshtastic_MeshPacket *txp)
         startReceive();
         return false;
     } else {
-        configHardwareForSend(); // must be after setStandby
+        const int16_t setup = configHardwareForSend(); // must be after setStandby
+        if (setup != RADIOLIB_ERR_NONE) {
+            LOG_ERROR("TX setup failed, error=%d", setup);
+            RadioTxHooks::packetReleased(this, txp);
+            packetPool.release(txp);
+            startReceive();
+            return false;
+        }
 
         size_t numbytes = beginSending(txp);
 

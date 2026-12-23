@@ -107,6 +107,35 @@ static void test_float_takes_a_whole_in_range_number()
     TEST_ASSERT_EQUAL_FLOAT(7.0f, v);
 }
 
+// Pin the pre-optimization exponent syntax without linking newlib strtof. Malformed or out-of-range tokens must not
+// overwrite the argument, and coordinate readers must stop on the delimiter after a complete number.
+static void test_float_accepts_complete_scientific_notation()
+{
+    float v = 7;
+    TEST_ASSERT_TRUE(parseFloat("1e1", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, v);
+    TEST_ASSERT_TRUE(parseFloat(" -2.5E-1 ", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(-0.25f, v);
+    TEST_ASSERT_FALSE(parseFloat("1e+", v, -90.0f, 90.0f));
+    TEST_ASSERT_FALSE(parseFloat("1e2x", v, -1e9f, 1e9f));
+    TEST_ASSERT_FALSE(parseFloat("1e9999", v, -1e9f, 1e9f));
+    TEST_ASSERT_FALSE(parseFloat("1e100", v, -1e9f, 1e9f));
+    TEST_ASSERT_FALSE(parseFloat("1e-100", v, -1e9f, 1e9f));
+    TEST_ASSERT_FALSE(parseFloat("1e-9999", v, -1e9f, 1e9f));
+    TEST_ASSERT_FALSE(parseFloat("inf", v, -1e9f, 1e9f));
+    TEST_ASSERT_EQUAL_FLOAT(-0.25f, v);
+    TEST_ASSERT_TRUE(parseFloat(".5", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(0.5f, v);
+    TEST_ASSERT_TRUE(parseFloat("5.", v, -90.0f, 90.0f));
+    TEST_ASSERT_EQUAL_FLOAT(5.0f, v);
+
+    const char *end = nullptr;
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, 41.25, parseScientificDecimal("4.125e1 -2e0", &end));
+    TEST_ASSERT_EQUAL_STRING(" -2e0", end);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, 1.0, parseScientificDecimal("1e-", &end));
+    TEST_ASSERT_EQUAL_STRING("e-", end);
+}
+
 static void test_hex_byte_accepts_plain_star_and_0x_forms()
 {
     uint8_t v = 0;
@@ -298,6 +327,7 @@ void setup()
     RUN_TEST(test_uint_takes_a_whole_in_range_number);
     RUN_TEST(test_uint_rejects_garbage_overflow_and_leaves_the_value);
     RUN_TEST(test_float_takes_a_whole_in_range_number);
+    RUN_TEST(test_float_accepts_complete_scientific_notation);
     RUN_TEST(test_hex_byte_accepts_plain_star_and_0x_forms);
     RUN_TEST(test_hex_byte_rejects_garbage_and_oversize_leaving_the_value);
     RUN_TEST(test_take_uint_walks_a_multi_argument_line);

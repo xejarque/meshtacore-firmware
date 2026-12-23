@@ -19,6 +19,7 @@
 #include "PhoneAPI.h"
 #include "PowerFSM.h"
 #include "RadioInterface.h"
+#include "RawTunnel.h"
 #include "Router.h"
 #include "SPILock.h"
 #include "TypeConversions.h"
@@ -1172,6 +1173,16 @@ size_t PhoneAPI::getFromRadio(uint8_t *buf)
                 fromRadioScratch.packet = *packetForPhone;
                 releasePhonePacket();
             }
+        } else if (service->popForPhone(fromRadioScratch.packet)) {
+#ifdef MESHTASTIC_PHONEAPI_ACCESS_CONTROL
+            if (!getAdminAuthorized()) {
+                fromRadioScratch.packet = meshtastic_MeshPacket_init_zero; // Discard mesh traffic - unauthorized client
+            } else
+#endif
+            {
+                printPacket("phone downloaded packet", &fromRadioScratch.packet);
+                fromRadioScratch.which_payload_variant = meshtastic_FromRadio_packet_tag;
+            }
         } else if (replayPending()) {
             // No live packet pending - feed the phone one cached satellite-DB packet.
             // popReplayPacket advances through positions->telemetry->environment->status,
@@ -1916,9 +1927,8 @@ bool PhoneAPI::available()
 #endif
 #endif
 
-        if (!packetForPhone)
-            packetForPhone = service->getForPhone();
-        hasPacket = !!packetForPhone;
+        // Queued packets stay in the queue until getFromRadio() pops one straight into fromRadioScratch.
+        hasPacket = !!packetForPhone || service->hasPacketForPhone();
         if (hasPacket)
             return true;
         // Trailing replay drain - feeds cached satellite-DB packets alongside
@@ -2109,6 +2119,10 @@ bool PhoneAPI::handleToRadioPacket(meshtastic_MeshPacket &p)
 {
     printPacket("PACKET FROM PHONE", &p);
 
+    // Only this local path transmits tunnelled frames; the wrapper itself never goes on air as a Meshtastic packet.
+    if (rawtunnel::handleFromPhone(p, this))
+        return true;
+
 #if defined(MESHTASTIC_ENCRYPTED_STORAGE) && defined(MESHTASTIC_PHONEAPI_ACCESS_CONTROL)
     // Local admin gating happens here, synchronously on the dispatching
     // task. Two distinct cases:
@@ -2191,36 +2205,39 @@ bool PhoneAPI::handleToRadioPacket(meshtastic_MeshPacket &p)
             return false;
         }
 
-    if (p.decoded.portnum == meshtastic_PortNum_TRACEROUTE_APP && lastPortNumToRadio[p.decoded.portnum] &&
-        Throttle::isWithinTimespanMs(lastPortNumToRadio[p.decoded.portnum], THIRTY_SECONDS_MS)) {
-        LOG_WARN("Rate limit portnum %d", p.decoded.portnum);
+    // decoded.portnum shares storage with the ciphertext of an encrypted packet, which must not pass for a port.
+    const meshtastic_PortNum portnum =
+        p.which_payload_variant == meshtastic_MeshPacket_decoded_tag ? p.decoded.portnum : meshtastic_PortNum_UNKNOWN_APP;
+
+    if (portnum == meshtastic_PortNum_TRACEROUTE_APP && lastPortNumToRadio[portnum] &&
+        Throttle::isWithinTimespanMs(lastPortNumToRadio[portnum], THIRTY_SECONDS_MS)) {
+        LOG_WARN("Rate limit portnum %d", portnum);
         sendNotification(meshtastic_LogRecord_Level_WARNING, p.id, "TraceRoute can only be sent once every 30 seconds",
                          meshtastic_ClientNotification_NotificationType_TRACEROUTE_RATE_LIMITED);
         meshtastic_QueueStatus qs = router->getQueueStatus();
         service->sendQueueStatusToPhone(qs, 0, p.id);
         service->sendRoutingErrorResponse(meshtastic_Routing_Error_RATE_LIMIT_EXCEEDED, &p);
         return false;
-    } else if (p.decoded.portnum == meshtastic_PortNum_TRACEROUTE_APP && isBroadcast(p.to) && p.hop_limit > 0) {
+    } else if (portnum == meshtastic_PortNum_TRACEROUTE_APP && isBroadcast(p.to) && p.hop_limit > 0) {
         sendNotification(meshtastic_LogRecord_Level_WARNING, p.id, "Multi-hop traceroute to broadcast address is not allowed",
                          meshtastic_ClientNotification_NotificationType_TRACEROUTE_BROADCAST_REJECTED);
         meshtastic_QueueStatus qs = router->getQueueStatus();
         service->sendQueueStatusToPhone(qs, 0, p.id);
         return false;
-    } else if (IS_ONE_OF(p.decoded.portnum, meshtastic_PortNum_POSITION_APP, meshtastic_PortNum_WAYPOINT_APP,
-                         meshtastic_PortNum_ALERT_APP, meshtastic_PortNum_TELEMETRY_APP) &&
-               lastPortNumToRadio[p.decoded.portnum] &&
-               Throttle::isWithinTimespanMs(lastPortNumToRadio[p.decoded.portnum], TEN_SECONDS_MS)) {
+    } else if (IS_ONE_OF(portnum, meshtastic_PortNum_POSITION_APP, meshtastic_PortNum_WAYPOINT_APP, meshtastic_PortNum_ALERT_APP,
+                         meshtastic_PortNum_TELEMETRY_APP) &&
+               lastPortNumToRadio[portnum] && Throttle::isWithinTimespanMs(lastPortNumToRadio[portnum], TEN_SECONDS_MS)) {
         // TODO: [Issue #6700] Make this rate limit throttling scale up / down with the preset
-        LOG_WARN("Rate limit portnum %d", p.decoded.portnum);
+        LOG_WARN("Rate limit portnum %d", portnum);
         meshtastic_QueueStatus qs = router->getQueueStatus();
         service->sendQueueStatusToPhone(qs, 0, p.id);
         service->sendRoutingErrorResponse(meshtastic_Routing_Error_RATE_LIMIT_EXCEEDED, &p);
         // FIXME: Figure out why this continues to happen
         // sendNotification(meshtastic_LogRecord_Level_WARNING, p.id, "Position can only be sent once every 5 seconds");
         return false;
-    } else if (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && lastPortNumToRadio[p.decoded.portnum] &&
-               Throttle::isWithinTimespanMs(lastPortNumToRadio[p.decoded.portnum], TWO_SECONDS_MS)) {
-        LOG_WARN("Rate limit portnum %d", p.decoded.portnum);
+    } else if (portnum == meshtastic_PortNum_TEXT_MESSAGE_APP && lastPortNumToRadio[portnum] &&
+               Throttle::isWithinTimespanMs(lastPortNumToRadio[portnum], TWO_SECONDS_MS)) {
+        LOG_WARN("Rate limit portnum %d", portnum);
         meshtastic_QueueStatus qs = router->getQueueStatus();
         service->sendQueueStatusToPhone(qs, 0, p.id);
         service->sendRoutingErrorResponse(meshtastic_Routing_Error_RATE_LIMIT_EXCEEDED, &p);
@@ -2229,17 +2246,16 @@ bool PhoneAPI::handleToRadioPacket(meshtastic_MeshPacket &p)
     }
 
     // Upgrade traceroute requests from phone to use reliable delivery, matching TraceRouteModule
-    if (p.decoded.portnum == meshtastic_PortNum_TRACEROUTE_APP && !isBroadcast(p.to)) {
+    if (portnum == meshtastic_PortNum_TRACEROUTE_APP && !isBroadcast(p.to)) {
         // Use reliable delivery for traceroute requests (which will be copied to traceroute responses by setReplyTo)
         p.want_ack = true;
     }
 
     // Only the rate-limited ports above are ever read back, so recording any other portnum would let
     // a client grow this map without bound by cycling through them.
-    if (IS_ONE_OF(p.decoded.portnum, meshtastic_PortNum_TRACEROUTE_APP, meshtastic_PortNum_POSITION_APP,
-                  meshtastic_PortNum_WAYPOINT_APP, meshtastic_PortNum_ALERT_APP, meshtastic_PortNum_TELEMETRY_APP,
-                  meshtastic_PortNum_TEXT_MESSAGE_APP))
-        lastPortNumToRadio[p.decoded.portnum] = millis();
+    if (IS_ONE_OF(portnum, meshtastic_PortNum_TRACEROUTE_APP, meshtastic_PortNum_POSITION_APP, meshtastic_PortNum_WAYPOINT_APP,
+                  meshtastic_PortNum_ALERT_APP, meshtastic_PortNum_TELEMETRY_APP, meshtastic_PortNum_TEXT_MESSAGE_APP))
+        lastPortNumToRadio[portnum] = millis();
     service->handleToRadio(p);
     return true;
 }

@@ -112,6 +112,23 @@ bool writeVault(FS &fs, const void *image, size_t size, ReadMode readMode, Write
     return false;
 }
 
+/// Copies each key that no slot holds yet into the first blank slot. Keys without room are left out.
+inline void adoptKeys(uint8_t (&slots)[4][32], const uint8_t *const *keys, int numKeys)
+{
+    static constexpr uint8_t BLANK[32] = {};
+    for (int k = 0; k < numKeys; k++) {
+        uint8_t *freeSlot = nullptr;
+        bool held = false;
+        for (uint8_t (&slot)[32] : slots) {
+            held |= memcmp(slot, keys[k], 32) == 0;
+            if (!freeSlot && memcmp(slot, BLANK, 32) == 0)
+                freeSlot = slot;
+        }
+        if (!held && freeSlot)
+            memcpy(freeSlot, keys[k], 32);
+    }
+}
+
 template <size_t Capacity> class ReplayRing
 {
   public:
@@ -142,9 +159,9 @@ class PagingWindow
         offset = skipBytes;
         produced = used = 0;
     }
-    void append(char *buffer, size_t capacity, const char *text)
+    void append(char *buffer, size_t capacity, const char *text) { append(buffer, capacity, text, strlen(text)); }
+    void append(char *buffer, size_t capacity, const char *text, size_t length)
     {
-        size_t length = strlen(text);
         size_t skip = offset > produced ? std::min(length, offset - produced) : 0;
         size_t take = std::min(length - skip, capacity - used);
         memcpy(buffer + used, text + skip, take);

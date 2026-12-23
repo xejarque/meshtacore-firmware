@@ -72,9 +72,46 @@ template <class T> class Allocator
     /// Return a buffer for use by others
     virtual void release(T *p) = 0;
 
+    /// Objects handed out now, the most ever handed out at once, and allocations refused since boot.
+    struct Usage {
+        uint32_t live;
+        uint32_t peak;
+        uint32_t refused;
+    };
+    Usage usage() const { return {live, peak, refused}; }
+
+    /// Objects the allocator can hand out at once; 0 when only the heap limits it.
+    virtual size_t capacity() const { return 0; }
+
   protected:
     // Alloc some storage
     virtual T *alloc(TickType_t maxWait) = 0;
+
+    /// Account an object handed out: memaudit (when tagged) and the usage counters.
+    void onAllocated()
+    {
+        auditAdd((int32_t)sizeof(T));
+        if (++live > peak)
+            peak = live;
+    }
+
+    /// Account an object given back.
+    void onReleased()
+    {
+        auditAdd(-(int32_t)sizeof(T));
+        live--;
+    }
+
+    /// Account an allocation that found no room.
+    void onRefused() { refused++; }
+
+  private:
+    // std::unique_ptr Deleter function; calls release().
+    const std::function<void(T *)> deleter;
+    const char *auditTag; // memaudit tag, or nullptr for untracked pools
+    uint32_t live = 0;
+    uint32_t peak = 0;
+    uint32_t refused = 0;
 
     // Report a live-object delta to memaudit (no-op when untagged)
     void auditAdd(int32_t delta)
@@ -82,11 +119,6 @@ template <class T> class Allocator
         if (auditTag)
             memaudit::add(auditTag, delta);
     }
-
-  private:
-    // std::unique_ptr Deleter function; calls release().
-    const std::function<void(T *)> deleter;
-    const char *auditTag; // memaudit tag, or nullptr for untracked pools
 };
 
 /**
@@ -105,7 +137,7 @@ template <class T> class MemoryDynamic : public Allocator<T>
 
         LOG_HEAP("Freeing 0x%x", p);
 
-        this->auditAdd(-(int32_t)sizeof(T));
+        this->onReleased();
         free(p);
     }
 
@@ -116,9 +148,10 @@ template <class T> class MemoryDynamic : public Allocator<T>
         T *p = (T *)malloc(sizeof(T));
         if (!p) {
             LOG_WARN("malloc(%u) failed, heap exhausted", (unsigned)sizeof(T));
+            this->onRefused();
             return nullptr;
         }
-        this->auditAdd((int32_t)sizeof(T));
+        this->onAllocated();
         return p;
     }
 };
@@ -153,7 +186,7 @@ template <class T, int MaxSize> class MemoryPool : public Allocator<T>
         if (index >= 0 && index < MaxSize) {
             assert(used[index]); // Should be marked as used
             used[index] = false;
-            this->auditAdd(-(int32_t)sizeof(T));
+            this->onReleased();
             LOG_HEAP("Released static pool item %d at 0x%x", index, p);
         } else {
             LOG_WARN("Pointer 0x%x not from our pool", p);
@@ -168,7 +201,7 @@ template <class T, int MaxSize> class MemoryPool : public Allocator<T>
         for (int i = 0; i < MaxSize; i++) {
             if (!used[i]) {
                 used[i] = true;
-                this->auditAdd((int32_t)sizeof(T));
+                this->onAllocated();
                 LOG_HEAP("Allocated static pool item %d at 0x%x", i, &pool[i]);
                 return &pool[i];
             }
@@ -176,6 +209,10 @@ template <class T, int MaxSize> class MemoryPool : public Allocator<T>
 
         // No free slots available - return nullptr instead of asserting
         LOG_WARN("No free slots available in static memory pool");
+        this->onRefused();
         return nullptr;
     }
+
+  public:
+    virtual size_t capacity() const override { return MaxSize; }
 };

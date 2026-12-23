@@ -12,8 +12,10 @@
 // the verdict itself so a refusal cannot fail the next command: a Mesh-Tracker X1 failed init() that way and booted
 // with no radio interface.
 
+#include "PowerMon.h"
 #include "RecordingHal.h"
 #include "TestUtil.h"
+#include "UptimeClock.h"
 #include "lr2021_tests.h"
 #include "mesh/LR2021Interface.h"
 #include "mesh/MeshRadio.h"
@@ -60,10 +62,65 @@ class TestLr2021Interface : public LR2021Interface
     {
     }
 
+    unsigned irqArms = 0;
+    void setRadioIsr(void (*)()) override { ++irqArms; }
+    bool rawPending() const { return isRawSending() || rawTxLen != 0; }
+    bool hostDualSync = false;
+    uint32_t simNowUs = 0;
+
+    bool dualSyncSupportedByHost() const override { return hostDualSync; }
+    uint32_t dualSyncNowUs() const override { return simNowUs; }
+
     using LR20x0Interface<LR2021Radio>::applyRegulator;
+    using LR20x0Interface<LR2021Radio>::dualSync;
+    using LR20x0Interface<LR2021Radio>::dualSyncRestoreFailed;
+    using LR20x0Interface<LR2021Radio>::handleDualSyncIrqLocked;
+    using LR20x0Interface<LR2021Radio>::dualSyncFrameReadyLocked;
     using LR20x0Interface<LR2021Radio>::isChannelActive;
+    using LR20x0Interface<LR2021Radio>::rearmReceive;
     using LR20x0Interface<LR2021Radio>::launchTransmit;
+    using LR20x0Interface<LR2021Radio>::onDualSyncRxEndedLocked;
+    using LR20x0Interface<LR2021Radio>::serviceDualSyncLocked;
+    using LR20x0Interface<LR2021Radio>::startReceive;
     using LR20x0Interface<LR2021Radio>::startTransmitChecked;
+    using LR20x0Interface<LR2021Radio>::isActivelyReceiving;
+    using LR20x0Interface<LR2021Radio>::checkRxDoneIrqFlag;
+
+    bool restartRequested() const { return pendingNotification() == ISR_RX; }
+
+    bool tryResume() { return static_cast<RadioLibInterface *>(this)->resumeRunningReceive(); }
+
+    void setModem(uint8_t newSf, float newBw, uint16_t newPreamble = 16, uint8_t newSync = 0x2B, bool hybrid = true,
+                  bool mcFirst = false)
+    {
+        sf = newSf;
+        bw = newBw;
+        preambleLength = newPreamble;
+        syncWord = newSync;
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+        const bool wasDisabled = disabled;
+        disabled = true;
+        setMeshCoreSyncFirst(mcFirst);
+        disabled = wasDisabled;
+        meshCoreHybridSync = hybrid;
+#else
+        (void)hybrid;
+        (void)mcFirst;
+#endif
+    }
+
+    void resetStateForTest()
+    {
+        rawSending = false;
+        rawTxLen = 0;
+        rxOffline = false;
+        isReceiving = false;
+        chipRecoveryFailures = 0;
+        lastChipRecoveryMs = 0;
+        dualSync.cancel();
+        dualSyncRestoreFailed = false;
+        irqArms = 0;
+    }
 
     // The plain chip command: setStandbyXOSC() would also latch XOSC standby into the suite's shared driver.
     int16_t chipStandby(uint8_t mode) { return lora.standby(mode); }
@@ -99,6 +156,365 @@ static TestLr2021Interface &lr20x0Interface(RecordingHal &hal)
     hal.transactions.clear();
     return *iface;
 }
+
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+static void checkRawRefusal(uint16_t command, unsigned launches)
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    hal.rejectUnless(op16(command), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    const uint8_t frame[] = {1, 2, 3, 4};
+    PowerMon monitor;
+    auto *saved = powerMon;
+    const bool enabled = config.lora.tx_enabled;
+    powerMon = &monitor;
+    config.lora.tx_enabled = true;
+    iface.irqArms = 0;
+    const bool sent = static_cast<RadioInterface &>(iface).sendRawFrame(frame, sizeof(frame));
+    config.lora.tx_enabled = enabled;
+    powerMon = saved;
+    TEST_ASSERT_FALSE(sent);
+    TEST_ASSERT_FALSE(iface.rawPending());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(command)));
+    TEST_ASSERT_EQUAL_UINT32(launches, hal.count(op16(RADIOLIB_LR2021_CMD_SET_TX)));
+    TEST_ASSERT_EQUAL_UINT32(0, iface.irqArms);
+}
+
+static void test_raw_refused_sync_does_not_launch()
+{
+    checkRawRefusal(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD, 0);
+}
+
+static void test_raw_refused_tx_does_not_arm_irq()
+{
+    checkRawRefusal(RADIOLIB_LR2021_CMD_SET_TX, 1);
+}
+
+static void lr2021AnswerStatusIrq(RecordingHal &hal, uint32_t irq)
+{
+    hal.replies.erase(std::remove_if(hal.replies.begin(), hal.replies.end(),
+                                     [](const RecordingHal::Reply &r) {
+                                         return r.prefix.size() == 6 &&
+                                                std::all_of(r.prefix.begin(), r.prefix.end(), [](uint8_t b) { return b == 0; });
+                                     }),
+                      hal.replies.end());
+    hal.reply({0, 0, 0, 0, 0, 0}, 0x04,
+              {0x04, 0x04, static_cast<uint8_t>(irq >> 24), static_cast<uint8_t>(irq >> 16), static_cast<uint8_t>(irq >> 8),
+               static_cast<uint8_t>(irq)},
+              0);
+}
+
+static uint32_t lr2021DioIrqMask(const RecordingHal &hal)
+{
+    const auto *t = hal.last(op16(RADIOLIB_LR2021_CMD_SET_DIO_IRQ_CONFIG));
+    if (!t || t->size() < 7)
+        return 0;
+    return (static_cast<uint32_t>((*t)[3]) << 24) | (static_cast<uint32_t>((*t)[4]) << 16) |
+           (static_cast<uint32_t>((*t)[5]) << 8) | static_cast<uint32_t>((*t)[6]);
+}
+
+static std::vector<uint8_t> lr2021SyncWrites(const RecordingHal &hal)
+{
+    std::vector<uint8_t> out;
+    const auto op = op16(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD);
+    for (const auto &t : hal.transactions) {
+        if (t.size() == 3 && t[0] == op[0] && t[1] == op[1])
+            out.push_back(t[2]);
+    }
+    return out;
+}
+
+static void test_lr20x0_rearm_after_tx_programs_rx_word_and_rejects_failure()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.startReceive();
+    TEST_ASSERT_FALSE(iface.rxOffline);
+    TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+    const auto dyn = lr2021SyncWrites(hal);
+    TEST_ASSERT_EQUAL_UINT32(1, dyn.size());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, dyn[0]);
+    TEST_ASSERT_TRUE((lr2021DioIrqMask(hal) & RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED) != 0);
+
+    for (bool mcFirst : {false, true}) {
+        freshHal();
+        auto &i2 = lr20x0Interface(hal);
+        lr2021AnswerStatusIrq(hal, 0);
+        i2.resetStateForTest();
+        i2.hostDualSync = true;
+        i2.setModem(9, 62.5f, 16, 0x2B, true, mcFirst);
+        i2.startReceive();
+        TEST_ASSERT_FALSE(i2.rxOffline);
+        TEST_ASSERT_FALSE(i2.isLrDualSyncActive());
+        const auto w = lr2021SyncWrites(hal);
+        TEST_ASSERT_EQUAL_UINT32(1, w.size());
+        TEST_ASSERT_EQUAL_UINT8(mcFirst ? 0x22 : 0x1B, w[0]);
+        TEST_ASSERT_EQUAL_UINT32(0, lr2021DioIrqMask(hal) & RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    }
+
+    freshHal();
+    auto &i3 = lr20x0Interface(hal);
+    hal.rejectUnless(op16(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    i3.resetStateForTest();
+    i3.hostDualSync = true;
+    // Keep the shared test instance's SPI status width unchanged by skipping begin() recovery here.
+    i3.lastChipRecoveryMs = Time::skipZero(Time::getMillis());
+    i3.setModem(7, 62.5f, 16, 0x2B, true, false);
+    i3.startReceive();
+    TEST_ASSERT_TRUE(i3.rxOffline);
+    TEST_ASSERT_FALSE(i3.isLrDualSyncActive());
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_SET_RX)));
+    TEST_ASSERT_FALSE(i3.dualSync.chipSyncWordValid());
+
+    powerMon = saved;
+}
+
+static void test_lr20x0_dynamic_dual_rx_timeline_and_failure()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 1000;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    // RX_DONE joined PREAMBLE after the readout task's first negative check. Consume it on the same wake.
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR2021_IRQ_RX_DONE);
+    TEST_ASSERT_TRUE(iface.dualSyncFrameReadyLocked());
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    hal.transactions.clear();
+
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    TEST_ASSERT_FALSE(iface.dualSyncFrameReadyLocked());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+    // The radio thread resumes frame A after the readout task has already seen frame B's preamble.
+    lr2021AnswerStatusIrq(hal, 0);
+    hal.reply({0, 0}, 0x04, {0x04, 0x04}, 0);
+    TEST_ASSERT_TRUE(iface.tryResume());
+    hal.replies.pop_back();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+
+    iface.simNowUs = 40999;
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_EQUAL_UINT32(0, lr2021SyncWrites(hal).size());
+
+    iface.simNowUs = 41000;
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+    TEST_ASSERT_EQUAL_UINT8(0x12, lr2021SyncWrites(hal).back());
+
+    // Valid header with stale HEADER_ERR defers restore until frame end.
+    iface.simNowUs = 103000;
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID | RADIOLIB_LR2021_IRQ_LORA_HDR_CRC_ERROR);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isRestorePending());
+    iface.onDualSyncRxEndedLocked();
+    TEST_ASSERT_FALSE(iface.dualSync.isActive());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, lr2021SyncWrites(hal).back());
+
+    // Refused switch marks RX offline.
+    hal.transactions.clear();
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    iface.handleDualSyncIrqLocked();
+    hal.rejectUnless(op16(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD), [](const std::vector<uint8_t> &) { return false; }, 0x02);
+    iface.simNowUs = 150000;
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.serviceDualSyncLocked();
+    TEST_ASSERT_TRUE(iface.rxOffline);
+    TEST_ASSERT_TRUE(iface.dualSyncRestoreFailed);
+    TEST_ASSERT_FALSE(iface.tryResume());
+
+    powerMon = saved;
+}
+
+// A refused sync word leaves one protocol unheard. RX must be restarted at once, not at the next maintenance tick, and a
+// restart must bring both back: the switch to 0x12 and the return to 0x2B can each be the write that fails.
+static void test_lr20x0_dual_rx_restarts_after_a_refused_sync_word()
+{
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    for (const bool failRestore : {false, true}) {
+        RecordingHal &hal = freshHal();
+        auto &iface = lr20x0Interface(hal);
+        lr2021AnswerStatusIrq(hal, 0);
+        iface.resetStateForTest();
+        iface.hostDualSync = true;
+        iface.simNowUs = 1000;
+        iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+        iface.startReceive();
+        TEST_ASSERT_FALSE(iface.restartRequested());
+
+        lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+        iface.handleDualSyncIrqLocked();
+        lr2021AnswerStatusIrq(hal, 0);
+        iface.simNowUs += 40000;
+        if (failRestore) {
+            iface.serviceDualSyncLocked();
+            TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+            iface.simNowUs += 62000;
+        }
+        bool refuse = true;
+        hal.rejectUnless(
+            op16(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD), [&refuse](const std::vector<uint8_t> &) { return !refuse; }, 0x02);
+        iface.serviceDualSyncLocked();
+        TEST_ASSERT_TRUE(iface.rxOffline);
+        TEST_ASSERT_TRUE(iface.restartRequested());
+
+        refuse = false;
+        iface.rearmReceive(); // what the radio thread does with that notification
+        TEST_ASSERT_FALSE(iface.rxOffline);
+        TEST_ASSERT_FALSE(iface.dualSyncRestoreFailed);
+        TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+        TEST_ASSERT_EQUAL_UINT8(0x2B, lr2021SyncWrites(hal).back());
+        iface.simNowUs += 200000;
+        lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+        iface.handleDualSyncIrqLocked();
+        TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+        iface.resetStateForTest();
+    }
+    powerMon = saved;
+}
+
+// The radio thread can look before the readout task has served a preamble, and an edge can be lost to a failed status
+// read. Either way the flag stays for the task: clearing it here would lose the sync window and the MeshCore frame.
+static void test_lr20x0_dual_rx_leaves_a_latched_preamble_to_the_readout_task()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 1000;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    TEST_ASSERT_FALSE(iface.isActivelyReceiving());
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    TEST_ASSERT_TRUE(iface.isActivelyReceiving());
+    TEST_ASSERT_FALSE(iface.checkRxDoneIrqFlag());
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+
+    // Without dual RX the preamble is still cleared and held, as before.
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.setModem(7, 62.5f, 16, 0x2B, false, false);
+    iface.startReceive();
+    hal.transactions.clear();
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    TEST_ASSERT_TRUE(iface.isActivelyReceiving());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+
+    hal.reset();
+    iface.resetStateForTest();
+    powerMon = saved;
+}
+
+// A HEADER_ERR left latched by a failed frame must not swallow the switch for
+// the next preamble.
+static void test_lr20x0_dynamic_dual_rx_ignores_stale_header_error()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 0;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR2021_IRQ_LORA_HDR_CRC_ERROR);
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+
+    powerMon = saved;
+}
+
+// A CAD handoff would leave the chip deaf to one network, so a busy scan in dual mode re-arms the dual RX.
+static void test_lr20x0_busy_cad_rearms_the_dual_rx()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    lr2021AnswerIrq(hal, RADIOLIB_LR2021_IRQ_CAD_DETECTED | RADIOLIB_LR2021_IRQ_CAD_DONE);
+    TEST_ASSERT_TRUE(iface.isChannelActive());
+    TEST_ASSERT_EQUAL_UINT8(0x00, lr2021CadParams(hal)[4]);
+    iface.rearmReceive();
+    TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, lr2021SyncWrites(hal).back());
+
+    powerMon = saved;
+}
+
+// Side detectors carry their own sync word (0x2B or operator override) independent of the main detector.
+// A refused CAD never raises the IRQ pin: the scan must give up and report the channel free, not spin.
+static void test_lr20x0_isChannelActive_gives_up_on_a_cad_that_never_answers()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+    hal.irqPin = RADIOLIB_NC;
+
+    TEST_ASSERT_FALSE(iface.isChannelActive());
+
+    powerMon = saved;
+}
+
+static void test_lr20x0_side_detectors_keep_own_syncword()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    iface.setModem(9, 62.5f, 16, 0x2B, true, true);
+    const uint8_t sfs[] = {10}; // LR2021 requires side-detector SFs strictly above the primary SF
+    TEST_ASSERT_TRUE(iface.configureSideDetectors(sfs, 1));
+    const auto *sdSync = hal.last(op16(RADIOLIB_LR2021_CMD_SET_LORA_SIDE_DET_SYNCWORD));
+    TEST_ASSERT_NOT_NULL(sdSync);
+    TEST_ASSERT_EQUAL_UINT32(3, sdSync->size());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, (*sdSync)[2]);
+}
+#endif
 
 // The exit byte the interface sends is one the chip takes, and the CAD it asks for actually starts.
 static void test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts()
@@ -216,6 +632,18 @@ static void test_lr20x0_applyRegulator_keeps_a_refused_SetRegMode_to_itself()
 
 static void runLr20x0InterfaceTests()
 {
+#if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
+    RUN_TEST(test_raw_refused_sync_does_not_launch);
+    RUN_TEST(test_raw_refused_tx_does_not_arm_irq);
+    RUN_TEST(test_lr20x0_rearm_after_tx_programs_rx_word_and_rejects_failure);
+    RUN_TEST(test_lr20x0_dynamic_dual_rx_timeline_and_failure);
+    RUN_TEST(test_lr20x0_side_detectors_keep_own_syncword);
+    RUN_TEST(test_lr20x0_dynamic_dual_rx_ignores_stale_header_error);
+    RUN_TEST(test_lr20x0_dual_rx_restarts_after_a_refused_sync_word);
+    RUN_TEST(test_lr20x0_dual_rx_leaves_a_latched_preamble_to_the_readout_task);
+    RUN_TEST(test_lr20x0_busy_cad_rearms_the_dual_rx);
+    RUN_TEST(test_lr20x0_isChannelActive_gives_up_on_a_cad_that_never_answers);
+#endif
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);
     RUN_TEST(test_lr20x0_isChannelActive_reports_cad_done_free);

@@ -449,7 +449,9 @@ size_t MeshCoreRepeater::rewritePath(const uint8_t *raw, size_t len, const Frame
     const size_t payloadLen = len - info.header_len;
     const uint8_t newCount = appendSelf ? info.path_hash_count + 1 : info.path_hash_count - 1;
     const size_t newLen = appendSelf ? len + hashSize : len - hashSize;
-    if (newLen > outLen || newLen > MAX_FRAME_LEN || (!appendSelf && info.path_hash_count == 0))
+    constexpr uint8_t MAX_PATH_COUNT = 63; // the count has six bits
+    if (newLen > outLen || newLen > MAX_FRAME_LEN || (!appendSelf && info.path_hash_count == 0) ||
+        (appendSelf && info.path_hash_count >= MAX_PATH_COUNT))
         return 0;
 
     memcpy(out, raw, pathLenAt); // header (+ transport codes)

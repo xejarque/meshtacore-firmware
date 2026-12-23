@@ -2,6 +2,8 @@
 
 #include "MeshPacketQueue.h"
 #include "RadioInterface.h"
+#include "Throttle.h"
+#include "UptimeClock.h"
 #include "concurrency/NotifiedWorkerThread.h"
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -520,10 +522,13 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** The scan running is one of MeshCore's: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
     bool cadScanIsMeshCore() const { return meshCoreScan; }
+    /// True while the scan calibrates the CAD: the RX that follows a detection answers it.
+    bool cadScanIsProbe() const { return meshCoreCadProbe; }
 #else
     void noteCadScanFailed() {}
     uint8_t cadDetPeakOr(uint8_t own) const { return own; }
     bool cadScanIsMeshCore() const { return false; }
+    bool cadScanIsProbe() const { return false; }
 #endif
 
   public:
@@ -579,6 +584,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // Set only by isChannelActiveForMeshCore(); Meshtastic's scans run with both clear.
     uint8_t cadPeakOverride = 0;
     bool meshCoreScan = false;
+    bool meshCoreCadProbe = false;
 #endif
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
@@ -868,6 +874,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
   public:
 #endif
 
+  public:
+    /// True while continuous RX dynamically switches from 0x2B to 0x12 after preamble detection.
+    virtual bool isLrDualSyncActive() const { return false; }
+
   protected:
     /** True if a raw (non-MeshPacket) frame is currently being transmitted. */
     bool isRawSending() const { return rawSending; }
@@ -911,8 +921,25 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool receiveDetected(uint16_t irq, unsigned long syncWordHeaderValidFlag, unsigned long preambleDetectedFlag);
 
     /** Do any hardware setup needed on entry into send configuration for the radio.
-     * Subclasses can customize, but must also call this base method */
-    virtual void configHardwareForSend();
+     * Call the base method on success. A setup error must prevent launch. */
+    virtual int16_t configHardwareForSend();
+    int16_t checkedTxCommand(int16_t res);
+
+    /** RadioLib's scanChannel() with a bounded wait: a refused CAD never raises the IRQ it blocks on. */
+    template <typename Radio> int16_t boundedScanChannel(Radio &radio, const ChannelScanConfig_t &cfg)
+    {
+        const int16_t res = checkedTxCommand(radio.startChannelScan(cfg));
+        if (res != RADIOLIB_ERR_NONE)
+            return res;
+        const uint32_t startedMs = Time::getMillis();
+        const uint32_t limitMs = 4 * preambleTimeMsec + 500; // well past the longest CAD
+        while (!module.hal->digitalRead(module.getIrq())) {
+            if (!Throttle::isWithinTimespanMs(startedMs, limitMs))
+                return RADIOLIB_ERR_RX_TIMEOUT;
+            module.hal->yield();
+        }
+        return radio.getChannelScanResult();
+    }
 
     /** Put radioBuffer's first numbytes on air; a subclass may launch a payload it staged during the scan */
     virtual int16_t launchTransmit(size_t numbytes);
@@ -968,6 +995,13 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      * Subclasses must override, implement and then call into this base class implementation
      */
     virtual void setStandby();
+
+    /** setStandby() for callers that can recover: a driver that can lose its state returns the error instead. */
+    virtual int16_t trySetStandby()
+    {
+        setStandby();
+        return RADIOLIB_ERR_NONE;
+    }
 
     /** The LoRa header's raw coding rate and CRC flag for the frame the chip holds now; false where it cannot report
      *  them. Read with the frame, not later: on a chip left listening the status describes whatever it is receiving. */
@@ -1120,6 +1154,26 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** After TX, take over the RX that rearmReceiveFromIsr() started instead of restarting it; false if there is none */
     virtual bool adoptReceiveArmedFromIsr() { return false; }
 
+    /** LR dynamic dual-RX hooks driven by the readout task under RadioSequence; no-op on other radios. */
+    virtual uint32_t dualSyncWaitUs() const { return UINT32_MAX; }
+    virtual void handleDualSyncIrqLocked() {}
+    bool dualSyncFrameReadyLocked()
+    {
+        if (!isLrDualSyncActive())
+            return false;
+        handleDualSyncIrqLocked();
+        // RX_DONE can join a high PREAMBLE line before its selective clear, producing no second edge.
+        return iface->checkIrq(RADIOLIB_IRQ_RX_DONE) == 1;
+    }
+    virtual void onDualSyncRxEndedLocked() {}
+    virtual void serviceDualSyncLocked() {}
+
+    /** Wake the radio thread for a captured frame, or an RX to re-arm, without clobbering a pending TX/fragment notification. */
+    bool notifyReadout();
+    /** Dual RX: a preamble still latched is an edge the readout task has not served. Wake it to open the sync window,
+     *  never clear the flag here. False when `irqPreamble` is not set or this is not a dual RX. */
+    bool wakeForLatchedPreamble(bool irqPreamble);
+
     /** Software-poll substitute for a hardware DIO interrupt, for radios whose IRQ line sits behind
      * an I2C IO expander with no INT routed to the MCU (e.g. Meshnology W10, LORA_DIO1_SOFTWARE_POLL).
      * The chip-specific subclass polls the radio's IRQ status register from the radio thread and
@@ -1188,15 +1242,20 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool requestRearmFromIsr();
     /** The readout task's half of requestRearmFromIsr() */
     virtual void rearmReceiveFromTask() {}
+    /** Ensure startRxReadoutTask() has run before arming an IRQ mask that relies on it. */
+    void ensureRxReadoutTask()
+    {
+        if (!rxReadoutTaskTried)
+            startRxReadoutTask();
+    }
 
   private:
     /** Start the readout task above the calling task (the main loop), once */
     void startRxReadoutTask();
+    TickType_t dualSyncWaitTicks() const;
     static void rxReadoutTaskMain(void *arg);
     /** One readout, from the task, with the RadioLib calls handleReceiveInterrupt() makes */
     void readOutFromTask();
-    /** Wake the radio thread for a captured frame without clobbering a pending TX/fragment notification. */
-    bool notifyReadout();
     /** Move the oldest captured frame into radioBuffer; false if there is none */
     bool takeCapturedFrame(CapturedRxInfo &info);
 
@@ -1227,5 +1286,6 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool wakeRxReadout() { return false; }
     unsigned deliverCapturedFrames() { return 0; }
     bool hasCapturedFrames() const { return false; }
+    void ensureRxReadoutTask() {}
 #endif
 };

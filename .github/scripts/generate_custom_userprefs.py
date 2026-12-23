@@ -650,6 +650,9 @@ def main():
     if role_warning:
         print(f"::warning::{role_warning}", file=sys.stderr)
 
+    # The firmware stores these settings on its first boot, so an update to a stock build keeps them.
+    prefs["MTC_BUILDER_PREFS"] = "1"
+
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(prefs, f, indent=2)
 

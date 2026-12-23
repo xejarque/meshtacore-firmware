@@ -2709,7 +2709,6 @@ LoadFileResult NodeDB::loadProto(const char *filename, size_t protoSize, size_t 
     return state;
 }
 
-#if WARM_NODE_COUNT > 0
 void NodeDB::demoteOldestHotNodesToWarm()
 {
     const int keep = MAX_NUM_NODES;
@@ -2735,9 +2734,11 @@ void NodeDB::demoteOldestHotNodesToWarm()
             continue;
         // Warm entries carry no key length, so a partial key would be indistinguishable
         // from a full one. nullptr keeps the keyless placeholder that restores last_heard.
+#if WARM_NODE_COUNT > 0
         if (nodeInfoLiteGoesToWarmTier(&n))
             warmStore.absorb(n.num, n.last_heard, n.public_key.size == 32 ? n.public_key.bytes : nullptr, n.role,
                              warmProtectedCategory(n), nodeInfoLiteHasXeddsaSigned(&n));
+#endif
         // Demotion drops the node from the header table, so drop its satellites
         // too (the eviction chokepoint) - they'd otherwise orphan until the next
         // enforceSatelliteCaps pass.
@@ -2745,9 +2746,8 @@ void NodeDB::demoteOldestHotNodesToWarm()
         demoted++;
     }
     numMeshNodes = keep; // the resize() in loadFromDisk reclaims the demoted tail
-    LOG_MIGRATION("NodeDB migration: demoted %d node(s) over %d into the warm tier (keepers preferred)", demoted, keep);
+    LOG_MIGRATION("NodeDB migration: dropped %d node(s) over %d from the node list (keepers preferred)", demoted, keep);
 }
-#endif
 
 void NodeDB::nodeDBSelfCare()
 {
@@ -2775,10 +2775,8 @@ void NodeDB::nodeDBSelfCare()
         std::swap(meshNodes->at(0), *selfNode);
     }
 
-#if WARM_NODE_COUNT > 0
     if (nodesOverCap)
         demoteOldestHotNodesToWarm(); // demotes oldest NON-self overflow; index 0 (us) left in place
-#endif
 
     if (numMeshNodes > MAX_NUM_NODES) {
         LOG_WARN("NodeDB self-care: %d over cap %d, truncating", numMeshNodes, MAX_NUM_NODES);

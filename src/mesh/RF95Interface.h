@@ -81,7 +81,7 @@ class RF95Interface : public RadioLibInterface
     /**
      *  We override to turn on transmitter power as needed.
      */
-    virtual void configHardwareForSend() override;
+    virtual int16_t configHardwareForSend() override;
 
     uint32_t getPacketTime(uint32_t pl, bool received) override { return computePacketTime(*lora, pl, received); }
 

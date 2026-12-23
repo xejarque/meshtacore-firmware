@@ -17,6 +17,7 @@
 #include "NodeDB.h"
 #include "TestUtil.h"
 #include "modules/NexusCommandParse.h"
+#include "support/MockMeshService.h"
 #include "support/NexusModuleTestShim.h"
 #include <string.h>
 #include <unity.h>
@@ -268,7 +269,8 @@ static void test_a_jentastic_name_runs_inside_redirect(void)
 void setup()
 {
     initializeTestEnvironment();
-    nodeDB = new NodeDB(); // the dispatcher reads this node's own entry (POS, NODES...)
+    nodeDB = new NodeDB();           // the dispatcher reads this node's own entry (POS, NODES...)
+    service = new MockMeshService(); // RAM reads the phone queue
     module = new meshtastic::NexusModuleTestShim();
     UNITY_BEGIN();
     RUN_TEST(test_the_jentastic_roots_are_command_roots);

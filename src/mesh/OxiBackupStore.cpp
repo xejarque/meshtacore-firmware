@@ -267,7 +267,9 @@ void applyAtBoot(const Backup &b, Parts parts)
 {
     apply(b, parts);
 #if HAS_NEXUS
-    NexusRescue::reapplyToLive();
+    // The rescue copy is mostly radio and security settings: it only replaces them when config.proto was the broken file.
+    if (parts.config)
+        NexusRescue::reapplyToLive();
 #endif
 }
 

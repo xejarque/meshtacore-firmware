@@ -484,7 +484,7 @@ template <typename T> void SX128xInterface<T>::addReceiveMetadata(meshtastic_Mes
 
 /** We override to turn on transmitter power as needed.
  */
-template <typename T> void SX128xInterface<T>::configHardwareForSend()
+template <typename T> int16_t SX128xInterface<T>::configHardwareForSend()
 {
 #if ARCH_PORTDUINO
     if (portduino_config.lora_txen_pin.pin != RADIOLIB_NC) {
@@ -503,7 +503,7 @@ template <typename T> void SX128xInterface<T>::configHardwareForSend()
 #endif
 #endif
 
-    RadioLibInterface::configHardwareForSend();
+    return RadioLibInterface::configHardwareForSend();
 }
 
 // For power draw measurements, helpful to force radio to stay sleeping

@@ -21,6 +21,7 @@
 //     whole interval with at least half of it covered by readings, scaled to the whole interval.
 #include "modules/NexusTeleDia.h"
 #include "configuration.h"
+#include "meshUtils.h"
 #include "modules/NexusTeleDiaCodec.h"
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,30 @@ namespace
 {
 constexpr size_t PART_HDR = 4;
 uint32_t s_partsRx = 0;
+
+// A chat message may also start with "TB:"/"TD:": only take what cannot be typed text.
+bool looksTyped(const uint8_t *data, size_t len)
+{
+    char text[meshtastic_Constants_DATA_PAYLOAD_LEN + 1];
+    for (size_t i = 0; i < len; i++) {
+        if (data[i] < 0x20 && data[i] != '\n' && data[i] != '\r' && data[i] != '\t')
+            return false;
+        text[i] = (char)data[i];
+    }
+    text[len] = '\0';
+    return !sanitizeUtf8(text, len + 1);
+}
+
+bool hasPartPrefix(const meshtastic_Data &d)
+{
+    const uint8_t *bytes = d.payload.bytes;
+    if (d.payload.size <= 3 + PART_HDR)
+        return false;
+    if (memcmp(bytes, "TD:", 3) == 0) // basE91 has no space
+        return !memchr(bytes + 3, ' ', d.payload.size - 3);
+    const uint8_t partByte = bytes[5];
+    return memcmp(bytes, "TB:", 3) == 0 && (partByte >> 4) <= (partByte & 0x0F) && !looksTyped(bytes + 3, d.payload.size - 3);
+}
 
 // ---- basE91 (Joachim Henke): only to read "TD:" parts from older firmwares ----
 const char B91[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~\"";
@@ -103,8 +128,7 @@ bool isPart(const meshtastic_MeshPacket &mp)
     const auto &d = mp.decoded;
     if (d.portnum == PORT)
         return true;
-    return (d.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP || d.portnum == meshtastic_PortNum_PRIVATE_APP) &&
-           d.payload.size > 3 + PART_HDR && (memcmp(d.payload.bytes, "TB:", 3) == 0 || memcmp(d.payload.bytes, "TD:", 3) == 0);
+    return (d.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP || d.portnum == meshtastic_PortNum_PRIVATE_APP) && hasPartPrefix(d);
 }
 
 void handleRx(const meshtastic_MeshPacket &mp)

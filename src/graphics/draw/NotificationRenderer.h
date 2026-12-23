@@ -22,7 +22,9 @@ class NotificationRenderer
     static uint32_t alertBannerUntil; // 0 is a special case meaning forever
     static const char **optionsArrayPtr;
     static const int *optionsEnumPtr;
-    static uint8_t alertBannerOptions; // last x lines are selectable options
+    static void (*optionLabelGenerator)(int index, char *out, size_t outLen);
+    static constexpr size_t OPTION_LABEL_LEN = 24; // room for a generated option label
+    static uint8_t alertBannerOptions;             // last x lines are selectable options
     static std::function<void(int)> alertBannerCallback;
     static uint32_t numDigits;
     static uint32_t currentNumber;
@@ -42,6 +44,8 @@ class NotificationRenderer
     // line if the cache covers it, otherwise the raw line with any leading font tag stripped
     // on the fly. Exposed for unit tests.
     static const char *resolveBannerLine(uint16_t lineIndex, const char *rawLine, BannerFont &lineFont);
+    // Option `index`'s label: the caller's table entry, or the generator's text written into `buf`.
+    static const char *optionText(int index, char *buf, size_t bufLen);
     static void resetBanner();
     static void drawBannercallback(OLEDDisplay *display, OLEDDisplayUiState *state);
     static void drawAlertBannerOverlay(OLEDDisplay *display, OLEDDisplayUiState *state);

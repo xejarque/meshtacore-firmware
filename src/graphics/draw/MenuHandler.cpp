@@ -512,37 +512,32 @@ void menuHandler::deviceRolePicker()
     screen->showOverlayBanner(bannerOptions);
 }
 
+// Option 0 is Back and option n is slot n - 1, where slot 0 lets the firmware pick. Built when drawn: no 4 KB label table.
+static void frequencySlotLabel(int option, char *out, size_t outLen)
+{
+    if (option == 0)
+        snprintf(out, outLen, "Back");
+    else if (option == 1)
+        snprintf(out, outLen, "Slot 0 (Auto)");
+    else
+        snprintf(out, outLen, "Slot %d", option - 1);
+}
+
 void menuHandler::FrequencySlotPicker()
 {
-
     enum ReplyOptions : int { Back = -1 };
-    constexpr int MAX_CHANNEL_OPTIONS = 202;
-    static const char *optionsArray[MAX_CHANNEL_OPTIONS];
-    static int optionsEnumArray[MAX_CHANNEL_OPTIONS];
-    static char channelText[MAX_CHANNEL_OPTIONS - 1][12];
-    int options = 0;
-    optionsArray[options] = "Back";
-    optionsEnumArray[options++] = Back;
-    optionsArray[options] = "Slot 0 (Auto)";
-    optionsEnumArray[options++] = 0;
+    constexpr uint32_t MAX_SLOTS = 200; // plus Back and Auto: the 202 options the old label table held
 
     // The count the radio tunes against: 0 for UNSET, and an over-wide custom bandwidth falls back
     uint32_t numChannels = RadioInterface::frequencySlotCount(config.lora);
 
-    if (numChannels > (uint32_t)(MAX_CHANNEL_OPTIONS - 2))
-        numChannels = (uint32_t)(MAX_CHANNEL_OPTIONS - 2);
-
-    for (uint32_t ch = 1; ch <= numChannels; ch++) {
-        snprintf(channelText[ch - 1], sizeof(channelText[ch - 1]), "Slot %lu", (unsigned long)ch);
-        optionsArray[options] = channelText[ch - 1];
-        optionsEnumArray[options++] = (int)ch;
-    }
+    if (numChannels > MAX_SLOTS)
+        numChannels = MAX_SLOTS;
 
     BannerOverlayOptions bannerOptions;
     bannerOptions.message = "Frequency Slot";
-    bannerOptions.optionsArrayPtr = optionsArray;
-    bannerOptions.optionsEnumPtr = optionsEnumArray;
-    bannerOptions.optionsCount = options;
+    bannerOptions.optionLabelGenerator = frequencySlotLabel;
+    bannerOptions.optionsCount = static_cast<uint8_t>(numChannels + 2);
 
     // Start highlight on current channel if possible, otherwise on "1"
     int initial = (int)config.lora.channel_num + 1;
@@ -551,13 +546,14 @@ void menuHandler::FrequencySlotPicker()
     bannerOptions.InitialSelected = initial;
 
     bannerOptions.bannerCallback = [](int selected) -> void {
-        if (selected == Back) {
+        const int slot = selected - 1;
+        if (slot == Back) {
             menuHandler::menuQueue = menuHandler::LoraMenu;
             screen->runNow();
             return;
         }
 
-        config.lora.channel_num = selected;
+        config.lora.channel_num = slot;
         service->reloadConfig(SEGMENT_CONFIG);
     };
 

@@ -645,7 +645,7 @@ void SX126xInterface::addReceiveMetadata(meshtastic_MeshPacket *mp)
 
 /** We override to turn on transmitter power as needed.
  */
-void SX126xInterface::configHardwareForSend()
+int16_t SX126xInterface::configHardwareForSend()
 {
 #ifdef MESHTASTIC_RX_READOUT_TASK
     rearmState = REARM_NONE; // only this TX's TX_DONE may re-arm, never a stale one from a TX the poll completed
@@ -656,8 +656,10 @@ void SX126xInterface::configHardwareForSend()
     // no LoRa sync word register: RadioLib rejects the write.
     if (!altModemActive()) {
         int err = lora.setSyncWord(isRawSending() ? meshCoreSyncWord : syncWord);
-        if (err != RADIOLIB_ERR_NONE)
+        if (err != RADIOLIB_ERR_NONE) {
             LOG_ERROR("SX126X setSyncWord %s%d", radioLibErr, err);
+            return err;
+        }
     }
 #endif
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -665,12 +667,14 @@ void SX126xInterface::configHardwareForSend()
     // Ours is restored in startReceive().
     const uint16_t meshCorePreamble = sf <= 8 ? 32 : 16;
     if (!altModemActive() && isRawSending() && meshCorePreamble != preambleLength) {
-        if (lora.setPreambleLength(meshCorePreamble) == RADIOLIB_ERR_NONE)
-            meshCorePreambleSet = true;
+        const int16_t err = lora.setPreambleLength(meshCorePreamble);
+        if (err != RADIOLIB_ERR_NONE)
+            return err;
+        meshCorePreambleSet = true;
     }
 #endif
     setTransmitEnable(true);
-    RadioLibInterface::configHardwareForSend();
+    return RadioLibInterface::configHardwareForSend();
 }
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
