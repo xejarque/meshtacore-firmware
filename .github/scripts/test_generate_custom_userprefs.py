@@ -137,7 +137,8 @@ class CustomPrefsSanitizing(unittest.TestCase):
 
 class BuilderMark(unittest.TestCase):
     """The mark makes the firmware store the builder's settings, so a later stock build keeps them. The stock
-    userPrefs.jsonc must not carry it: those builds would store their defaults and shadow the builder's."""
+    userPrefs.jsonc must not carry it: those builds would store their defaults and shadow the builder's.
+    """
 
     def test_only_builder_output_is_marked(self):
         stock = Path(__file__).resolve().parents[2] / "userPrefs.jsonc"
