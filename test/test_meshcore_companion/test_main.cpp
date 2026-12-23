@@ -20,6 +20,7 @@
 #include "FSCommon.h"
 #include "TestUtil.h"
 #include "TypeConversions.h"
+#include "mesh/RawTunnel.h"
 #include "modules/NexusMeshCoreKey.h"
 #include "modules/NexusModule.h"
 #include "support/MockMeshService.h"
@@ -3658,6 +3659,172 @@ void test_meshtastic_node_in_meshcore_range_is_not_a_peer(void)
     TEST_ASSERT_FALSE(nodeInfoLiteIsMeshCorePeer(nullptr));
 }
 
+// Raw tunnel (src/mesh/RawTunnel.h). These pin the JRAW wire format the app parses, that nothing reaches the phone or the
+// air with FEATURES RAW off, and that the phone queue keeps its last quarter for the official apps' own traffic.
+struct RawTunnelSetup {
+    GroupSetup group;
+    MockMeshService phone;
+    MeshService *previousService = service;
+    meshtastic::NexusModule nexus;
+    meshtastic::NexusModule *previousNexus = meshtastic::nexusModule;
+
+    RawTunnelSetup()
+    {
+        phone.api_state = MeshService::STATE_BLE;
+        service = &phone;
+        nexus.setNexusFeaturesHex(meshtastic::FEATURE_RAW_TUNNEL_TO_PHONE);
+        meshtastic::nexusModule = &nexus;
+    }
+    ~RawTunnelSetup()
+    {
+        while (meshtastic_MeshPacket *p = phone.getForPhone())
+            packetPool.release(p);
+        service = previousService;
+        meshtastic::nexusModule = previousNexus;
+    }
+};
+
+static void fillFrame(uint8_t *frame, size_t len, uint8_t payloadType)
+{
+    for (size_t i = 0; i < len; i++)
+        frame[i] = (uint8_t)i;
+    frame[0] = (uint8_t)((payloadType << 2) | 1); // flood
+    frame[1] = 0;                                 // empty path
+}
+
+static meshtastic_MeshPacket rawWrapper(const uint8_t *chunk, size_t len, uint8_t sequence, uint8_t index, uint8_t count)
+{
+    meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+    p.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    const uint8_t header[] = {'J', 'R', 'A', 'W', 1, 1, sequence, index, count};
+    memcpy(p.encrypted.bytes, header, sizeof(header));
+    memcpy(p.encrypted.bytes + sizeof(header), chunk, len);
+    p.encrypted.size = sizeof(header) + len;
+    return p;
+}
+
+void test_raw_tunnel_hands_a_heard_frame_to_the_phone_in_the_app_format(void)
+{
+    RawTunnelSetup s;
+    uint8_t frame[20];
+    fillFrame(frame, sizeof(frame), 0x05);
+
+    rawtunnel::forwardToPhone(frame, sizeof(frame), -4.25f, -90, 120.0f, 2);
+
+    meshtastic_MeshPacket *p = s.phone.getForPhone();
+    TEST_ASSERT_NOT_NULL(p);
+    TEST_ASSERT_EQUAL_UINT32(nodeDB->getNodeNum(), p->from);
+    TEST_ASSERT_EQUAL_UINT32(NODENUM_BROADCAST, p->to);
+    TEST_ASSERT_EQUAL(meshtastic_MeshPacket_encrypted_tag, p->which_payload_variant);
+    TEST_ASSERT_EQUAL_INT32(-90, p->rx_rssi);
+    TEST_ASSERT_EQUAL_FLOAT(-4.25f, p->rx_snr);
+    TEST_ASSERT_EQUAL_FLOAT(120.0f, p->rx_frequency_error);
+    TEST_ASSERT_EQUAL_UINT8(2, p->rx_coding_rate);
+    TEST_ASSERT_EQUAL_UINT(rawtunnel::HEADER_LEN + sizeof(frame), p->encrypted.size);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY("JRAW\x01\x01", p->encrypted.bytes, 6);
+    TEST_ASSERT_NOT_EQUAL(0, p->encrypted.bytes[6]);
+    TEST_ASSERT_EQUAL_UINT8(0, p->encrypted.bytes[7]);
+    TEST_ASSERT_EQUAL_UINT8(1, p->encrypted.bytes[8]);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(frame, p->encrypted.bytes + rawtunnel::HEADER_LEN, sizeof(frame));
+    packetPool.release(p);
+}
+
+void test_raw_tunnel_cuts_a_long_frame_in_two_chunks(void)
+{
+    RawTunnelSetup s;
+    uint8_t frame[rawtunnel::MAX_FRAME_LEN];
+    fillFrame(frame, sizeof(frame), 0x05);
+
+    rawtunnel::forwardToPhone(frame, sizeof(frame), 0, -90, 0, 0);
+
+    meshtastic_MeshPacket *first = s.phone.getForPhone();
+    meshtastic_MeshPacket *second = s.phone.getForPhone();
+    TEST_ASSERT_NOT_NULL(first);
+    TEST_ASSERT_NOT_NULL(second);
+    TEST_ASSERT_EQUAL_UINT8(first->encrypted.bytes[6], second->encrypted.bytes[6]);
+    TEST_ASSERT_EQUAL_UINT8(1, second->encrypted.bytes[7]);
+    TEST_ASSERT_EQUAL_UINT8(2, second->encrypted.bytes[8]);
+    TEST_ASSERT_EQUAL_UINT(256, first->encrypted.size);
+    TEST_ASSERT_EQUAL_UINT(rawtunnel::HEADER_LEN + sizeof(frame) - rawtunnel::CHUNK_SIZE, second->encrypted.size);
+    packetPool.release(first);
+    packetPool.release(second);
+}
+
+void test_raw_tunnel_queues_nothing_when_off_absent_or_nearly_full(void)
+{
+    RawTunnelSetup s;
+    uint8_t frame[20];
+    fillFrame(frame, sizeof(frame), 0x05);
+
+    s.nexus.setNexusFeaturesHex(0);
+    rawtunnel::forwardToPhone(frame, sizeof(frame), 0, -90, 0, 0);
+    TEST_ASSERT_NULL(s.phone.getForPhone());
+
+    s.nexus.setNexusFeaturesHex(meshtastic::FEATURE_RAW_TUNNEL_TO_PHONE);
+    s.phone.api_state = MeshService::STATE_DISCONNECTED;
+    rawtunnel::forwardToPhone(frame, sizeof(frame), 0, -90, 0, 0);
+    TEST_ASSERT_NULL(s.phone.getForPhone());
+
+    s.phone.api_state = MeshService::STATE_BLE;
+    for (int i = 0; i < (int)MAX_RX_TOPHONE; i++)
+        rawtunnel::forwardToPhone(frame, sizeof(frame), 0, -90, 0, 0);
+    TEST_ASSERT_EQUAL_INT((int)(MAX_RX_TOPHONE / 4), s.phone.toPhoneQueueRoom());
+}
+
+void test_raw_tunnel_sends_the_phones_frame_only_while_enabled(void)
+{
+    RawTunnelSetup s;
+    uint8_t frame[20];
+    fillFrame(frame, sizeof(frame), 0x05);
+    const meshtastic_MeshPacket wrapper = rawWrapper(frame, sizeof(frame), 7, 0, 1);
+
+    s.nexus.setNexusFeaturesHex(0);
+    TEST_ASSERT_TRUE(rawtunnel::handleFromPhone(wrapper, &s));
+    TEST_ASSERT_EQUAL_UINT(0, s.group.radio.framesQueued);
+
+    s.nexus.setNexusFeaturesHex(meshtastic::FEATURE_RAW_TUNNEL_TO_PHONE);
+    TEST_ASSERT_TRUE(rawtunnel::handleFromPhone(wrapper, &s));
+    TEST_ASSERT_EQUAL_UINT(1, s.group.radio.framesQueued);
+    TEST_ASSERT_EQUAL_UINT(sizeof(frame), s.group.radio.frameLen);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(frame, s.group.radio.frame, sizeof(frame));
+
+    meshtastic_MeshPacket ordinary = wrapper;
+    ordinary.encrypted.bytes[0] = 'X';
+    TEST_ASSERT_FALSE(rawtunnel::handleFromPhone(ordinary, &s));
+}
+
+void test_raw_tunnel_joins_two_chunks_of_the_same_client_only(void)
+{
+    RawTunnelSetup s;
+    uint8_t frame[rawtunnel::MAX_FRAME_LEN];
+    fillFrame(frame, sizeof(frame), 0x05);
+    const meshtastic_MeshPacket first = rawWrapper(frame, rawtunnel::CHUNK_SIZE, 9, 0, 2);
+    const meshtastic_MeshPacket second =
+        rawWrapper(frame + rawtunnel::CHUNK_SIZE, sizeof(frame) - rawtunnel::CHUNK_SIZE, 9, 1, 2);
+    int otherClient = 0;
+
+    rawtunnel::handleFromPhone(first, &s);
+    rawtunnel::handleFromPhone(second, &otherClient);
+    TEST_ASSERT_EQUAL_UINT(0, s.group.radio.framesQueued);
+
+    rawtunnel::handleFromPhone(second, &s);
+    TEST_ASSERT_EQUAL_UINT(1, s.group.radio.framesQueued);
+    TEST_ASSERT_EQUAL_UINT(sizeof(frame), s.group.radio.frameLen);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(frame, s.group.radio.frame, sizeof(frame));
+}
+
+void test_raw_tunnel_obeys_the_output_firewall(void)
+{
+    RawTunnelSetup s;
+    uint8_t advert[110];
+    fillFrame(advert, sizeof(advert), 0x04);
+    s.nexus.setNexusOutDropHex(1); // OUTDROP NI
+
+    rawtunnel::handleFromPhone(rawWrapper(advert, sizeof(advert), 3, 0, 1), &s);
+
+    TEST_ASSERT_EQUAL_UINT(0, s.group.radio.framesQueued);
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -3809,6 +3976,12 @@ void setup()
     RUN_TEST(test_group_text_naming_a_contact_does_not_touch_its_metadata);
     RUN_TEST(test_meshtastic_node_in_meshcore_range_is_not_a_peer);
 #endif
+    RUN_TEST(test_raw_tunnel_hands_a_heard_frame_to_the_phone_in_the_app_format);
+    RUN_TEST(test_raw_tunnel_cuts_a_long_frame_in_two_chunks);
+    RUN_TEST(test_raw_tunnel_queues_nothing_when_off_absent_or_nearly_full);
+    RUN_TEST(test_raw_tunnel_sends_the_phones_frame_only_while_enabled);
+    RUN_TEST(test_raw_tunnel_joins_two_chunks_of_the_same_client_only);
+    RUN_TEST(test_raw_tunnel_obeys_the_output_firewall);
     exit(UNITY_END());
 }
 

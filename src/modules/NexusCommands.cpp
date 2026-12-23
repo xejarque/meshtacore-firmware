@@ -2392,8 +2392,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         }
     }
     // Nexus v66: /mtc FEATURES — toggle feature bits persisted in NexusVault::features_mask
-    // (uint64). Four bits today: FORWARD_OPAQUE_TO_PHONE (0), FORWARD_FOREIGN_PKI_TO_PHONE (1),
-    // DISABLE_AGC_RESET (2), LATEBASE (3).
+    // (uint64). Bits and names: see the FEATURE_* constants in NexusModule.h.
     // RAM-only per SAVEVAULT SCOPE RULE — operators persist via /mtc SAVE. Mirrors the FIREWALL
     // command's RAM-only posture (only FEATURES persist).
     else if (strcasecmp(cmd, "FEATURES") == 0 || strncasecmp(cmd, "FEATURES ", 9) == 0) {
@@ -2415,9 +2414,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             // One reply holds NEXUS_MAX_REPLY bytes: short names (all accepted by FEATURES <NAME>), several to a line.
             auto st = [m](uint64_t bit) { return (m & bit) ? "ON" : "off"; };
             auto enabled = [m](uint64_t disableBit) { return (m & disableBit) ? "off" : "ON"; };
-            snprintf(replyMsg + l, sizeof(replyMsg) - l, "OPAQUE:%s PKI:%s DISABLE_AGC_RESET:%s\nLATEBASE:%s BASEFILL:%s BASEEARLY:%s",
+            snprintf(replyMsg + l, sizeof(replyMsg) - l, "OPAQUE:%s PKI:%s DISABLE_AGC_RESET:%s\nLATEBASE:%s BASEFILL:%s BASEEARLY:%s RAW:%s",
                      st(FEATURE_FORWARD_OPAQUE_TO_PHONE), st(FEATURE_FORWARD_FOREIGN_PKI_TO_PHONE), st(FEATURE_DISABLE_AGC_RESET),
-                     st(FEATURE_LATEBASE), enabled(FEATURE_DISABLE_BASEFILL), enabled(FEATURE_DISABLE_BASEEARLY));
+                     st(FEATURE_LATEBASE), enabled(FEATURE_DISABLE_BASEFILL), enabled(FEATURE_DISABLE_BASEEARLY),
+                     st(FEATURE_RAW_TUNNEL_TO_PHONE));
         } else if (strcasecmp(sub, "OFF") == 0) {
             // FEATURES OFF: clear all bits.
             setNexusFeaturesHex(0);
@@ -2502,6 +2502,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                            strcasecmp(name, "LBASE") == 0 || strcasecmp(name, "LB") == 0) {
                     bit = FEATURE_LATEBASE;
                     displayName = "LATEBASE";
+                } else if (strcasecmp(name, "RAW_TUNNEL_TO_PHONE") == 0 || strcasecmp(name, "RAW_TUNNEL") == 0 ||
+                           strcasecmp(name, "RAW") == 0) {
+                    bit = FEATURE_RAW_TUNNEL_TO_PHONE;
+                    displayName = "RAW_TUNNEL_TO_PHONE";
                 } else if (strcasecmp(name, "BASEFILL") == 0 || strcasecmp(name, "BFILL") == 0) {
                     bit = FEATURE_DISABLE_BASEFILL;
                     storedInverted = true;
@@ -2513,7 +2517,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 }
                 if (bit == 0) {
                     snprintf(replyMsg, sizeof(replyMsg),
-                             "MESHTACORE FEATURES: unknown name '%s' (try OPAQUE / PKI / AGC / LATEBASE / BASEFILL / BASEEARLY)",
+                             "MESHTACORE FEATURES: unknown name '%s' (try OPAQUE / PKI / AGC / LATEBASE / RAW / BASEFILL / BASEEARLY)",
                              name);
                 } else {
                     bool turnOn = true;
@@ -7769,7 +7773,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             appendPaging("Usage: FEATURES <NAME> [ON|OFF]         -> Toggle named bit (default ON)\n");
             appendPaging("CLIENT_BASE, on by default: BASEFILL (BFILL) relays a broadcast late while a favorite neighbor may "
                          "have missed it; BASEEARLY (BEARLY) relays a favorite's directly heard packet early.\n");
-            appendPaging("Names: FORWARD_OPAQUE_TO_PHONE (alias OPAQUE), FORWARD_FOREIGN_PKI_TO_PHONE (alias PKI), DISABLE_AGC_RESET (alias AGC), LATEBASE (alias LB)\n");
+            appendPaging("Names: FORWARD_OPAQUE_TO_PHONE (alias OPAQUE), FORWARD_FOREIGN_PKI_TO_PHONE (alias PKI), DISABLE_AGC_RESET (alias AGC), LATEBASE (alias LB), RAW_TUNNEL_TO_PHONE (alias RAW)\n");
             appendPaging("Persistence: RAM-only. /mtc SAVE to write features_mask to /nexus.bin vault.");
             snprintf(replyMsg, sizeof(replyMsg), "MESHTACORE: Paging FEATURES help...");
         } else if (strcasecmp(sub, "SIGINT") == 0 || strcasecmp(sub, "SCAN") == 0) {

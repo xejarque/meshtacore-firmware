@@ -618,6 +618,15 @@ void MeshService::sendToPhone(meshtastic_MeshPacket *p)
     fromNum++;
 }
 
+void MeshService::sendOpaqueToPhone(meshtastic_MeshPacket *p)
+{
+    if (!toPhoneQueue.enqueue(p, 0)) {
+        LOG_CRIT("Queue to toPhoneQueue failed");
+        releaseToPool(p);
+    }
+    fromNum++;
+}
+
 void MeshService::sendMqttMessageToClientProxy(meshtastic_MqttClientProxyMessage *m)
 {
     LOG_DEBUG("Send mqtt msg on topic '%s' to proxy client", m->topic);

@@ -5,6 +5,7 @@
 #include "NodeDB.h"
 #include "PowerMon.h"
 #include "RadioTxHook.h"
+#include "RawTunnel.h"
 #include "SPILock.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
@@ -1092,7 +1093,6 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
             // the relay.
             if (meshCoreRepeater.handleReceivedFrame((const uint8_t *)&radioBuffer, length, mcSnr,
                                                      getPacketTime(length, false))) {
-#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
                 // The frequency error comes with the captured frame when the readout task took it; on the thread path the
                 // chip still holds this frame's status, so it is read here, as addReceiveMetadata() does for Meshtastic.
                 const float mcFreqErr = captured ? captured->frequencyError : readFrequencyError();
@@ -1101,9 +1101,13 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
                 const bool mcHeaderRead = captured ? captured->headerInfoValid : readRxHeaderInfo(mcCodingRate, mcHasCrc);
                 if (captured && mcHeaderRead)
                     mcCodingRate = captured->rxCR;
+#if MESHTASTIC_ENABLE_MESHCORE_COMPANION
                 meshCoreCompanion.handleFrame((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr,
                                               mcHeaderRead ? mcCodingRate : 0);
 #endif
+                // After the companion, so the texts it makes take their place in the phone queue first.
+                rawtunnel::forwardToPhone((const uint8_t *)&radioBuffer, length, mcSnr, mcRssi, mcFreqErr,
+                                          mcHeaderRead ? mcCodingRate : 0);
             }
             wakeMeshCoreRelay(); // when the adaptive relay delay elapses
             airTime->logAirtime(RX_LOG, rxMsec);
