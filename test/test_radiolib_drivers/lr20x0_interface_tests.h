@@ -77,6 +77,7 @@ class TestLr2021Interface : public LR2021Interface
     using LR20x0Interface<LR2021Radio>::handleDualSyncIrqLocked;
     using LR20x0Interface<LR2021Radio>::dualSyncFrameReadyLocked;
     using LR20x0Interface<LR2021Radio>::isChannelActive;
+    using LR20x0Interface<LR2021Radio>::rearmReceive;
     using LR20x0Interface<LR2021Radio>::launchTransmit;
     using LR20x0Interface<LR2021Radio>::onDualSyncRxEndedLocked;
     using LR20x0Interface<LR2021Radio>::serviceDualSyncLocked;
@@ -338,6 +339,57 @@ static void test_lr20x0_dynamic_dual_rx_timeline_and_failure()
     powerMon = saved;
 }
 
+// A HEADER_ERR left latched by a failed frame must not swallow the switch for
+// the next preamble.
+static void test_lr20x0_dynamic_dual_rx_ignores_stale_header_error()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 0;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR2021_IRQ_LORA_HDR_CRC_ERROR);
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+
+    powerMon = saved;
+}
+
+// A CAD handoff would leave the chip deaf to one network, so a busy scan in dual mode re-arms the dual RX.
+static void test_lr20x0_busy_cad_rearms_the_dual_rx()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    lr2021AnswerIrq(hal, RADIOLIB_LR2021_IRQ_CAD_DETECTED | RADIOLIB_LR2021_IRQ_CAD_DONE);
+    TEST_ASSERT_TRUE(iface.isChannelActive());
+    TEST_ASSERT_EQUAL_UINT8(0x00, lr2021CadParams(hal)[4]);
+    iface.rearmReceive();
+    TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+    TEST_ASSERT_EQUAL_UINT8(0x2B, lr2021SyncWrites(hal).back());
+
+    powerMon = saved;
+}
+
 // Side detectors carry their own sync word (0x2B or operator override) independent of the main detector.
 static void test_lr20x0_side_detectors_keep_own_syncword()
 {
@@ -475,6 +527,8 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_rearm_after_tx_programs_rx_word_and_rejects_failure);
     RUN_TEST(test_lr20x0_dynamic_dual_rx_timeline_and_failure);
     RUN_TEST(test_lr20x0_side_detectors_keep_own_syncword);
+    RUN_TEST(test_lr20x0_dynamic_dual_rx_ignores_stale_header_error);
+    RUN_TEST(test_lr20x0_busy_cad_rearms_the_dual_rx);
 #endif
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);

@@ -320,8 +320,35 @@ static void test_lr1110_dynamic_dual_rx_header_cancel_and_failure()
     powerMon = saved;
 }
 
+// A HEADER_ERR left latched by a failed frame must not swallow the switch for
+// the next preamble.
+static void test_lr1110_dynamic_dual_rx_ignores_stale_header_error()
+{
+    auto &hal = freshHal();
+    auto &iface = lr1110TestInstance(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    hal.reply(op16(RADIOLIB_LR11X0_CMD_GET_PACKET_TYPE), 0x04, {0x04, RADIOLIB_LR11X0_PACKET_TYPE_LORA}, 1);
+    lr1110AnswerIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 0;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    lr1110AnswerIrq(hal, RADIOLIB_LR11X0_IRQ_PREAMBLE_DETECTED | RADIOLIB_LR11X0_IRQ_HEADER_ERR);
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+
+    powerMon = saved;
+}
+
 static void runLr1110InterfaceTests()
 {
+    RUN_TEST(test_lr1110_dynamic_dual_rx_ignores_stale_header_error);
     RUN_TEST(test_lr1110_raw_setup_failure_then_resend);
     RUN_TEST(test_lr1110_rearm_after_tx_programs_rx_word_and_rejects_failure);
     RUN_TEST(test_lr1110_dynamic_dual_rx_preamble_timeline);

@@ -812,8 +812,12 @@ template <typename T> LrDualSync::IrqFlags LR20x0Interface<T>::readDualSyncIrqFl
     const bool rxDone = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_RX_DONE)) != 0;
     const bool crcErr = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_CRC_ERR)) != 0;
     const bool timeout = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_TIMEOUT)) != 0;
-    // A stale HEADER_ERR can stay latched beside a fresh HEADER_VALID on LR20x0.
-    return {preamble, headerValid, rxDone || crcErr || timeout || (headerErr && !headerValid)};
+    // HEADER_ERR never reaches the IRQ line, so beside a new preamble it is left over from an earlier frame.
+    const bool staleHeaderErr = headerErr && preamble && !headerValid && !rxDone && !crcErr && !timeout;
+    if (staleHeaderErr)
+        lora.clearIrq(1UL << RADIOLIB_IRQ_HEADER_ERR);
+    // A stale HEADER_ERR can also stay latched beside a fresh HEADER_VALID on LR20x0.
+    return {preamble, headerValid, rxDone || crcErr || timeout || (headerErr && !headerValid && !staleHeaderErr)};
 }
 
 template <typename T> int16_t LR20x0Interface<T>::writeDualSyncWord(uint8_t word)
@@ -1228,12 +1232,15 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
     // SetLoraCadParams exit mode: 0x00 CAD only, 0x01 RX on detection, 0x10 TX when clear, as on LR11x0. RadioLib's
     // RADIOLIB_LR2021_CAD_EXIT_MODE_RX is 0x02, which the chip refuses with a processing error (-706), so no scan runs.
     static constexpr uint8_t CAD_EXIT_MODE_RX = 0x01;
+    // Dual RX needs the preamble interrupt, which a CAD handoff lacks: go back to standby and re-arm it instead.
+    static constexpr uint8_t CAD_EXIT_MODE_STANDBY = 0x00;
+    const bool handOffToRx = !dualSync.isEnabled() || cadScanIsProbe();
     ChannelScanConfig_t cfg = {.cad = {.symNum = symNum,
                                        .detPeak = cadDetPeakOr(detPeak),
                                        // ignored: SetLoraCadParams has no det_min - that byte carries
                                        // pnr_delta, which scanChannel() takes from lora.fastCad below
                                        .detMin = RADIOLIB_LR2021_CAD_PARAM_DEFAULT,
-                                       .exitMode = CAD_EXIT_MODE_RX,
+                                       .exitMode = handOffToRx ? CAD_EXIT_MODE_RX : CAD_EXIT_MODE_STANDBY,
                                        .timeout = cadRxTimeoutUsec,
                                        // DS rev 2.2 6.8.3: only routes IRQs to a pin, so keep
                                        // preamble/header off it - they would fire the ISR mid-frame
@@ -1267,7 +1274,8 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
             // The chip auto-entered RX. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.
             lora.clearIrqFlags(RADIOLIB_LR2021_IRQ_CAD_DONE | RADIOLIB_LR2021_IRQ_CAD_DETECTED);
-            noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
+            if (handOffToRx)
+                noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
         }
         if (result != RADIOLIB_CHANNEL_FREE) {

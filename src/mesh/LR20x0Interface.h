@@ -200,7 +200,6 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     LrDualSync::IrqFlags readDualSyncIrqFlags();
     int16_t writeDualSyncWord(uint8_t word);
     void failDualSyncWrite();
-
     /** Recover a chip that lost its runtime state via the same full begin() the band-hop path uses */
     bool recoverChipStateLoss() override;
 };

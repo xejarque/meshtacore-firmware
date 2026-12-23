@@ -845,7 +845,9 @@ MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8
     if (!idleForNoiseSample())
         return PROBE_FAILED;
     (void)radio.takeCadScanFailure();
+    radio.meshCoreCadProbe = true;
     const bool busy = radio.isChannelActiveForMeshCore(peak);
+    radio.meshCoreCadProbe = false;
     const bool failed = radio.takeCadScanFailure();
     if (busy) {
         // The chip went on receiving what it found; that RX answers the probe.

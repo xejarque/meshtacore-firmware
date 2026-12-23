@@ -520,10 +520,13 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** The scan running is one of MeshCore's: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
     bool cadScanIsMeshCore() const { return meshCoreScan; }
+    /// True while the scan calibrates the CAD: the RX that follows a detection answers it.
+    bool cadScanIsProbe() const { return meshCoreCadProbe; }
 #else
     void noteCadScanFailed() {}
     uint8_t cadDetPeakOr(uint8_t own) const { return own; }
     bool cadScanIsMeshCore() const { return false; }
+    bool cadScanIsProbe() const { return false; }
 #endif
 
   public:
@@ -579,6 +582,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // Set only by isChannelActiveForMeshCore(); Meshtastic's scans run with both clear.
     uint8_t cadPeakOverride = 0;
     bool meshCoreScan = false;
+    bool meshCoreCadProbe = false;
 #endif
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
@@ -826,8 +830,6 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     virtual uint16_t meshCoreHybridRxWord() const { return MESHTASTIC_MESHCORE_RX_SYNCWORD; }
     /// True where no single word hears both networks at every level, so one of them has to come first.
     virtual bool hasMeshCoreSyncPriority() const { return false; }
-    /// True while continuous RX dynamically switches from 0x2B to 0x12 after preamble detection.
-    virtual bool isLrDualSyncActive() const { return false; }
     /// Put MeshCore or Meshtastic first, turning the hybrid sync on; /mtc SAVE keeps it. False without a priority.
     bool setMeshCoreSyncFirst(bool meshCoreFirst);
     bool isMeshCoreSyncFirst() const { return meshCoreConfig.meshCoreSyncFirst(); }
@@ -869,6 +871,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
   public:
 #endif
+
+  public:
+    /// True while continuous RX dynamically switches from 0x2B to 0x12 after preamble detection.
+    virtual bool isLrDualSyncActive() const { return false; }
 
   protected:
     /** True if a raw (non-MeshPacket) frame is currently being transmitted. */

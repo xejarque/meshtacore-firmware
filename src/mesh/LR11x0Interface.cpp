@@ -693,8 +693,12 @@ template <typename T> LrDualSync::IrqFlags LR11x0Interface<T>::readDualSyncIrqFl
     const bool rxDone = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_RX_DONE)) != 0;
     const bool crcErr = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_CRC_ERR)) != 0;
     const bool timeout = (raw & lora.getIrqMapped(1UL << RADIOLIB_IRQ_TIMEOUT)) != 0;
-    // A stale HEADER_ERR can stay latched beside a fresh HEADER_VALID on LR11x0.
-    return {preamble, headerValid, rxDone || crcErr || timeout || (headerErr && !headerValid)};
+    // HEADER_ERR never reaches the IRQ line, so beside a new preamble it is left over from an earlier frame.
+    const bool staleHeaderErr = headerErr && preamble && !headerValid && !rxDone && !crcErr && !timeout;
+    if (staleHeaderErr)
+        lora.clearIrq(1UL << RADIOLIB_IRQ_HEADER_ERR);
+    // A stale HEADER_ERR can also stay latched beside a fresh HEADER_VALID on LR11x0.
+    return {preamble, headerValid, rxDone || crcErr || timeout || (headerErr && !headerValid && !staleHeaderErr)};
 }
 
 template <typename T> int16_t LR11x0Interface<T>::writeDualSyncWord(uint8_t word)
@@ -1058,12 +1062,15 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
         (RadioLibTime_t)getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false) * 1000;
     // MeshCore's scans arm their RX by hand: the one the chip's CAD exit starts was measured deaf (ZephCore LLD 04 §13).
     const bool armRxByHand = cadScanIsMeshCore();
+    // Dual RX needs the preamble interrupt, which a CAD handoff lacks: go back to standby and re-arm it instead.
+    const bool handOffToRx = !dualSync.isEnabled() || cadScanIsProbe();
     ChannelScanConfig_t cfg = {
         .cad = {.symNum = symNum,
                 .detPeak = cadDetPeakOr(detPeak),
                 // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
                 .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
-                .exitMode = (uint8_t)(armRxByHand ? RADIOLIB_LR11X0_CAD_EXIT_MODE_STBY_RC : RADIOLIB_LR11X0_CAD_EXIT_MODE_RX),
+                .exitMode = (uint8_t)(armRxByHand || !handOffToRx ? RADIOLIB_LR11X0_CAD_EXIT_MODE_STBY_RC
+                                                                : RADIOLIB_LR11X0_CAD_EXIT_MODE_RX),
                 .timeout = cadRxTimeoutUsec,
                 .irqFlags = cadIrqFlags,
                 .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
@@ -1091,6 +1098,8 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
             // The chip is in RX, or about to be put there. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.
             lora.clearIrqFlags(RADIOLIB_LR11X0_IRQ_CAD_DONE | RADIOLIB_LR11X0_IRQ_CAD_DETECTED);
+            if (!handOffToRx)
+                return true; // the caller's rearmReceive() starts the dual RX again
             if (armRxByHand && !startReceiveAfterCad(cadRxTimeoutUsec))
                 return false;
             noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it

@@ -175,7 +175,6 @@ template <class T> class LR11x0Interface : public RadioLibInterface
     LrDualSync::IrqFlags readDualSyncIrqFlags();
     int16_t writeDualSyncWord(uint8_t word);
     void failDualSyncWrite();
-
     /** Recover a chip that lost its runtime state: hardware-reset via begin() and reprogram */
     bool recoverChipStateLoss() override { return reinitChip() && programModemParams() == RADIOLIB_ERR_NONE; }
 
