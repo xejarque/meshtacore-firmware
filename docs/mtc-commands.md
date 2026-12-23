@@ -610,6 +610,8 @@ The **Target Watchlist** (`WATCH`) is an advanced continuous-monitoring system b
 
 ### 10.1 Command Syntax & Management
 
+Decimal arguments accept scientific notation (for example, `CONFIG LOC 4.915163e1,9.25764`). A command that cannot allocate its temporary buffers reports `MESHTACORE: Not enough free memory for this command.` when a reply can be sent.
+
 | Command | Subcommands / Syntax       | Description                                                                      | Exact Output / Template                                                |
 | ------- | -------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `WATCH` | `WATCH ADD <!id\|short>`   | Add node to watchlist (max 8). Initializes min/max tracking and reset counters.  | `MESHTACORE: Added <hex8> to watchlist.`                               |

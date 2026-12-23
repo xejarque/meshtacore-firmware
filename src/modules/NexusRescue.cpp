@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // See LICENSE for the full license text.
 #include "NexusRescue.h"
+#include "FirmwareName.h"
 
 #if HAS_NEXUS
 
@@ -214,14 +215,14 @@ bool clear()
 void describe(char *out, size_t outLen)
 {
     if (!loadStored()) {
-        snprintf(out, outLen, "MESHTACORE: RESCUE no copy stored");
+        snprintf(out, outLen, MTC_NAME ": RESCUE no copy stored");
         return;
     }
     unsigned channelsUsed = 0;
     for (pb_size_t i = 0; i < stored.channels.channels_count; i++)
         if (stored.channels.channels[i].role != meshtastic_Channel_Role_DISABLED)
             channelsUsed++;
-    snprintf(out, outLen, "MESHTACORE: RESCUE keys %u, channels %u, region %d preset %d role %d, owner %.8s",
+    snprintf(out, outLen, MTC_NAME ": RESCUE keys %u, channels %u, region %d preset %d role %d, owner %.8s",
              (unsigned)stored.adminKeyCount, channelsUsed, (int)stored.lora.region, (int)stored.lora.modem_preset,
              (int)stored.role, stored.shortName);
 }

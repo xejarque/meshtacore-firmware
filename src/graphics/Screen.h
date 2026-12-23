@@ -38,6 +38,8 @@ struct BannerOverlayOptions {
     uint32_t durationMs = 30000;
     const char **optionsArrayPtr = nullptr;
     const int *optionsEnumPtr = nullptr;
+    // Instead of optionsArrayPtr: writes option `index`'s label when it is drawn, so a long generated list keeps no table.
+    void (*optionLabelGenerator)(int index, char *out, size_t outLen) = nullptr;
     uint8_t optionsCount = 0;
     // Plain function pointer (captureless lambdas convert); only one banner is live, so keep any state in statics.
     void (*bannerCallback)(int) = nullptr;
