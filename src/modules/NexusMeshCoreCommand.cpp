@@ -1775,12 +1775,12 @@ void NexusModule::handleMeshCoreCommand(const char *args, char *reply, size_t re
         radio->setMeshCoreCadProbeSecs(0, true);
         radio->setMeshCoreCadBusycap(0, true);
         radio->resetMeshCoreCad();
-        snprintf(
-            reply, replyLen,
-            MTC_NAME ": relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
-            "adaptive CAD reset",
-            (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
-            (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
+        snprintf(reply, replyLen,
+                 MTC_NAME
+                 ": relay AUTO, advert %uh, %u-byte paths, default flood limits, firewall off, cad.ceiling %us, twin on, "
+                 "adaptive CAD reset",
+                 (unsigned)MeshCoreConfig::DEFAULT_ADVERT_HOURS, (unsigned)MeshCoreConfig::DEFAULT_PATH_HASH_SIZE,
+                 (unsigned)MeshCoreConfig::DEFAULT_CAD_CEILING_SECS);
         warnIfUnsigned(signatureRequired, reply, replyLen);
     } else {
         snprintf(reply, replyLen, MTC_NAME ": unknown '%s', try HELP", word);

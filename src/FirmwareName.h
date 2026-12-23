@@ -4,9 +4,8 @@
 
 #include <stddef.h>
 
-// Reply literals spell the firmware's name as this one byte (MTC_NAME ": ..."); writeFirmwareName() spells it out where the
-// text leaves the node. 0xFF never occurs in UTF-8, so a validated name cannot carry it; raw text goes through
-// stripFirmwareNameMark().
+// Reply literals spell the firmware's name as this one byte (MTC_NAME ": ..."), expanded where the text leaves the node.
+// 0xFF never occurs in UTF-8, so a validated name cannot carry it; raw text goes through stripFirmwareNameMark().
 #define MTC_NAME "\xFF"
 
 constexpr char FIRMWARE_NAME_MARK = MTC_NAME[0];
