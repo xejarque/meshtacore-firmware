@@ -219,6 +219,9 @@ class MeshService
     /// Send a packet to the phone
     void sendToPhone(meshtastic_MeshPacket *p);
 
+    /// Queue a packet for the phone as it is, with no decode attempt. The caller has checked hasRoomForOpaquePackets().
+    void sendOpaqueToPhone(meshtastic_MeshPacket *p);
+
     /// Send an MQTT message to the phone for client proxying
     virtual void sendMqttMessageToClientProxy(meshtastic_MqttClientProxyMessage *m);
 
@@ -232,6 +235,13 @@ class MeshService
 
     /// True when three quarters of the queue to the phone are taken: what is left is for packets worth more than a report.
     bool isToPhoneQueueNearlyFull() const { return toPhoneQueue.bytesUsed() >= toPhoneQueue.budget() / 4 * 3; }
+
+    /// True while these packets fit without reaching into the last quarter of the queue, kept for what an official app wants.
+    bool hasRoomForOpaquePackets(size_t packets) const
+    {
+        const size_t worstCase = packets * PhonePacketQueue::frameSize(meshtastic_MeshPacket_size);
+        return toPhoneQueue.bytesUsed() + worstCase <= toPhoneQueue.budget() / 4 * 3;
+    }
 
     ErrorCode sendQueueStatusToPhone(const meshtastic_QueueStatus &qs, ErrorCode res, uint32_t mesh_packet_id);
 

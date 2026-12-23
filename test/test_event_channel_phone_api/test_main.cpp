@@ -208,6 +208,30 @@ void assertSentPacket(size_t index, PacketId id, ChannelIndex channel,
 }
 } // namespace
 
+static meshtastic_ToRadio makeEncryptedToRadio(PacketId id, const char *bytes, size_t len)
+{
+    meshtastic_ToRadio message = makeCoordinateToRadio(id, PRIVATE_CHANNEL, meshtastic_PortNum_UNKNOWN_APP, REMOTE_NODE);
+    message.packet.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    message.packet.encrypted = {};
+    message.packet.encrypted.size = len;
+    memcpy(message.packet.encrypted.bytes, bytes, len);
+    return message;
+}
+
+// A raw tunnel wrapper is meant for this node: sent on as a packet it would put junk on the mesh, whatever FEATURES says.
+static void test_raw_tunnel_wrapper_is_never_sent_as_a_packet()
+{
+    TEST_ASSERT_TRUE(sendToRadio(makeEncryptedToRadio(BLOCKED_PACKET_ID, "JRAW\x01\x01\x01\x00\x01x", 10)));
+    TEST_ASSERT_EQUAL(0, mockRouter->sentPackets.size());
+}
+
+// encrypted.size shares storage with decoded.portnum: a 1-byte ciphertext must not be rate limited as a text message.
+static void test_encrypted_packet_is_not_rate_limited_by_its_length()
+{
+    TEST_ASSERT_TRUE(sendToRadio(makeEncryptedToRadio(BLOCKED_PACKET_ID, "x", meshtastic_PortNum_TEXT_MESSAGE_APP)));
+    TEST_ASSERT_TRUE(sendToRadio(makeEncryptedToRadio(FOLLOWUP_PACKET_ID, "y", meshtastic_PortNum_TEXT_MESSAGE_APP)));
+}
+
 void setUp(void)
 {
     savedState =
@@ -344,6 +368,8 @@ void setup()
 {
     initializeTestEnvironment();
     UNITY_BEGIN();
+    RUN_TEST(test_raw_tunnel_wrapper_is_never_sent_as_a_packet);
+    RUN_TEST(test_encrypted_packet_is_not_rate_limited_by_its_length);
     RUN_TEST(test_event_position_ingress_does_not_poison_retry_state);
     RUN_TEST(test_phone_position_to_self_is_never_blocked);
     RUN_TEST(test_phone_coordinates_on_event_channel_move_to_position_channel);

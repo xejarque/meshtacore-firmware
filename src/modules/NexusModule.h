@@ -54,7 +54,9 @@ static constexpr uint64_t FEATURE_DISABLE_AGC_RESET            = (1ULL << 2);
 //                                         favorited from/to packets. Off (default)
 //                                         = MESHTACORE behavior: client/router window.
 static constexpr uint64_t FEATURE_LATEBASE                     = (1ULL << 3);
-//   bit4  free here (Jentastic: RAW_TUNNEL_TO_PHONE)
+//   bit4  RAW_TUNNEL_TO_PHONE           — heard MeshCore frames go to the phone as raw JRAW packets and the phone
+//                                         may send raw frames (src/mesh/RawTunnel.h). Off by default.
+static constexpr uint64_t FEATURE_RAW_TUNNEL_TO_PHONE      = (1ULL << 4);
 //   bit5  DISABLE_BASEFILL              — CLIENT_BASE cancels its relay of a broadcast on a
 //                                         duplicate even if a favorite neighbor may have
 //                                         missed it (upstream #12180 relays it late instead)

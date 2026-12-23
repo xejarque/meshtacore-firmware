@@ -609,6 +609,13 @@ meshtastic_MeshPacket *MeshService::getForPhone()
     return nullptr;
 }
 
+void MeshService::sendOpaqueToPhone(meshtastic_MeshPacket *p)
+{
+    toPhoneQueue.push(*p, PhonePacketQueue::Overflow::DropNew);
+    releaseToPool(p); // the queue keeps an encoded copy
+    fromNum++;
+}
+
 void MeshService::sendMqttMessageToClientProxy(meshtastic_MqttClientProxyMessage *m)
 {
     LOG_DEBUG("Send mqtt msg on topic '%s' to proxy client", m->topic);
