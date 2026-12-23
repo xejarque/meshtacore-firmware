@@ -5519,11 +5519,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             if (altModem.mode == 0) {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alt modem already off (LoRa).");
             } else {
+                Scratch::Frame buffers(scratch);
+                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 altModem = NexusAltModem{0, 0.0f, 0.0f, 0.0f, 0};
                 pendingLoRaConfig = true;
                 pendingLoRaApplyAt = Time::getMillis() + 5000;
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 pc.which_payload_variant = meshtastic_Config_lora_tag;
                 pc.payload_variant.lora = config.lora;
                 pendingConfig = pc;
@@ -5573,6 +5573,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     preOk = (pre >= 4 && pre <= 32 && pre % 4 == 0);
                 }
                 if (brOk && crOk && btOk && preOk) {
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     altModem.mode = 2;
                     altModem.brKbps = br;
                     altModem.cr = (uint8_t)crc;
@@ -5582,8 +5584,6 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     altModem.rxBwKHz = 0.0f;
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;
@@ -5654,6 +5654,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     preOk = (pre >= 4 && pre <= 32 && pre % 4 == 0);
                 }
                 if (brOk && devOk && rbwOk && preOk) {
+                    Scratch::Frame buffers(scratch);
+                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     altModem.mode = 1;
                     altModem.brKbps = br;
                     altModem.freqDevKHz = dev;
@@ -5661,8 +5663,6 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     altModem.preambleBits = (uint16_t)pre;
                     pendingLoRaConfig = true;
                     pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     pc.which_payload_variant = meshtastic_Config_lora_tag;
                     pc.payload_variant.lora = config.lora;
                     pendingConfig = pc;

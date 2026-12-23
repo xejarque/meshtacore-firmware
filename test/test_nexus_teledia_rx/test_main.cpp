@@ -48,14 +48,14 @@ meshtastic_MeshPacket partFrom(NodeNum from, uint8_t channel, const char *text)
 void test_a_part_on_the_nexus_channel_is_relayed_and_kept_from_the_phone()
 {
     relay->relayed = 0;
-    TEST_ASSERT_TRUE(module->receive(partFrom(0x11, NEXUS_CHANNEL, "TB:abcdefgh")) == ProcessMessage::STOP);
+    TEST_ASSERT_TRUE(module->receive(partFrom(0x11, NEXUS_CHANNEL, "TB:ab\x01" "cdefgh")) == ProcessMessage::STOP);
     TEST_ASSERT_EQUAL_INT(1, relay->relayed);
 }
 
 void test_the_same_text_on_another_channel_goes_on_as_usual()
 {
     relay->relayed = 0;
-    TEST_ASSERT_TRUE(module->receive(partFrom(0x11, 0, "TB:abcdefgh")) == ProcessMessage::CONTINUE);
+    TEST_ASSERT_TRUE(module->receive(partFrom(0x11, 0, "TB:ab\x01" "cdefgh")) == ProcessMessage::CONTINUE);
     TEST_ASSERT_EQUAL_INT(0, relay->relayed);
 }
 

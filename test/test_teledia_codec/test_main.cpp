@@ -206,6 +206,9 @@ static void test_teledia_part_not_other_traffic(void)
     TEST_ASSERT_FALSE(isPart(packet(meshtastic_PortNum_PRIVATE_APP, "\x01\x02\x03\x04\x05\x06\x07\x08\x09", 9)));
     TEST_ASSERT_FALSE(isPart(packet(meshtastic_PortNum_TEXT_MESSAGE_APP, "TB:1234", 7))); // header only, no data
     TEST_ASSERT_FALSE(isPart(packet(meshtastic_PortNum_TELEMETRY_APP, part, sizeof(part) - 1)));
+    const char *typed[] = {"TB: hello there", "TD: see you at 5", "TB:ab0 nos vemos ma\xc3\xb1ana"};
+    for (const char *text : typed)
+        TEST_ASSERT_FALSE_MESSAGE(isPart(packet(meshtastic_PortNum_TEXT_MESSAGE_APP, text, strlen(text))), text);
     meshtastic_MeshPacket enc = packet(meshtastic_PortNum_TEXT_MESSAGE_APP, part, sizeof(part) - 1);
     enc.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
     TEST_ASSERT_FALSE(isPart(enc));
