@@ -2821,8 +2821,10 @@ int32_t NexusModule::runOnce() {
                 curFreq = RadioLibInterface::instance->getFreq();
                 curBw = RadioLibInterface::instance->getBW();
                 if (RadioLibInterface::instance->isSending()) rState = "TX";
-                else if (RadioLibInterface::instance->isActivelyReceiving()) rState = "BUSY";
-                else rState = "RX";
+                else {
+                    RadioLibInterface::RadioSequence seq(RadioLibInterface::instance); // reads the chip over SPI
+                    rState = RadioLibInterface::instance->isActivelyReceiving() ? "BUSY" : "RX";
+                }
             }
 
             char nBuf[NEXUS_MAX_REPLY];
