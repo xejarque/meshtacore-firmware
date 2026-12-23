@@ -134,7 +134,7 @@ void MeshCoreCompanion::sendRouteReport(uint32_t packetId, uint8_t routeType, ui
     if (::service->api_state == MeshService::STATE_DISCONNECTED)
         return;
     // A report is worth less than anything else waiting: it leaves the last quarter of the queue alone.
-    if (::service->toPhoneQueueRoom() <= (int)(MAX_RX_TOPHONE / 4))
+    if (::service->isToPhoneQueueNearlyFull())
         return;
 
     meshtastic_MeshPacket *p = packetPool.allocZeroed();
