@@ -2,6 +2,8 @@
 
 #include "MeshPacketQueue.h"
 #include "RadioInterface.h"
+#include "Throttle.h"
+#include "UptimeClock.h"
 #include "concurrency/NotifiedWorkerThread.h"
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -923,6 +925,22 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     virtual int16_t configHardwareForSend();
     int16_t checkedTxCommand(int16_t res);
 
+    /** RadioLib's scanChannel() with a bounded wait: a refused CAD never raises the IRQ it blocks on. */
+    template <typename Radio> int16_t boundedScanChannel(Radio &radio, const ChannelScanConfig_t &cfg)
+    {
+        const int16_t res = checkedTxCommand(radio.startChannelScan(cfg));
+        if (res != RADIOLIB_ERR_NONE)
+            return res;
+        const uint32_t startedMs = Time::getMillis();
+        const uint32_t limitMs = 4 * preambleTimeMsec + 500; // well past the longest CAD
+        while (!module.hal->digitalRead(module.getIrq())) {
+            if (!Throttle::isWithinTimespanMs(startedMs, limitMs))
+                return RADIOLIB_ERR_RX_TIMEOUT;
+            module.hal->yield();
+        }
+        return radio.getChannelScanResult();
+    }
+
     /** Put radioBuffer's first numbytes on air; a subclass may launch a payload it staged during the scan */
     virtual int16_t launchTransmit(size_t numbytes);
 
@@ -977,6 +995,13 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      * Subclasses must override, implement and then call into this base class implementation
      */
     virtual void setStandby();
+
+    /** setStandby() for callers that can recover: a driver that can lose its state returns the error instead. */
+    virtual int16_t trySetStandby()
+    {
+        setStandby();
+        return RADIOLIB_ERR_NONE;
+    }
 
     /** The LoRa header's raw coding rate and CRC flag for the frame the chip holds now; false where it cannot report
      *  them. Read with the frame, not later: on a chip left listening the status describes whatever it is receiving. */

@@ -391,6 +391,21 @@ static void test_lr20x0_busy_cad_rearms_the_dual_rx()
 }
 
 // Side detectors carry their own sync word (0x2B or operator override) independent of the main detector.
+// A refused CAD never raises the IRQ pin: the scan must give up and report the channel free, not spin.
+static void test_lr20x0_isChannelActive_gives_up_on_a_cad_that_never_answers()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+    hal.irqPin = RADIOLIB_NC;
+
+    TEST_ASSERT_FALSE(iface.isChannelActive());
+
+    powerMon = saved;
+}
+
 static void test_lr20x0_side_detectors_keep_own_syncword()
 {
     RecordingHal &hal = freshHal();
@@ -529,6 +544,7 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_side_detectors_keep_own_syncword);
     RUN_TEST(test_lr20x0_dynamic_dual_rx_ignores_stale_header_error);
     RUN_TEST(test_lr20x0_busy_cad_rearms_the_dual_rx);
+    RUN_TEST(test_lr20x0_isChannelActive_gives_up_on_a_cad_that_never_answers);
 #endif
     RUN_TEST(test_lr20x0_isChannelActive_starts_a_cad_the_chip_accepts);
     RUN_TEST(test_lr20x0_isChannelActive_reports_a_detected_preamble_busy);

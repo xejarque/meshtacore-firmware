@@ -1269,7 +1269,7 @@ template <typename T> bool LR20x0Interface<T>::isChannelActive()
 
     int16_t result = trySetStandby();
     if (result == RADIOLIB_ERR_NONE) {
-        result = lora.scanChannel(cfg);
+        result = boundedScanChannel(lora, cfg);
         if (result == RADIOLIB_LORA_DETECTED) {
             // The chip auto-entered RX. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.

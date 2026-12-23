@@ -217,7 +217,9 @@ static void applyFactoryUserPrefs(MeshCoreConfig &c)
 #endif
 }
 
-static bool loadMeshCoreConfigImage(MeshCoreConfig *out)
+enum class MeshCoreConfigFile : uint8_t { Missing, Valid, Unreadable };
+
+static MeshCoreConfigFile loadMeshCoreConfigImage(MeshCoreConfig *out)
 {
 #ifdef FSCom
     uint8_t image[MeshCoreConfig::IMAGE_LEN];
@@ -226,14 +228,14 @@ static bool loadMeshCoreConfigImage(MeshCoreConfig *out)
         concurrency::LockGuard g(spiLock);
         auto f = FSCom.open(meshCoreConfigPath, FILE_O_READ);
         if (!f)
-            return false;
+            return FSCom.exists(meshCoreConfigPath) ? MeshCoreConfigFile::Unreadable : MeshCoreConfigFile::Missing;
         n = f.size() <= sizeof(image) ? f.read(image, f.size()) : 0;
         f.close();
     }
-    return MeshCoreConfig::decode(image, n, out);
+    return MeshCoreConfig::decode(image, n, out) ? MeshCoreConfigFile::Valid : MeshCoreConfigFile::Unreadable;
 #else
     (void)out;
-    return false;
+    return MeshCoreConfigFile::Missing;
 #endif
 }
 
@@ -563,7 +565,7 @@ void RadioLibInterface::reloadMeshCoreConfig()
 {
     reloadMeshCoreRegions();
     MeshCoreConfig loaded;
-    if (!loadMeshCoreConfigImage(&loaded)) {
+    if (loadMeshCoreConfigImage(&loaded) != MeshCoreConfigFile::Valid) {
         applyFactoryUserPrefs(meshCoreConfig);
 #ifdef USERPREFS_MESHCORE_RELAY_MODE
         meshCoreRepeater.setRelayMode(meshCoreConfig.relay);
@@ -792,7 +794,12 @@ void RadioLibInterface::persistMeshCoreCadOffset(int8_t offset, uint8_t base)
     // Only the learnt values go to flash: settings changed without SAVE stay unsaved. With no file yet, the one created
     // must hold the factory settings, or it would hide them from the next boot.
     MeshCoreConfig stored;
-    if (!loadMeshCoreConfigImage(&stored))
+    const MeshCoreConfigFile found = loadMeshCoreConfigImage(&stored);
+    if (found == MeshCoreConfigFile::Unreadable) {
+        LOG_WARN("MeshCore CAD: %s unreadable, offset not saved", meshCoreConfigPath);
+        return;
+    }
+    if (found == MeshCoreConfigFile::Missing)
         applyFactoryUserPrefs(stored);
     stored.cadOffset = offset;
     stored.cadBase = base;
@@ -929,9 +936,9 @@ bool RadioLibInterface::setMeshCoreHybridSync(bool enabled)
     meshCoreHybridSync = enabled;
     // Called from a module thread: the chip reads and the re-arm must not be split by the readout task.
     RadioSequence seq(this);
-    // A frame is on the air or being received: the next startReceive() (after it) picks the new sync word up.
-    if (!isSending() && !(isReceiving && isActivelyReceiving()))
-        startReceive();
+    // Not while a frame is on the air or being received: the stale mark has it applied afterwards.
+    meshCoreSyncStale = true;
+    applyStaleMeshCoreSync();
     return true;
 #else
     (void)enabled;
@@ -1301,8 +1308,11 @@ bool RadioLibInterface::scanAndSendMeshCoreFrame(const uint8_t *frame, size_t le
         return false;
     }
     // A clear scan leaves the radio in standby, ready to transmit. A forced send skips the scan, so it leaves RX here.
-    if (forced)
-        setStandby();
+    if (forced && trySetStandby() != RADIOLIB_ERR_NONE) {
+        maybeRecoverChipStateLoss();
+        channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        return false;
+    }
     // The scan or the standby can dispatch a pending radio event that starts a Meshtastic TX: leave that one alone.
     if (isSending())
         return false;
