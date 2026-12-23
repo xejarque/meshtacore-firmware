@@ -1,24 +1,26 @@
 ---
 name: run-native-tests
-description: Run the native C++ unit tests with bin/run-tests.sh and read the verdict correctly, or compile-check a firmware env with pio run. Use before claiming any test or build result in this repo.
+description: Run the native C++ unit tests (bin/run-tests.sh on Linux, bin/test-native-docker.sh on macOS) and read the verdict correctly, or compile-check a firmware env with pio run. Use before claiming any test or build result in this repo.
 ---
 
 # Running native tests and build checks
 
 The canonical reference is [`.github/copilot-instructions.md` → Native unit tests](../../../.github/copilot-instructions.md#native-unit-tests-c). This skill is the operating procedure; it does not restate the verdict table.
 
-## Tests: `bin/run-tests.sh`
+## Tests
+
+`bin/run-tests.sh` runs **only on Linux** (it answers `UNSUPPORTED host Darwin` on macOS). On macOS use `bin/test-native-docker.sh`, which runs the same script inside Docker and takes the same arguments.
 
 ```bash
-./bin/run-tests.sh -e native -f test_radio --quiet   # one suite, iterate
-./bin/run-tests.sh --quiet                           # all suites, the gate
+./bin/run-tests.sh -e native -f test_radio --quiet             # Linux
+./bin/test-native-docker.sh -e native -f test_radio --quiet     # macOS
 ```
 
 - **Run it in the background** (`run_in_background`), even for a one-line re-run. A cold build takes minutes before the first test case.
 - **The verdict is the final `RESULT:` line and nothing else.** pio prints `[PASSED]` and `N succeeded` long before the verdict exists. `--quiet` prints only the `RESULT:` line.
 - **One run at a time.** A second invocation prints `RESULT: BUSY` (exit 4) and touches nothing. Use `--status` to see whether a run is in progress and what the last one said, `--wait` to block until the current one ends, and `--abort` to stop it. Never `pgrep`/`pkill` for a run: the pattern matches your own shell.
 - **The last verdict is on disk** in `.pio/runtests/last-result.tsv`. `--status` marks it `STALE` once the tree has changed, so a verdict from before an edit is never mistaken for a current one.
-- **`-f` is not a gate.** `FILTERED` (exit 3) means the filtered suite passed. A full run can still fail on shared state that filtering removed. Gate on a full run.
+- **`-f` is not a gate.** `FILTERED` (exit 3) means only the filtered suite passed, and a full run can still fail on shared state that filtering removed. Locally run the suites the change touches; the full run that gates it is CI's (over 40 minutes: run it locally only when the user asks).
 - **Env.** The default `coverage` env adds gcov + ASan and is about 2× slower. `-e native` has no sanitizers, so do not claim ASan coverage from a `-e native` run.
 - **`PIO_UNIT_TESTING` changes behaviour.** Some features are forced on under it, so a green suite does not cover the shipping default. When a change touches a flag-gated path, also compile the shipping env (below).
 

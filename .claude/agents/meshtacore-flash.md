@@ -24,7 +24,7 @@ Needs in ONE folder: `firmware-<env>-<ver>.factory.bin`, `firmware-<env>-<ver>.m
 
 1. Enter the bootloader: `mcp__meshtastic__touch_1200bps` on the port. A PID change (`0x8029` to `0x002a`) means it worked.
 2. Wait for the UF2 drive in `/Volumes` (`GAT562-BOOT`, for example), up to about 15 s. macOS often does NOT mount it after the 1200 baud touch. If it does not appear, ask the caller to double-press the reset button and tell you when the drive is visible in Finder; do not loop.
-3. Read `/Volumes/<drive>/INFO_UF2.TXT` for the `SoftDevice:` line. Pick the erase UF2 that matches: `S140 6.1.x` uses `Meshtastic_nRF52_factory_erase_v3_S140_6.1.0.uf2`, `S140 7.x` uses `..._7.3.0.uf2`. Wrong one can leave the board unbootable. They are in `~/Downloads/firmware-2.8.0.7239fe8/bin/`.
+3. Read `/Volumes/<drive>/INFO_UF2.TXT` for the `SoftDevice:` line. Pick the erase UF2 that matches: `S140 6.1.x` uses `Meshtastic_nRF52_factory_erase_v3_S140_6.1.0.uf2`, `S140 7.x` uses `..._7.3.0.uf2`. Wrong one can leave the board unbootable. Both are in the repository's `bin/` folder.
 4. `cp <erase.uf2> /Volumes/<drive>/`. The board erases and the drive disappears. It comes back as a plain USB device ("nRF52840 DK", PID `0x8029`) running the erase program.
 5. Back to the bootloader: `touch_1200bps` again, then ask the caller to double-press reset if the drive does not mount.
 6. `cp <firmware>.uf2 /Volumes/<drive>/`. An `Input/output error` or `Device not configured` from `cp` at the end is normal: the board reboots at the last block.

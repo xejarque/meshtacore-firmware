@@ -2,13 +2,13 @@
 
 > **TL;DR**
 >
-> |                |                                                                                                                                                          |
-> | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-> | Local tests    | `./bin/run-tests.sh` (exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED); `--status` first                                |
-> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                                   |
-> | Format         | `trunk fmt`                                                                                                                                              |
-> | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python) |
-> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                                                |
+> |                |                                                                                                                                                                                                               |
+> | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+> | Local tests    | Linux: `./bin/run-tests.sh` (`--status` first) · macOS: `./bin/test-native-docker.sh` (Docker); only the suites you changed. Exit 0 GREEN · 1 RED · 2 AMBER · 3 FILTERED · 4 BUSY · 5 ABORTED · 6 UNSUPPORTED |
+> | Hardware tests | [meshtastic/meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) (`MESHTASTIC_FIRMWARE_ROOT` → this checkout)                                                                                        |
+> | Format         | `trunk fmt`                                                                                                                                                                                                   |
+> | ESP32 builds   | one `~/.platformio/penv` on `pioarduino==6.2.0` + `platformio==6.2.0`; ESP platform 55.03.312-1 - see [Build toolchain](#build-toolchain-pio-and-python)                                                      |
+> | Mirror docs    | `.github/copilot-instructions.md` (canonical) · `CLAUDE.md` (Claude Code)                                                                                                                                     |
 >
 > **Need this? It's here.**
 >
@@ -29,18 +29,18 @@ This file (`AGENTS.md`) is a short pointer + quick reference for agents that don
 
 ## Quick command reference
 
-| Action                           | Command                                                                                                                                                               |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Build a firmware variant         | `pio run -e <env>` (e.g. `pio run -e rak4631`, `pio run -e heltec-v3`)                                                                                                |
-| Build native macOS host binary   | `pio run -e native-macos` (Homebrew prereqs + CH341 LoRa setup in `variants/native/portduino/platformio.ini`)                                                         |
-| Clean + rebuild                  | `pio run -e <env> -t clean && pio run -e <env>`                                                                                                                       |
-| Flash a device                   | `pio run -e <env> -t upload --upload-port <port>` (or use the `pio_flash` MCP tool)                                                                                   |
-| Run firmware unit tests (native) | `./bin/run-tests.sh` (preferred - ASan/LSan + RED/AMBER/GREEN verdict); or raw: `~/.platformio/penv/bin/python -m platformio test -e native > /tmp/test_out.txt 2>&1` |
-| Run MCP hardware tests           | From a [meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) checkout: `MESHTASTIC_FIRMWARE_ROOT=/path/to/firmware ./run-tests.sh`                           |
-| Live TUI test runner             | `uvx --from git+https://github.com/meshtastic/meshtastic-mcp meshtastic-mcp-test-tui`                                                                                 |
-| Format before commit             | `trunk fmt`                                                                                                                                                           |
-| Regenerate protobuf bindings     | `bin/regen-protos.sh`                                                                                                                                                 |
-| Generate CI matrix               | `./bin/generate_ci_matrix.py all [--level pr]`                                                                                                                        |
+| Action                           | Command                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Build a firmware variant         | `pio run -e <env>` (e.g. `pio run -e rak4631`, `pio run -e heltec-v3`)                                                                      |
+| Build native macOS host binary   | `pio run -e native-macos` (Homebrew prereqs + CH341 LoRa setup in `variants/native/portduino/platformio.ini`)                               |
+| Clean + rebuild                  | `pio run -e <env> -t clean && pio run -e <env>`                                                                                             |
+| Flash a device                   | `pio run -e <env> -t upload --upload-port <port>` (or use the `pio_flash` MCP tool)                                                         |
+| Run firmware unit tests (native) | Linux: `./bin/run-tests.sh` · macOS: `./bin/test-native-docker.sh` (same arguments, in Docker). Verdict: the final `RESULT:` line           |
+| Run MCP hardware tests           | From a [meshtastic-mcp](https://github.com/meshtastic/meshtastic-mcp) checkout: `MESHTASTIC_FIRMWARE_ROOT=/path/to/firmware ./run-tests.sh` |
+| Live TUI test runner             | `uvx --from git+https://github.com/meshtastic/meshtastic-mcp meshtastic-mcp-test-tui`                                                       |
+| Format before commit             | `trunk fmt`                                                                                                                                 |
+| Regenerate protobuf bindings     | `bin/regen-protos.sh`                                                                                                                       |
+| Generate CI matrix               | `./bin/generate_ci_matrix.py all [--level pr]`                                                                                              |
 
 ## Build toolchain (pio and Python)
 
@@ -64,7 +64,7 @@ Check it (both lines must say `6.2.0`):
 
 `variants/esp32/esp32-common.ini` uses platform **`55.03.312-1`** (pioarduino, `engines >=6.2.0`). Going back to the meshtastic fork `55.03.311` (`engines >=6.1.19`) works with either core. Either both move or neither does.
 
-The old FortranCommon trap (`No module named 'SCons.Tool.FortranCommon'` at ESP-IDF link) was tied to the core/platform combination of the 6.1.19 era; a clean `heltec-v3` build with 6.2.0 + 312-1 verified on 2026-11-13 links without it. If it ever comes back, do not hand-install `tool-scons` or patch `FortranCommon.py`: re-check the pins above first.
+If an ESP32 link fails with `No module named 'SCons.Tool.FortranCommon'`, re-check the pins above; do not hand-install `tool-scons` or patch `FortranCommon.py`.
 
 ### Verify with a clean build, never an incremental one
 
@@ -72,7 +72,7 @@ An incremental `pio run` can report SUCCESS while never touching the scons insta
 
 ```bash
 rm -rf .pio/build/heltec-v3
-pio run -e heltec-v3          # expect SUCCESS, ~66% flash
+pio run -e heltec-v3          # expect SUCCESS
 ```
 
 With 6.2.0 + 312-1 a clean `heltec-v3` build ends in SUCCESS (about 8 min on a cold cache). A run that dies in ~30 s at link with the FortranCommon error means the venv is mixed or on `6.2.0.post1`.
@@ -129,7 +129,7 @@ Key rotation to never trigger casually: only the **full** factory reset (`factor
   - `Throttle::deadlinePassed(deadlineMs)` - for a stored absolute deadline that cannot be re-expressed as "interval since an event".
   - `Throttle::deadlinePassedAt(nowMs, deadlineMs)` - the same test against a caller-supplied `now`, for a loop that snapshots the clock once and tests many deadlines. Snapshot from `Time::getMillis()`.
 
-  Raw `millis() > deadline` or `deadline < millis()` is rollover-unsafe: the comparison inverts while the deadline sits on the far side of the 32-bit wrap, so the action fires immediately or blocks for roughly the interval it should have waited. All five helpers subtract first, so unsigned wraparound cancels out. `Throttle` reads the clock through `Time::getMillis()` (`src/UptimeClock.h`), so all ~94 of its call sites are time-injectable and a native test can drive the wrap with `Time::setTestMillis()`.
+  Raw `millis() > deadline` or `deadline < millis()` is rollover-unsafe: the comparison inverts while the deadline sits on the far side of the 32-bit wrap, so the action fires immediately or blocks for roughly the interval it should have waited. All five helpers subtract first, so unsigned wraparound cancels out. `Throttle` reads the clock through `Time::getMillis()` (`src/UptimeClock.h`), so all of its call sites are time-injectable and a native test can drive the wrap with `Time::setTestMillis()`.
 
   **Sentinel hazard.** If a deadline variable also encodes "inactive" (`0` for `rebootAtMsec`, `shutdownAtMsec`, `alertBannerUntil`, `fixHoldEnds`; `UINT32_MAX` for `nagCycleCutoff`), test that sentinel _before_ the elapsed comparison - every such value is arithmetically far in the past, so a correct comparison fires on it immediately. Match the test to the sentinel in use: `if (deadline && Throttle::deadlinePassed(deadline))` covers the `0` family, `nagCycleCutoff` needs `deadline != UINT32_MAX` or a separate armed flag (`isNagging`).
 
@@ -161,7 +161,7 @@ Sequence these; don't parallelize on the same port.
 
 ### Debugging a native unit-test failure
 
-1. **Run the full suite before believing a filtered one.** `-f` is not a gate: it removes the suites that _create_ the shared state a later suite trips over.
+1. **A filtered run is not a gate.** `-f` removes the suites that _create_ the shared state a later suite trips over. Iterate with `-f`; the full run that gates a change is CI's.
 2. **A signal name is not a crash.** `exit(UNITY_END())` returns the failure count and PlatformIO renders it as a signal (4 -> `SIGILL`, 5 -> `SIGTRAP`), reporting `[ERRORED]`. Match it against the failure count first.
 3. **Check the CLEAN/DIRTY axis.** Each suite runs in its own scratch `$HOME`; deliberate writes are declared in `test/state-manifest.tsv`. A DIRTY verdict names the suite and the undeclared path, and the kept sandbox under `.pio/test-state/<suite>/` is a replayable reproduction.
 4. **Sanitizers are per env** - `coverage` has ASan/LSan, `native` has none. Don't reason from ASan on a `-e native` run.
@@ -195,8 +195,8 @@ Sequence these; don't parallelize on the same port.
 - **`userPrefs.jsonc` dirty after a test run?** Re-run the meshtastic-mcp harness once (pre-flight self-heals from the sidecar). If still dirty: `git checkout userPrefs.jsonc`.
 - **nRF52 not responding?** `mcp__meshtastic__touch_1200bps(port=...)` drops it into the DFU bootloader, then `pio_flash` re-installs.
 - **Device fully wedged (no DFU)?** `mcp__meshtastic__uhubctl_cycle(role="nrf52", confirm=True)` hard-power-cycles it via USB hub PPPS. Needs `uhubctl` installed (`brew install uhubctl` / `apt install uhubctl`); on Linux without udev rules, permission errors fail fast, so use `sudo uhubctl` yourself or configure udev access.
-- **Port busy?** `lsof <port>` to find the holder. Usually a stale `pio device monitor` or zombie `meshtastic_mcp` process. Kill it.
-- **Multiple MCP servers running?** `ps aux | grep meshtastic_mcp` - zombies hold ports. Kill all but the one your host spawned.
+- **Port busy?** `lsof <port>` to find the holder. Usually a stale `pio device monitor` or zombie `meshtastic_mcp` process. Kill it if you started it; otherwise ask first.
+- **Multiple MCP servers running?** `ps aux | grep meshtastic_mcp` - zombies hold ports. Kill only the ones you started; ask before killing any other.
 - **macOS: `LIBUSB_ERROR_BUSY` on a CH341 LoRa adapter?** A third-party WCH `CH34xVCPDriver` is claiming interface 0. Find the bundle ID with `ioreg -p IOUSB -l -w 0 | grep -B2 -A30 0x5512`, then `sudo kmutil unload -b <bundleID>`. Apple's bundled CH34x kext targets the CH340 UART (PID 0x7523), not the SPI bridge - it's never the culprit.
 
 ## Environment variables (test harness)
@@ -225,6 +225,6 @@ Sequence these; don't parallelize on the same port.
   need as you go, and delete `.pio/` when the task is done.
 - Build, test and flash from a worktree with the `meshtacore-build`, `meshtacore-test` and `meshtacore-flash` agents: the
   MCP build and flash tools compile the main checkout instead.
-- The full native suite takes over 40 minutes: it runs in CI when a pull request to `main` is opened (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+- The full native suite takes over 40 minutes: it runs in CI on a pull request to `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
 - Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
   otherwise ask.
