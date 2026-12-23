@@ -11,7 +11,9 @@
 // / "marked 'override', but does not override" errors. Keep the base
 // alive whenever at least one of the five sensor families is enabled;
 // harmless if all five are off (zero subclasses reference it).
-#if !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR || !MESHTASTIC_EXCLUDE_AIR_QUALITY_SENSOR || !MESHTASTIC_EXCLUDE_HEALTH_TELEMETRY || !MESHTASTIC_EXCLUDE_POWER_TELEMETRY || !MESHTASTIC_EXCLUDE_DETECTIONSENSOR
+#if !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR || !MESHTASTIC_EXCLUDE_AIR_QUALITY_SENSOR ||                                        \
+    !MESHTASTIC_EXCLUDE_HEALTH_TELEMETRY || !MESHTASTIC_EXCLUDE_POWER_TELEMETRY || !MESHTASTIC_EXCLUDE_DETECTIONSENSOR ||        \
+    defined(HAS_RAKPROT)
 
 #pragma once
 #include "../mesh/generated/meshtastic/telemetry.pb.h"

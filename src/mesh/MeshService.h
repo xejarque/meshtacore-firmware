@@ -182,6 +182,9 @@ class MeshService
      */
     void handleToRadio(meshtastic_MeshPacket &p);
 
+    /// Transparent mode: hand a raw LoRa frame to the client without decrypting it. Takes ownership of p.
+    void handleTransparentFromRadio(meshtastic_MeshPacket *p);
+
 #if MESHTASTIC_ENABLE_FRAME_INJECTION
     /// Test/debug seam (build-flag gated, off by default): deliver a client-supplied frame into the
     /// receive pipeline as if it had arrived off the LoRa chip. See the definition for the wire format.
@@ -227,6 +230,9 @@ class MeshService
 
     bool isToPhoneQueueEmpty();
 
+    /// True when three quarters of the queue to the phone are taken: what is left is for packets worth more than a report.
+    bool isToPhoneQueueNearlyFull() const { return toPhoneQueue.bytesUsed() >= toPhoneQueue.budget() / 4 * 3; }
+
     ErrorCode sendQueueStatusToPhone(const meshtastic_QueueStatus &qs, ErrorCode res, uint32_t mesh_packet_id);
 
     /// Seconds since the packet arrived, or SINCE_UNKNOWN if it carries no trustworthy rx_time.
@@ -257,6 +263,8 @@ class MeshService
     /// returns 0 to allow further processing
     int onGPSChanged(const meshtastic::GPSStatus *arg);
 #endif
+    /// Transparent mode: queue a client frame on the radio verbatim and report the result to the client.
+    void handleTransparentToRadio(const meshtastic_MeshPacket &p);
 #ifdef PIO_UNIT_TESTING
     friend class MeshServicePhoneDeliveryTest;
 #endif

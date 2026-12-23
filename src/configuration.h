@@ -151,9 +151,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #endif
 
 // SX126x, LR11x0 and LR20x0: receive with a hybrid sync word so one radio hears both Meshtastic (0x2B) and MeshCore (0x12)
-// frames, and transmit each protocol with its own sync word. SX126x (0x14B4) hears both on air. LR11x0 (0x1B, measured
-// on a T1000-E) keeps Meshtastic whole but only hears MeshCore frames that arrive weak: strong direct ones are lost, and
-// no LR11x0 value hears both. LR20x0 (0x1B) is not measured. On by default; -D...=0 opts out.
+// frames, and transmit each protocol with its own sync word. SX126x (0x14B4) hears both on air. LR11x0 has no value that
+// hears both at every level (measured on a T1000-E): 0x1B, the default, keeps Meshtastic whole and hears only weak
+// MeshCore; 0x22 (/mtc MESHCORE HYBRID MC) is the reverse. LR20x0 takes the same two words, unmeasured. On by default;
+// -D...=0 opts out.
 #ifndef MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
 #define MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC 1
 #endif
@@ -171,10 +172,17 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD
 #define MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD 0x1B
 #endif
+// MeshCore first: high nibble 2 from Meshtastic's 0x2B, low nibble 2 from MeshCore's 0x12 (ZephtaCore's value).
+#ifndef MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD
+#define MESHTASTIC_LR11X0_MESHCORE_FIRST_RX_SYNCWORD 0x22
+#endif
 
 // 8-bit hybrid sync word for LR20x0 (high nibble 1 from MeshCore 0x12, low nibble B from Meshtastic 0x2B).
 #ifndef MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD
 #define MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD 0x1B
+#endif
+#ifndef MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD
+#define MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD 0x22
 #endif
 
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC && !MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -185,6 +193,11 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Unlike MESHTASTIC_EXCLUDE_SCREEN, these leave the display in place and drop
 // individual feature frames from the legacy BaseUI frame loop. A variant opts
 // in per feature with -DNEXUS_EXCLUDE_UI_<FEATURE>=1.
+// InkHUD's map and waypoint applets are built on WaypointStore, so an InkHUD build keeps waypoints.
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+#undef MESHTASTIC_EXCLUDE_WAYPOINT
+#endif
+
 #ifndef NEXUS_EXCLUDE_UI_DEBUG_FRAMES
 #define NEXUS_EXCLUDE_UI_DEBUG_FRAMES 0 // LoRa / System / Chirpy / WiFi diagnostic frames
 #endif
@@ -204,6 +217,13 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 // Reticulum RNode master gate (from JenTastic 2.8.105). NEXUS_ENABLE_RNODE compiles the RNode subsystem
 // (engine, KISS framing, TCP server, BLE NUS persona) in (=1) or out (=0). DEFAULT OFF: enable per variant
 // (-DNEXUS_ENABLE_RNODE=1 in build_flags) or at build time.
+// External QSPI flash on nRF52 boards that fit one (platform/nrf52/NexusExtStorage.h): an OxiOTA partition, the
+// /ext and /secondary LittleFS partitions and the /mtc EXT command. Off by default; a variant enables it with
+// -DNEXUS_ENABLE_EXTERNAL_FLASH=1. No data is routed to the chip yet.
+#ifndef NEXUS_ENABLE_EXTERNAL_FLASH
+#define NEXUS_ENABLE_EXTERNAL_FLASH 0
+#endif
+
 #ifndef NEXUS_ENABLE_RNODE
 #define NEXUS_ENABLE_RNODE 0
 #endif
@@ -217,6 +237,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #ifndef RNODE_DEFAULT_TCP_PORT
 #define RNODE_DEFAULT_TCP_PORT 7633
+#endif
+
+// Answer a unicast NodeInfo request aimed at another node from our local cache, replying with the
+// sender spoofed as that node. Off by default; enable per-build with
+// -D MESHTASTIC_ENABLE_NODEINFO_DIRECT_RESPONSE=1. Unit-test builds opt in so the suite keeps
+// covering the path (mirrors TMM_HAS_NODEINFO_CACHE's PIO_UNIT_TESTING opt-in).
+#ifndef MESHTASTIC_ENABLE_NODEINFO_DIRECT_RESPONSE
+#ifdef PIO_UNIT_TESTING
+#define MESHTASTIC_ENABLE_NODEINFO_DIRECT_RESPONSE 1
+#else
+#define MESHTASTIC_ENABLE_NODEINFO_DIRECT_RESPONSE 0
+#endif
 #endif
 
 /// Convert a preprocessor name into a quoted string
@@ -418,6 +450,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define MAX30102_ADDR 0x57
 #define SCD4X_ADDR 0x62
 #define CW2015_ADDR 0x62
+#define CW2217_ADDR 0x64
 #define MLX90614_ADDR_DEF 0x5A
 #define CGRADSENS_ADDR 0x66
 #define LTR390UV_ADDR 0x53
@@ -460,6 +493,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define ICM20948_ADDR_ALT 0x68
 #define BHI260AP_ADDR 0x28
 #define BMM150_ADDR 0x13
+#define BMM350_ADDR 0x15
 #define DA217_ADDR 0x26
 #define BMI270_ADDR 0x68
 #define BMI270_ADDR_ALT 0x69
@@ -536,7 +570,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #ifndef GPS_BAUDRATE
 #define GPS_BAUDRATE 9600
 #define GPS_BAUDRATE_FIXED 0
-#else
+#elif !defined(GPS_BAUDRATE_FIXED)
 #define GPS_BAUDRATE_FIXED 1
 #endif
 
@@ -599,6 +633,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #endif
 #ifndef HAS_TFT
 #define HAS_TFT 0
+#endif
+// A TFT whose picture follows the device as it's turned, from the accelerometer (TFTDisplay::setQuarterTurns)
+#ifndef HAS_SCREEN_AUTO_ROTATE
+#define HAS_SCREEN_AUTO_ROTATE 0
 #endif
 // Opt-in: build the BaseUI games frame (Snake). Off by default; enable per build/variant with
 // -DBASEUI_HAS_GAMES=1 (requires HAS_SCREEN and a non-color BaseUI display).
@@ -800,6 +838,14 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define HAS_SCREEN 0
 #endif
 
+// Motion sensors are I2C-only (no SPI drivers) and unsupported on STM32WL
+#if MESHTASTIC_EXCLUDE_I2C || defined(ARCH_STM32WL)
+#undef MESHTASTIC_EXCLUDE_ACCELEROMETER
+#define MESHTASTIC_EXCLUDE_ACCELEROMETER 1
+#undef MESHTASTIC_EXCLUDE_MAGNETOMETER
+#define MESHTASTIC_EXCLUDE_MAGNETOMETER 1
+#endif
+
 // -----------------------------------------------------------------------------
 // Motion sensor wake
 // -----------------------------------------------------------------------------
@@ -825,6 +871,20 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #define MOTION_WAKE_INT_PIN QMA_6100P_INT_PIN
 #define MOTION_WAKE_INT_ACTIVE_HIGH 0
 #endif
+#endif
+
+// Display mirroring to local clients (FromRadio.display_frame).
+#if HAS_SCREEN && !(MESHTASTIC_EXCLUDE_SCREEN_MIRROR)
+#define HAS_SCREEN_MIRROR 1
+#else
+#define HAS_SCREEN_MIRROR 0
+#endif
+
+// MUI streams RGB565 dirty rects and needs a device-ui carrying DisplayMirror, so it is opt-in.
+#if HAS_SCREEN_MIRROR && HAS_TFT && defined(MESHTASTIC_MUI_MIRROR)
+#define HAS_MUI_MIRROR 1
+#else
+#define HAS_MUI_MIRROR 0
 #endif
 
 #ifndef USE_ETHERNET_DEFAULT

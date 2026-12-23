@@ -1,6 +1,6 @@
 #include "configuration.h"
 
-#if !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && defined(HAS_RAKPROT)
+#if defined(HAS_RAKPROT)
 
 #include "../mesh/generated/meshtastic/telemetry.pb.h"
 #include "RAK9154Sensor.h"

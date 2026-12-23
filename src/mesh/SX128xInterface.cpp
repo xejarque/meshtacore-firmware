@@ -122,16 +122,24 @@ template <typename T> bool SX128xInterface<T>::reinitChip(bool fromInit)
 #if defined(SX128X_TXEN) && (SX128X_TXEN != RADIOLIB_NC) && defined(SX128X_RXEN) && (SX128X_RXEN != RADIOLIB_NC)
     if (res == RADIOLIB_ERR_NONE) {
         lora.setRfSwitchPins(SX128X_RXEN, SX128X_TXEN);
+        noteRfSwitchPins(SX128X_RXEN, SX128X_TXEN);
     }
 #elif ARCH_PORTDUINO
     if (res == RADIOLIB_ERR_NONE && portduino_config.lora_rxen_pin.pin != RADIOLIB_NC &&
         portduino_config.lora_txen_pin.pin != RADIOLIB_NC) {
         lora.setRfSwitchPins(portduino_config.lora_rxen_pin.pin, portduino_config.lora_txen_pin.pin);
+        noteRfSwitchPins(portduino_config.lora_rxen_pin.pin, portduino_config.lora_txen_pin.pin);
     }
 #endif
 
-    if (res == RADIOLIB_ERR_NONE)
+    if (res == RADIOLIB_ERR_NONE) {
+        // Standby and TX/RX fallback on STDBY_XOSC keep the TCXO powered
+        // to avoid the TCXO startup time on each TX/RX transition.
+        const int16_t xoscRes = lora.setStandbyXOSC(true);
+        LOG_DEBUG("Keep TCXO on in standby, result: %d", xoscRes);
+
         res = lora.setCRC(2);
+    }
 
     if (res != RADIOLIB_ERR_NONE)
         LOG_ERROR("SX128x re-init failed %s%d", radioLibErr, res);
@@ -580,7 +588,7 @@ template <typename T> bool SX128xInterface<T>::isChannelActive()
     // MUST sample instantaneous RSSI while still in continuous RX mode: entering standby
     // drops getRSSI to the standby floor and makes channel activity detection blind.
     if (meshtastic::nexusModule && meshtastic::nexusModule->altModem.mode != 0) {
-        float rssi = lora.getRSSI(false); // instantaneous, not last-packet status
+        float rssi = rssiAtAntenna(lround(lora.getRSSI(false))); // instantaneous, referred to the antenna like the noise floor
         float threshold = max(altSensitivityDbm(), (float)getNoiseFloor()) + 10.0f;
         LOG_TRACE("SX128X alt-modem channel sniff RSSI=%.1f dBm (busy above %.1f)", rssi, threshold);
         if (rssi > threshold)

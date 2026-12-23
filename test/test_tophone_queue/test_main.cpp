@@ -165,6 +165,21 @@ static void test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced(void)
         TEST_ASSERT_EQUAL_UINT32(i + 1, ids[i]);
 }
 
+// A report leaves the last quarter of the queue to packets worth more, however small each one is.
+static void test_queue_reportsNearlyFullAtThreeQuartersOfItsBytes(void)
+{
+    const PhonePacketQueue &queue = service->phoneQueue();
+    TEST_ASSERT_FALSE(service->isToPhoneQueueNearlyFull());
+
+    uint32_t id = 0;
+    while (queue.bytesUsed() < queue.budget() / 4 * 3) {
+        TEST_ASSERT_FALSE(service->isToPhoneQueueNearlyFull());
+        sendToPhone(++id, meshtastic_PortNum_TELEMETRY_APP);
+    }
+
+    TEST_ASSERT_TRUE(service->isToPhoneQueueNearlyFull());
+}
+
 void setUp(void)
 {
     savedMaxToPhone = portduino_config.maxtophone;
@@ -198,6 +213,7 @@ void setup()
     RUN_TEST(test_text_evictsOldestWhenFull);
     RUN_TEST(test_lowPriorityPacket_isDroppedWhenFull);
     RUN_TEST(test_encryptedPacket_isNotClassifiedByPortnum);
+    RUN_TEST(test_queue_reportsNearlyFullAtThreeQuartersOfItsBytes);
     RUN_TEST(test_queue_holdsMoreShortPacketsThanTheSlotsItReplaced);
     RUN_TEST(test_sendToPhone_routingResponseEvictsOldestOnAFullQueue);
     RUN_TEST(test_sendToPhone_telemetryIsDroppedOnAFullQueue);

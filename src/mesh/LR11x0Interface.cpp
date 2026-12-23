@@ -21,7 +21,52 @@
 // Note: RadioLib ships lr1110_transceiver_0308.h but has no selector for it in LR11x0_firmware.h.
 #error "LR11X0_UPDATE_FIRMWARE_TO must be one of 0x0307, 0x0401, 0x0402"
 #endif
+#include <algorithm>
 #include <modules/LR11x0/LR11x0_firmware.h>
+
+namespace
+{
+// RadioLib keeps the bootloader commands protected; naming them through a derived type is the standard way to reach them.
+template <class R> struct LR11x0BootCmds : R {
+    static int16_t eraseFlash(R &r) { return (r.*&LR11x0BootCmds::bootEraseFlash)(); }
+    static int16_t writeFlash(R &r, uint32_t offset, const uint32_t *data, size_t len)
+    {
+        return (r.*&LR11x0BootCmds::bootWriteFlashEncrypted)(offset, data, len, true);
+    }
+};
+
+// LR11x0::updateFirmware() minus its opening normal-mode REBOOT, which a radio already in its bootloader rejects (-706).
+template <class R> int16_t lr11x0FlashFromBootloader(R &lora, Module &module)
+{
+    int16_t state = LR11x0BootCmds<R>::eraseFlash(lora);
+    if (state != RADIOLIB_ERR_NONE)
+        return state;
+    const uint32_t start = millis();
+    while (module.hal->digitalRead(module.getGpio())) {
+        if (Throttle::hasElapsed(start, 3000))
+            return RADIOLIB_ERR_SPI_CMD_TIMEOUT;
+        delay(1);
+    }
+    constexpr size_t chunkWords = 64;
+    const size_t imageWords = LR11XX_FIRMWARE_IMAGE_SIZE;
+    for (size_t off = 0; off < imageWords; off += chunkWords) {
+        // Status errors are ignored, as in RadioLib; the version check after reset decides success.
+        state = LR11x0BootCmds<R>::writeFlash(lora, off * sizeof(uint32_t), &lr11xx_firmware_image[off],
+                                              std::min(chunkWords, imageWords - off));
+        // A stuck BUSY would otherwise cost the full SPI timeout (1 s before boundBusyWait()) on every chunk.
+        if (state == RADIOLIB_ERR_SPI_CMD_TIMEOUT)
+            return state;
+    }
+    state = lora.reset();
+    if (state != RADIOLIB_ERR_NONE)
+        return state;
+    LR11x0VersionInfo_t info = {};
+    state = lora.getVersionInfo(&info);
+    if (state == RADIOLIB_ERR_NONE && info.device == RADIOLIB_LR11X0_DEVICE_BOOT)
+        return RADIOLIB_ERR_CHIP_NOT_FOUND;
+    return state;
+}
+} // namespace
 #endif
 
 #ifdef LR11X0_DIO_AS_RF_SWITCH
@@ -185,31 +230,49 @@ template <typename T> bool LR11x0Interface<T>::init()
 
     resolvedTcxoVoltage = attemptVoltage;
 
+    if (res == RADIOLIB_ERR_NONE && resolvedTcxoVoltage > 0) {
+        // Standby and TX/RX fallback on STDBY_XOSC keep the TCXO powered
+        // to avoid the TCXO startup time on each TX/RX transition.
+        const int16_t xoscRes = lora.setStandbyXOSC(true);
+        LOG_DEBUG("Keep TCXO on in standby, result: %d", xoscRes);
+    }
+
     // \todo Display actual typename of the adapter, not just `LR11x0`
     LOG_INFO("LR11x0 init result %d", res);
 
-    if (res == RADIOLIB_ERR_CHIP_NOT_FOUND || lr11x0SpiFailed(res)) {
 #ifdef LR11X0_UPDATE_FIRMWARE_TO
-        // An interrupted update leaves the radio sitting in bootloader mode, where begin() fails. Retry the
-        // flash from here rather than giving up, otherwise the device could never recover on its own.
-        LOG_WARN("LR11x0 did not start; firmware recovery in case update was interrupted");
-        if (lora.updateFirmware(lr11xx_firmware_image, LR11XX_FIRMWARE_IMAGE_SIZE, true) == RADIOLIB_ERR_NONE) {
-            LOG_INFO("LR1110 firmware recovery OK, re-init radio");
-            res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
-            if (res == RADIOLIB_ERR_NONE)
-                resolvedTcxoVoltage = tcxoVoltage;
+    if (res != RADIOLIB_ERR_NONE) {
+        // An interrupted update leaves the radio in its bootloader, where begin() fails; re-flash only then, so running
+        // firmware is never replaced. Read twice: the first read can fail on the status of begin()'s rejected command.
+        LR11x0VersionInfo_t boot = {};
+        for (int i = 0; i < 2 && boot.device == 0; i++)
+            lora.getVersionInfo(&boot);
+        if (boot.device == RADIOLIB_LR11X0_DEVICE_BOOT) {
+            LOG_WARN("LR11x0 in bootloader mode (init result %d); retrying the interrupted firmware update", res);
+            const int16_t upd = lr11x0FlashFromBootloader(lora, module);
+            if (upd == RADIOLIB_ERR_NONE) {
+                LOG_INFO("LR1110 firmware recovery OK, re-init radio");
+                res = lora.begin(getFreq(), bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
+                if (res == RADIOLIB_ERR_NONE)
+                    resolvedTcxoVoltage = tcxoVoltage;
+            } else {
+                LOG_ERROR("LR1110 firmware recovery FAILED %s%d - reboot to retry", radioLibErr, upd);
+            }
+            if (res != RADIOLIB_ERR_NONE)
+                return false;
         }
-#endif
-        if (res != RADIOLIB_ERR_NONE)
-            return false;
     }
+#endif
+
+    if (res == RADIOLIB_ERR_CHIP_NOT_FOUND || lr11x0SpiFailed(res))
+        return false;
 
     LR11x0VersionInfo_t version;
     res = lora.getVersionInfo(&version);
     if (res == RADIOLIB_ERR_NONE) {
-        LOG_DEBUG_RADIO("LR11x0 Device %d, HW %d, FW %d.%d, WiFi %d.%d, GNSS %d.%d", version.device, version.hardware,
-                        version.fwMajor, version.fwMinor, version.fwMajorWiFi, version.fwMinorWiFi, version.fwGNSS,
-                        version.almanacGNSS);
+        // INFO, not radio debug: a transceiver firmware too old for a preset is otherwise invisible in a normal log
+        LOG_INFO("LR11x0 Device %d, HW %d, FW %d.%d, WiFi %d.%d, GNSS %d.%d", version.device, version.hardware, version.fwMajor,
+                 version.fwMinor, version.fwMajorWiFi, version.fwMinorWiFi, version.fwGNSS, version.almanacGNSS);
         transceiverFw = ((uint16_t)version.fwMajor << 8) | version.fwMinor;
         transceiverDevice = version.device;
     }
@@ -609,7 +672,7 @@ template <typename T> int16_t LR11x0Interface<T>::setRxSyncWord()
     // RX listens on the hybrid word so one radio hears Meshtastic (0x2B) and MeshCore (0x12). The alternate modem has
     // no LoRa sync word of its own to protect, so it keeps the plain Meshtastic one.
     // /mtc MESHCORE HYBRID OFF puts the plain Meshtastic word back, so MeshCore is not heard.
-    const uint8_t word = (altModemActive() || !meshCoreHybridSync) ? syncWord : MESHTASTIC_LR11X0_MESHCORE_RX_SYNCWORD;
+    const uint8_t word = (altModemActive() || !meshCoreHybridSync) ? syncWord : (uint8_t)meshCoreHybridRxWord();
 #else
     const uint8_t word = syncWord;
 #endif
@@ -799,6 +862,20 @@ template <typename T> bool LR11x0Interface<T>::adoptReceiveArmedFromIsr()
 }
 #endif
 
+template <typename T> bool LR11x0Interface<T>::startReceiveAfterCad(RadioLibTime_t timeoutUsec)
+{
+    // SetRx counts its timeout in 32.768 kHz RTC steps, in 24 bits; all ones would mean continuous.
+    const uint64_t steps = (uint64_t)timeoutUsec * 32768 / 1000000;
+    const int16_t err =
+        lora.startReceive((uint32_t)std::min<uint64_t>(steps, RADIOLIB_LR11X0_RX_TIMEOUT_INF - 1),
+                          MESHTASTIC_RADIOLIB_IRQ_RX_FLAGS, RADIOLIB_IRQ_RX_DEFAULT_MASK | cadHandoffRxErrorIrqs, 0);
+    if (err == RADIOLIB_ERR_NONE)
+        return true;
+    LOG_WARN("LR11x0 RX after a MeshCore CAD failed %s%d", radioLibErr, err);
+    noteCadScanFailed();
+    return false;
+}
+
 /** Is the channel currently active? */
 template <typename T> bool LR11x0Interface<T>::isChannelActive()
 {
@@ -853,20 +930,23 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
     // RadioLib scales it by 30.52 us against a real 31.25, landing ~2% long - not worth pre-compensating.
     const RadioLibTime_t cadRxTimeoutUsec =
         (RadioLibTime_t)getPacketTime(meshtastic_Constants_DATA_PAYLOAD_LEN + sizeof(PacketHeader), false) * 1000;
-    ChannelScanConfig_t cfg = {.cad = {.symNum = symNum,
-                                       .detPeak = detPeak,
-                                       // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
-                                       .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
-                                       .exitMode = RADIOLIB_LR11X0_CAD_EXIT_MODE_RX,
-                                       .timeout = cadRxTimeoutUsec,
-                                       .irqFlags = cadIrqFlags,
-                                       .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
+    // MeshCore's scans arm their RX by hand: the one the chip's CAD exit starts was measured deaf (ZephCore LLD 04 §13).
+    const bool armRxByHand = cadScanIsMeshCore();
+    ChannelScanConfig_t cfg = {
+        .cad = {.symNum = symNum,
+                .detPeak = cadDetPeakOr(detPeak),
+                // PARAM_DEFAULT lands on 10 in RadioLib, which is SWSD003's CAD_DETECT_MIN
+                .detMin = RADIOLIB_LR11X0_CAD_PARAM_DEFAULT,
+                .exitMode = (uint8_t)(armRxByHand ? RADIOLIB_LR11X0_CAD_EXIT_MODE_STBY_RC : RADIOLIB_LR11X0_CAD_EXIT_MODE_RX),
+                .timeout = cadRxTimeoutUsec,
+                .irqFlags = cadIrqFlags,
+                .irqMask = cadIrqFlags}}; // ignored: startChannelScan() sends irqFlags twice
     // Nexus FSK: GFSK has no LoRa CAD — RSSI energy sniff instead (Jenny ruling
     // 2026-10-14): an active FSK carrier sits well above -100 dBm.
     // MUST sample instantaneous RSSI while still in continuous RX mode: entering standby
     // drops getRSSI to the standby floor and makes channel activity detection blind.
     if (meshtastic::nexusModule && meshtastic::nexusModule->altModem.mode != 0) {
-        float rssi = lora.getRSSI(false, true); // instantaneous, not last-packet status
+        float rssi = rssiAtAntenna(lround(lora.getRSSI(false, true))); // instantaneous, referred to the antenna like the noise floor
         float threshold = max(altSensitivityDbm(), (float)getNoiseFloor()) + 10.0f;
         LOG_TRACE("LR11x0 alt-modem channel sniff RSSI=%.1f dBm (busy above %.1f)", rssi, threshold);
         if (rssi > threshold)
@@ -882,17 +962,24 @@ template <typename T> bool LR11x0Interface<T>::isChannelActive()
     if (result == RADIOLIB_ERR_NONE) {
         result = lora.scanChannel(cfg);
         if (result == RADIOLIB_LORA_DETECTED) {
-            // The chip auto-entered RX. Drop the latched CAD verdict so the pin releases and the coming
+            // The chip is in RX, or about to be put there. Drop the latched CAD verdict so the pin releases and the coming
             // RX_DONE is a clean edge.
             lora.clearIrqFlags(RADIOLIB_LR11X0_IRQ_CAD_DONE | RADIOLIB_LR11X0_IRQ_CAD_DETECTED);
+            if (armRxByHand && !startReceiveAfterCad(cadRxTimeoutUsec))
+                return false;
             noteCadHandoffToRx(); // nothing below arms the radio; the caller's rearmReceive() adopts it
             return true;
+        }
+        if (result != RADIOLIB_CHANNEL_FREE) {
+            LOG_WARN("LR11x0 channel scan failed %s%d, reported clear", radioLibErr, result);
+            noteCadScanFailed();
         }
         if (result != RADIOLIB_ERR_WRONG_MODEM)
             return false;
     }
 
     // standby failed or the LoRa modem type is gone - the chip lost its runtime state
+    noteCadScanFailed();
     maybeRecoverChipStateLoss();
     return false; // report the channel free: a recovered chip can TX, a dead one fails startSend safely
 }

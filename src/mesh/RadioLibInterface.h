@@ -5,6 +5,7 @@
 #include "concurrency/NotifiedWorkerThread.h"
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+#include "MeshCoreAdaptiveCad.h"
 #include "MeshCoreRepeater.h"
 #endif
 
@@ -43,6 +44,23 @@
 // Nexus LORACHIPSTATS: chip-state sample cadence (internal throttle inside sampleChipState())
 #define CHIP_STATE_SAMPLE_INTERVAL_MS (1000)
 
+// 1 = send each radio command as one buffered SPI transfer, instead of RadioLib's one
+// SPI.transfer() call per byte. On nRF52 and ESP32 that per-byte call is its own DMA transfer, which
+// put a 200-byte payload write about 1.9 ms past the end of a SHORT_TURBO channel scan; buffered, it
+// finishes inside the scan. On every other architecture there is no buffered call to use.
+// This guards a virtual override, so it must hold the same value in every translation unit: set it
+// here rather than per-env, or the vtable disagrees across the build.
+#ifndef RADIO_SPI_BULK
+#if ARCH_PORTDUINO || defined(ARDUINO_NRF52_ADAFRUIT) || defined(ARDUINO_ARCH_ESP32)
+#define RADIO_SPI_BULK 1
+#else
+#define RADIO_SPI_BULK 0
+#endif
+#endif
+#if RADIO_SPI_BULK && !(ARCH_PORTDUINO || defined(ARDUINO_NRF52_ADAFRUIT) || defined(ARDUINO_ARCH_ESP32))
+#error "RADIO_SPI_BULK: no buffered SPI call on this architecture"
+#endif
+
 /**
  * We need to override the RadioLib ArduinoHal class to add mutex protection for SPI bus access
  */
@@ -53,7 +71,7 @@ class LockingArduinoHal : public ArduinoHal
 
     void spiBeginTransaction() override;
     void spiEndTransaction() override;
-#if ARCH_PORTDUINO
+#if RADIO_SPI_BULK
     void spiTransfer(uint8_t *out, size_t len, uint8_t *in) override;
 
 #endif
@@ -173,7 +191,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
      * runs before initLoRa() per main.cpp ordering, so the override is in place before
      * rIf->init() reads syncWord for the first time.
      */
-    uint8_t syncWord = 0x2b;
+    static constexpr uint8_t meshtasticSyncWord = 0x2b;
+    uint8_t syncWord = meshtasticSyncWord;
 
     /** MeshCore's sync word (RADIOLIB_SX126X_SYNC_WORD_PRIVATE), used to transmit relayed MeshCore frames. */
     const uint8_t meshCoreSyncWord = 0x12;
@@ -184,6 +203,15 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 #endif
 
     float currentLimit = 100; // 100mA OCP - Should be acceptable for RFM95/SX127x chipset.
+
+    // RadioLib has no CS getter, and keeps the RF switch pins private, so usesPin() reads these copies
+    RADIOLIB_PIN_TYPE csPin, rfSwitchRxPin = RADIOLIB_NC, rfSwitchTxPin = RADIOLIB_NC;
+
+    void noteRfSwitchPins(RADIOLIB_PIN_TYPE rx, RADIOLIB_PIN_TYPE tx)
+    {
+        rfSwitchRxPin = rx;
+        rfSwitchTxPin = tx;
+    }
 
 #if !defined(USE_STM32WLx)
     Module module; // The HW interface to the radio
@@ -221,6 +249,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     uint32_t lastNoiseFloorUpdate = 0;
     static const uint32_t NOISE_FLOOR_UPDATE_INTERVAL_MS = 5000;
     int32_t currentNoiseFloor = NOISE_FLOOR_DEFAULT;
+    static bool isValidNoiseRssi(int16_t rssi) { return rssi < 0 && rssi >= NOISE_FLOOR_VALID_MIN; }
 
     /**
      * Pure virtual hook for derived radio interfaces to provide instantaneous RSSI.
@@ -243,6 +272,10 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** Our ISR code currently needs this to find our active instance
      */
     static RadioLibInterface *instance;
+
+    /** One noise-floor sample for Nexus, taken as one chip-read sequence so the readout task cannot land inside it.
+     *  False, with rssi untouched, while a frame is on the air or being received: that sample would not be noise. */
+    bool sampleNoiseFloor(float &rssi);
 
     /** Clear instance on destruction so stale pointer checks in loop() are safe */
     virtual ~RadioLibInterface()
@@ -411,6 +444,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     RadioLibInterface(LockingArduinoHal *hal, RADIOLIB_PIN_TYPE cs, RADIOLIB_PIN_TYPE irq, RADIOLIB_PIN_TYPE rst,
                       RADIOLIB_PIN_TYPE busy, PhysicalLayer *iface = NULL);
 
+    bool usesPin(uint32_t pin) const override;
+
     virtual ErrorCode send(meshtastic_MeshPacket *p) override;
 
     /**
@@ -451,13 +486,47 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /** Write the next packet's payload while RX runs, ahead of its scan */
     virtual void stageTxEarly(meshtastic_MeshPacket *p) {}
     /** notifyLater(delay, TRANSMIT_DELAY_COMPLETED), brought forward where the payload can be staged early */
-    void scheduleTransmitDelayCompleted(uint32_t delay);
+    void scheduleTransmitDelayCompleted(uint32_t delay, bool allowShorten = false);
 
     /** can we detect a LoRa preamble on the current channel?
      *  A true return means the chip may have been handed to RX in place, so the caller MUST follow it
      *  with rearmReceive() before anything else touches the radio. */
     virtual bool isChannelActive() = 0;
 
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    /** Whether the last channel scan failed (no verdict, reported clear), clearing the flag. MeshCore does not transmit on
+     *  a failed scan (ZephCore 1.19.0); Meshtastic still treats it as clear. */
+    bool takeCadScanFailure()
+    {
+        const bool failed = cadScanFailed;
+        cadScanFailed = false;
+        return failed;
+    }
+
+    /** MeshCore adaptive CAD: this family's base detPeak at the current modem settings (0 = none here), and the range the
+     *  driver programs. Meshtastic's own CAD does not use them. */
+    virtual uint8_t meshCoreCadBasePeak() { return 0; }
+    virtual uint8_t meshCoreCadPeakMin() const { return 0; }
+    virtual uint8_t meshCoreCadPeakMax() const { return 0; }
+#endif
+
+  protected:
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    /** isChannelActive(): the scan errored out, or the radio could not be put in standby for it. */
+    void noteCadScanFailed() { cadScanFailed = true; }
+
+    /** The detPeak a MeshCore scan asks for (0 = none): the driver's own table otherwise. */
+    uint8_t cadDetPeakOr(uint8_t own) const { return cadPeakOverride ? cadPeakOverride : own; }
+
+    /** The scan running is one of MeshCore's: a driver whose CAD-to-RX exit is unreliable arms that RX itself. */
+    bool cadScanIsMeshCore() const { return meshCoreScan; }
+#else
+    void noteCadScanFailed() {}
+    uint8_t cadDetPeakOr(uint8_t own) const { return own; }
+    bool cadScanIsMeshCore() const { return false; }
+#endif
+
+  public:
     /** are we actively receiving a packet (only called during receiving state)
      *  This method is only public to facilitate debugging.  Do not call.
      */
@@ -505,24 +574,30 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool randomBytes(uint8_t *buffer, size_t length);
 
   private:
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    bool cadScanFailed = false;
+    // Set only by isChannelActiveForMeshCore(); Meshtastic's scans run with both clear.
+    uint8_t cadPeakOverride = 0;
+    bool meshCoreScan = false;
+#endif
     uint8_t getNoiseFloorSampleCountInternal() const;
     int32_t getAverageNoiseFloorInternal() const;
 
     /** if we have something waiting to send, start a short (random) timer so we can come check for collision before actually
      * doing the transmit */
-    void setTransmitDelay();
+    void setTransmitDelay(bool allowShorten = false);
 
     /**
      * random timer with certain min. and max. settings
      * @return Timestamp after which the packet may be sent
      */
-    void startTransmitTimer(bool withDelay = true);
+    void startTransmitTimer(bool withDelay = true, bool allowShorten = false);
 
     /**
      * timer scaled to SNR of to be flooded packet
      * @return Timestamp after which the packet may be sent
      */
-    void startTransmitTimerRebroadcast(meshtastic_MeshPacket *p);
+    void startTransmitTimerRebroadcast(meshtastic_MeshPacket *p, bool allowShorten = false);
 
     /** Detach the sent packet and undo its pre-TX switch; the caller re-arms RX, then finishSentPacket(). */
     meshtastic_MeshPacket *handleTransmitInterrupt();
@@ -537,6 +612,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
         uint8_t rxCR;         // the LoRa header's raw coding rate, read with the frame
         bool hasCRC;          // the LoRa header's CRC flag, likewise
         bool headerInfoValid; // false where the chip would not report them
+        uint32_t endMs;       // millis() when the reception ended (the readout ran), for the MeshCore LBT timing
     };
 
     /** Read out and deliver the frame behind RX_DONE; with captured, deliver one the readout task already took */
@@ -558,7 +634,7 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool sendRawFrame(const uint8_t *bytes, size_t len) override;
 
     /** Queue a raw MeshCore frame for the next idle radio slot (see RadioInterface::queueMeshCoreFrame). */
-    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len) override;
+    bool queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs = 0) override;
 
     size_t formatContentionStats(char *buf, size_t len) override;
 
@@ -587,6 +663,51 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     void maybeSendMeshCoreFrame();
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+    /** The channel scan and the transmit it decides, as one radio sequence. True when the frame went on air. */
+    bool scanAndSendMeshCoreFrame(const uint8_t *frame, size_t len, uint32_t now, bool forced);
+    /** True, with the frame held for one slot draw, while the radio cannot take a transmit. */
+    bool holdMeshCoreWhileRadioBusy(uint32_t now);
+    /** Drop the due frame: MeshCore cannot transmit at all. */
+    void dropUnsendableMeshCoreFrame();
+    /** isChannelActive() for MeshCore's LBT and its CAD probes, at detPeak (0 = the driver's own). */
+    bool isChannelActiveForMeshCore(uint8_t detPeak);
+    bool meshCoreDeferralWantsLog();
+    uint32_t lastMeshCoreDeferLogMs = 0;
+
+    /** The radio side of the MeshCore adaptive CAD. */
+    class MeshCoreCadPort : public MeshCoreCadRadio
+    {
+      public:
+        explicit MeshCoreCadPort(RadioLibInterface &radio) : radio(radio) {}
+        uint8_t cadBasePeak() override { return radio.meshCoreCadBasePeak(); }
+        uint8_t cadPeakMin() override { return radio.meshCoreCadPeakMin(); }
+        uint8_t cadPeakMax() override { return radio.meshCoreCadPeakMax(); }
+        bool idleForNoiseSample() override;
+        int readRssiBurst(int16_t *out, int n) override;
+        int noiseFloorMinDbm() override;
+        ProbeResult cadProbe(uint8_t peak) override;
+        uint32_t cadProbeRxMs() override;
+        uint32_t clockMs() override;
+        void pauseMs(uint32_t ms) override;
+
+        /** cadHandoffRxStart of the RX the last busy probe handed over to; 0 = none. */
+        uint32_t probeHandoff = 0;
+
+      private:
+        RadioLibInterface &radio;
+    };
+    MeshCoreCadPort meshCoreCadPort{*this};
+    MeshCoreAdaptiveCad meshCoreCad{meshCoreCadPort};
+    MeshCoreCadModemWatch meshCoreCadModem;
+
+    /** One step of the adaptive CAD, from the service thread; persists a moved offset. Returns ms until the next. */
+    uint32_t meshCoreCadTick();
+    void forgetMeshCoreCadLearning(uint8_t base);
+    void persistMeshCoreCadOffset(int8_t offset, uint8_t base);
+
+    /** The RX that began at handoffStart (a CAD handoff) ended so: the probe that handed over to it is answered. */
+    void noteMeshCoreCadProbeOutcome(uint32_t handoffStart, MeshCoreCadController::ProbeOutcome outcome);
+
     /** Owns the MeshCore relay's wake-ups, apart from the radio thread's single notification slot. */
     MeshCoreRelayThread *meshCoreRelayThread = nullptr;
 
@@ -595,6 +716,15 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** Schedule the relay thread for when the next queued MeshCore frame can go out. */
     void wakeMeshCoreRelay();
+
+    /**
+     * A reception ended at endMs, with a frame or a damaged one: the MeshCore relay dates its next slot draw from it, and
+     * a deferral waiting for it is woken.
+     */
+    void noteMeshCoreRxEnd(uint32_t endMs);
+
+    /** Give the relay the listen-before-talk slot of the modem now in use. */
+    void refreshMeshCoreLbtSlot();
 
     /** Owns the ADVERT schedule; the radio thread's single notification slot cannot hold a long timer. */
     concurrency::OSThread *meshCoreAdvertThread = nullptr;
@@ -665,12 +795,40 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     /// 0 keeps a limit's default.
     void setMeshCoreFloodLimits(uint8_t general, uint8_t unscoped, uint8_t advert);
 
+    /// Set cad.ceiling: seconds a busy channel may hold a MeshCore frame back before it goes out without listening (5..59),
+    /// 0 for the default.
+    void setMeshCoreCadCeiling(uint8_t secs);
+
+    /// Turn the relay's twin guard on or off (damaged copies of a forwarded flood are not flooded again).
+    void setMeshCoreTwinGuard(bool on);
+
+    /// Adaptive CAD settings (ZephCore cad.*): auto, the offset (-8..12), seconds between probes (0 = off, else 10..255)
+    /// and the busy cap in % (0 = off, 1..90). Each applies at once; SAVE keeps them.
+    void setMeshCoreCadAuto(bool on);
+    void setMeshCoreCadOffset(int8_t offset);
+    void setMeshCoreCadProbeSecs(uint8_t secs, bool useDefault);
+    void setMeshCoreCadBusycap(uint8_t pct, bool useDefault);
+    /// Forget the probe statistics and put the offset back to 0.
+    void resetMeshCoreCad();
+    /// `/mtcl MESHCORE CAD`: the adaptive CAD's state. Returns its length.
+    size_t formatMeshCoreCadStatus(char *buf, size_t len);
+
+    /// `/mtcl MESHCORE LBT`: the relay's listen-before-talk streak and counters (ZephCore `get lbt.stats`). Returns its length.
+    size_t formatMeshCoreLbtStatus(char *buf, size_t len);
+
     /// Turn the hybrid RX sync word on or off and re-arm RX at once. False when this radio has no hybrid sync word. A diagnostic
     /// switch, not saved: with it off the radio does not hear MeshCore, and a reboot turns it on again.
     bool setMeshCoreHybridSync(bool enabled);
     bool isMeshCoreHybridSync() const;
-    /// True when the driver has a hybrid sync word to switch (SX126x, LR11x0).
+    /// True when the driver has a hybrid sync word to switch (SX126x, LR11x0, LR20x0).
     bool supportsMeshCoreHybridSync() const { return meshCoreTxSupported(); }
+    /// The word RX listens on while the hybrid sync is on.
+    virtual uint16_t meshCoreHybridRxWord() const { return MESHTASTIC_MESHCORE_RX_SYNCWORD; }
+    /// True where no single word hears both networks at every level, so one of them has to come first.
+    virtual bool hasMeshCoreSyncPriority() const { return false; }
+    /// Put MeshCore or Meshtastic first, turning the hybrid sync on; /mtc SAVE keeps it. False without a priority.
+    bool setMeshCoreSyncFirst(bool meshCoreFirst);
+    bool isMeshCoreSyncFirst() const { return meshCoreConfig.meshCoreSyncFirst(); }
 
     /// Queue a flood ADVERT now. False while the last one asked for this way is less than MESHCORE_ADVERT_NOW_MIN_MS old.
     bool requestMeshCoreAdvertNow();
@@ -697,6 +855,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // whichever comes first, so a change made before that tick is not overwritten by the file.
     MeshCoreConfig meshCoreConfig;
     bool meshCoreConfigLoaded = false;
+    // The RX running now still listens on the word of the other priority.
+    bool meshCoreSyncStale = false;
+    void applyStaleMeshCoreSync();
     void ensureMeshCoreConfigLoaded();
     /// Push the loaded settings into the repeater.
     void applyMeshCoreConfig();
@@ -755,6 +916,16 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /** Put radioBuffer's first numbytes on air; a subclass may launch a payload it staged during the scan */
     virtual int16_t launchTransmit(size_t numbytes);
+
+    /** The chip's RSSI includes any FEM LNA gain ahead of it; refer it to the antenna so it does not step when the LNA
+     *  switches */
+    static int32_t rssiAtAntenna(int32_t chipRssi);
+
+    /** Drop what an earlier TX left staged in the chip, before the next one is written */
+    virtual void discardStaleTxBytes() {}
+
+    /** startTransmit(), then ask the chips that report it late whether they refused SetTx */
+    int16_t startTransmitChecked(const uint8_t *data, size_t len);
 
     /** The packet the running channel scan is clearing the way for, so the scan can stage it; null otherwise */
     meshtastic_MeshPacket *scanForTx = nullptr;
@@ -819,8 +990,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     // Nexus port (Nexus-28001, 2026-08-16): override the virtual applyNexusSyncwordOverride() to
     // apply NexusModule::syncword_override (vault v40) to the subclass's syncWord member.
     // Called from RadioInterface::applyModemConfig() before any driver reads syncWord.
-    // syncword_override == 0 means "use Meshtastic default 0x2b"; no write needed in that
-    // case (the class member is already initialized to 0x2b).
+    // syncword_override == 0 means "use Meshtastic default 0x2b" and writes it back, so RESET
+    // takes effect without a reboot.
     void applyNexusSyncwordOverride() override;
 
     /** True while the Nexus alternate modem (FSK/FLRC) is active. Defined in the .cpp to keep NexusModule.h out of this header. */
@@ -1010,6 +1181,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool wakeRxReadout();
     /** Deliver every frame the readout task captured; returns how many */
     unsigned deliverCapturedFrames();
+    /** Frames the readout task took out of the radio that are still to be delivered */
+    bool hasCapturedFrames() const { return rxRingHead != rxRingTail; }
     /** From the TX_DONE interrupt, have the readout task call rearmReceiveFromTask() before anything else; false if there
      *  is no task. For drivers that re-arm RX through RadioLib, which an interrupt cannot call. */
     bool requestRearmFromIsr();
@@ -1053,5 +1226,6 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool rxReadoutActive() const { return false; }
     bool wakeRxReadout() { return false; }
     unsigned deliverCapturedFrames() { return 0; }
+    bool hasCapturedFrames() const { return false; }
 #endif
 };

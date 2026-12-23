@@ -1,0 +1,27 @@
+# Native tests for pull requests to main. The upstream workflows only target develop/master and gate their test
+# jobs to meshtastic/firmware, so this fork file is what runs the suite here. It reuses upstream's test_native.yml.
+# Draft pull requests skip it: the suite runs once the pull request is marked ready for review, and on later pushes.
+# Converting back to draft cancels the run in progress.
+name: Meshtacore PR tests
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: meshtacore-pr-tests-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  native-tests:
+    name: Native
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    uses: ./.github/workflows/test_native.yml
+    permissions:
+      contents: read
+      actions: read
+      checks: write

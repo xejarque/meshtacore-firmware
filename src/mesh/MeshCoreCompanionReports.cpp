@@ -8,7 +8,9 @@
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
 
 #include "Channels.h"
+#include "MeshCoreCompanionWire.h"
 #include "MeshCoreProtocol.h"
+#include "MeshService.h"
 #include "NodeDB.h"
 #include "PathReport.h"
 #include "PingReport.h"
@@ -29,7 +31,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include "MeshCoreCompanionWire.h"
 
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
 static const char *pathSenderName(uint32_t nodeNum)
@@ -84,6 +85,8 @@ void MeshCoreCompanion::noteHeardRoute(uint32_t packetId, uint32_t frameHash, ui
         fromNum = owner->fromNum;
         channel = owner->channel;
     }
+    // Reported before the slot is chosen: the client keeps every route, ".path" only the few that fit here.
+    sendRouteReport(packetId, routeType, hashSize, hopCount, path, snr, rssi);
 
     HeardPath *slot = nullptr;
     if (owner) {
@@ -114,6 +117,52 @@ void MeshCoreCompanion::noteHeardRoute(uint32_t packetId, uint32_t frameHash, ui
     h.heardMs = millis();
     if (keep && path)
         memcpy(h.path, path, keep);
+}
+
+void MeshCoreCompanion::sendRouteReport(uint32_t packetId, uint8_t routeType, uint8_t hashSize, uint8_t hopCount,
+                                        const uint8_t *path, float snr, int32_t rssi)
+{
+    // "MCRT", version, packet id (LE), route type, hash size, hop count, SNR in quarter dB, RSSI (LE), path.
+    static constexpr uint8_t MAGIC[] = {'M', 'C', 'R', 'T'};
+    static constexpr uint8_t VERSION = 1;
+    static constexpr size_t HEADER_LEN = sizeof(MAGIC) + 1 + 4 + 3 + 1 + 2;
+    const size_t pathBytes = (size_t)hopCount * hashSize;
+    // ::service is the phone link; MeshCoreCompanion::service() is our own tick.
+    if (!::service || !nodeDB || (pathBytes && !path) || HEADER_LEN + pathBytes > meshtastic_Constants_DATA_PAYLOAD_LEN)
+        return;
+    // Never queued for an absent phone, where it would crowd out packets an official app still wants.
+    if (::service->api_state == MeshService::STATE_DISCONNECTED)
+        return;
+    // A report is worth less than anything else waiting: it leaves the last quarter of the queue alone.
+    if (::service->isToPhoneQueueNearlyFull())
+        return;
+
+    meshtastic_MeshPacket *p = packetPool.allocZeroed();
+    if (!p)
+        return;
+    p->from = nodeDB->getNodeNum();
+    p->to = p->from;
+    p->id = generatePacketId();
+    p->which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    // A private port in our own name: a client that does not know it ignores it.
+    p->decoded.portnum = meshtastic_PortNum_PRIVATE_APP;
+
+    uint8_t *out = p->decoded.payload.bytes;
+    memcpy(out, MAGIC, sizeof(MAGIC));
+    out += sizeof(MAGIC);
+    *out++ = VERSION;
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        *out++ = (uint8_t)(packetId >> shift);
+    *out++ = routeType;
+    *out++ = hashSize;
+    *out++ = hopCount;
+    *out++ = (uint8_t)(int8_t)lroundf(std::max(-32.0f, std::min(31.75f, snr)) * 4.0f);
+    *out++ = (uint8_t)((uint16_t)(int16_t)rssi & 0xFF);
+    *out++ = (uint8_t)((uint16_t)(int16_t)rssi >> 8);
+    if (pathBytes)
+        memcpy(out, path, pathBytes);
+    p->decoded.payload.size = HEADER_LEN + pathBytes;
+    ::service->sendToPhone(p);
 }
 
 void MeshCoreCompanion::heardForget(uint32_t frameHash)
@@ -499,8 +548,8 @@ bool MeshCoreCompanion::formatPingLine(const HeardPath &route, char *out, size_t
     out[0] = '\0';
 
     char tail[24];
-    const size_t tailLen = PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr,
-                                                  (int)route.rssi);
+    const size_t tailLen =
+        PingReport::signalTail(tail, sizeof(tail), signal & SIGNAL_SNR, signal & SIGNAL_RSSI, route.snr, (int)route.rssi);
     size_t n = 0;
     auto add = [&](const char *fmt, auto... args) {
         if (n >= cap - 1)
@@ -624,7 +673,7 @@ size_t MeshCoreCompanion::formatPathReport(const HeardPath *const *routes, size_
 void MeshCoreCompanion::injectReportChunk(void *ctx, const char *text, size_t len)
 {
     auto *r = static_cast<ReportInject *>(ctx);
-    r->self->injectText(r->fromNum, r->to, r->channel, text, r->replyId, r->direct, r->contact, r->hops, r->snr, r->rssi);
+    r->self->injectText(r->fromNum, r->to, r->channel, text, r->replyId, r->direct, r->contact, r->rx);
     LOG_INFO("MeshCore .path report piece: %u B", (unsigned)len);
 }
 
@@ -682,8 +731,7 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
     if (direct) {
         if (!c)
             return true; // the contact is gone; the command still must not go out
-        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT,
-                         best ? MeshCoreRx(best->hopCount, best->snr, best->rssi) : MeshCoreRx::unmeasured(0));
+        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, storedRoute(*c));
     } else {
         ensurePseudoNode();
     }
@@ -692,13 +740,12 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
     const uint32_t to = direct ? nodeDB->getNodeNum() : NODENUM_BROADCAST;
     const uint8_t channel = direct ? 0 : p->channel;
     const uint32_t replyId = entry ? entry->packetId : p->id;
-    const uint8_t hops = best ? best->hopCount : 0;
-    const float snr = best ? best->snr : 0;
-    const int32_t rssi = best ? best->rssi : 0;
+    // The routes listed are those of one text, maybe ours echoed back: they say nothing about how far the contact is.
+    const MeshCoreRx rx = !c && best ? MeshCoreRx(best->hopCount, best->snr, best->rssi) : replyRoute(c);
 
     // A text of ours nobody has re-flooded yet has an entry but no route: that is no data either.
     if (routeCount) {
-        ReportInject inject = {this, fromNum, to, replyId, channel, direct, c, hops, snr, rssi};
+        ReportInject inject = {this, fromNum, to, replyId, channel, direct, c, rx};
         formatPathReport(routes, routeCount, pathSenderName(entry->fromNum), injectReportChunk, &inject);
     } else {
         char report[sizeof(p->decoded.payload.bytes) + 1];
@@ -707,7 +754,7 @@ bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool d
         else
             snprintf(report, sizeof(report), "🛰️ *Sin datos*: no he visto la ruta de ese mensaje.");
         sanitizeUtf8(report, sizeof(report));
-        injectText(fromNum, to, channel, report, replyId, direct, c, hops, snr, rssi);
+        injectText(fromNum, to, channel, report, replyId, direct, c, rx);
     }
     LOG_INFO("MeshCore path command answered locally (direct=%d, routes=%u)", direct, (unsigned)routeCount);
     return true;
@@ -869,76 +916,82 @@ const MeshCoreNode *MeshCoreCompanion::findContact(const char *nameOrHex) const
     return findNodeForTrace(nodes, nameOrHex);
 }
 
-size_t MeshCoreCompanion::formatNodeList(uint8_t typeFilter, char *out, size_t cap) const
+// Contacts live in the node store and repeaters in their own table: a filter names which of the two it wants.
+static bool listsStore(uint8_t typeFilter)
+{
+    return typeFilter != MeshCoreNode::REPEATER;
+}
+
+static bool listsRepeaters(uint8_t typeFilter)
+{
+    return typeFilter == 0 || typeFilter == MeshCoreNode::REPEATER;
+}
+
+static bool isListed(const MeshCoreNode &n, uint8_t typeFilter)
+{
+    return n.lastMod && (!typeFilter || n.type == typeFilter);
+}
+
+static void formatRouteGlyph(uint8_t hops, char *route, size_t cap)
+{
+    route[0] = 0;
+    if (hops == 0)
+        snprintf(route, cap, "⚡");
+    else if (hops != MeshCoreNode::HOPS_UNKNOWN)
+        snprintf(route, cap, "%uh", (unsigned)hops);
+}
+
+// Room for a full name, the key prefix and the signal figures.
+static constexpr size_t NODE_LINE_LEN = MeshCoreNode::NAME_LEN + 64;
+
+static void formatStoreLine(const MeshCoreNode &n, char *line, size_t cap)
+{
+    char route[16];
+    formatRouteGlyph(n.hops(), route, sizeof(route));
+    snprintf(line, cap, "!%08x %s [%02x%02x%02x%02x] %s SNR:%.1f RSSI:%d", (unsigned)n.nodeNum, n.name, n.pub[0], n.pub[1],
+             n.pub[2], n.pub[3], route, (double)n.snr, (int)n.rssi);
+}
+
+// A repeater is kept as a key prefix and a short name, so it has no RSSI to show.
+static void formatRepeaterLine(const MeshCoreRepeaterName &r, char *line, size_t cap)
+{
+    char name[MeshCoreRepeaterName::NAME_LEN + 1];
+    r.copyName(name);
+    char route[16];
+    formatRouteGlyph(r.hops(), route, sizeof(route));
+    snprintf(line, cap, "%s [%02x%02x%02x] %s SNR:%.1f", name, r.prefix[0], r.prefix[1], r.prefix[2], route, (double)r.snr());
+}
+
+size_t MeshCoreCompanion::countListedNodes(uint8_t typeFilter) const
 {
     concurrency::RecursiveLockGuard guard(lock);
-    if (!out || cap == 0)
-        return 0;
-    out[0] = 0;
-    // Contacts live in the node store and repeaters in their own table: a filter names which of the two it wants.
-    const bool wantStore = typeFilter != MeshCoreNode::REPEATER;
-    const bool wantRepeaters = typeFilter == 0 || typeFilter == MeshCoreNode::REPEATER;
-    size_t count = wantRepeaters ? repeaters.count() : 0;
-    if (wantStore) {
+    size_t count = listsRepeaters(typeFilter) ? repeaters.count() : 0;
+    if (listsStore(typeFilter)) {
         nodes.forEach([&](const MeshCoreNode &n) {
-            if (!n.lastMod)
-                return;
-            if (typeFilter && n.type != typeFilter)
-                return;
-            count++;
+            if (isListed(n, typeFilter))
+                count++;
         });
     }
+    return count;
+}
 
-    const char *title = (typeFilter == MeshCoreNode::CHAT)       ? "Contacts"
-                        : (typeFilter == MeshCoreNode::REPEATER) ? "Repeaters"
-                                                                 : "Nodes";
-    if (count == 0) {
-        snprintf(out, cap, "MESHTACORE: no %s learned yet", title);
-        return strlen(out);
-    }
-    size_t len = snprintf(out, cap, "MESHTACORE %s (%u):\n", title, (unsigned)count);
-
-    auto routeGlyph = [](uint8_t hops, char *route, size_t routeCap) {
-        route[0] = 0;
-        if (hops == 0)
-            snprintf(route, routeCap, "⚡");
-        else if (hops != MeshCoreNode::HOPS_UNKNOWN)
-            snprintf(route, routeCap, "%uh", (unsigned)hops);
-    };
-    auto append = [&](int nChars) {
-        if (nChars > 0 && (size_t)nChars < cap - len)
-            len += nChars;
-        else
-            len = cap - 1;
-    };
-
-    if (wantStore) {
+void MeshCoreCompanion::listNodes(uint8_t typeFilter, NodeLineSink sink, void *context) const
+{
+    concurrency::RecursiveLockGuard guard(lock);
+    char line[NODE_LINE_LEN];
+    if (listsStore(typeFilter)) {
         nodes.forEach([&](const MeshCoreNode &n) {
-            if (!n.lastMod || len >= cap - 1)
+            if (!isListed(n, typeFilter))
                 return;
-            if (typeFilter && n.type != typeFilter)
-                return;
-            char hexPub[9];
-            snprintf(hexPub, sizeof(hexPub), "%02x%02x%02x%02x", n.pub[0], n.pub[1], n.pub[2], n.pub[3]);
-            char route[16];
-            routeGlyph(n.hops(), route, sizeof(route));
-            append(snprintf(out + len, cap - len, "!%08x %s [%s] %s SNR:%.1f RSSI:%d\n", (unsigned)n.nodeNum, n.name, hexPub,
-                            route, (double)n.snr, (int)n.rssi));
+            formatStoreLine(n, line, sizeof(line));
+            sink(context, line);
         });
     }
-    // Newest first. A repeater is kept as a key prefix and a short name, so it has no RSSI to show.
-    for (const MeshCoreRepeaterName *r = wantRepeaters ? repeaters.newest() : nullptr; r && len < cap - 1;
+    for (const MeshCoreRepeaterName *r = listsRepeaters(typeFilter) ? repeaters.newest() : nullptr; r;
          r = repeaters.nextOlder(r->heard)) {
-        char name[MeshCoreRepeaterName::NAME_LEN + 1];
-        r->copyName(name);
-        char route[16];
-        routeGlyph(r->hops(), route, sizeof(route));
-        append(snprintf(out + len, cap - len, "%s [%02x%02x%02x] %s SNR:%.1f\n", name, r->prefix[0], r->prefix[1], r->prefix[2],
-                        route, (double)r->snr()));
+        formatRepeaterLine(*r, line, sizeof(line));
+        sink(context, line);
     }
-    if (len > 0 && out[len - 1] == '\n')
-        out[--len] = 0;
-    return len;
 }
 
 bool MeshCoreCompanion::formatNodeDetail(const char *nameOrHex, char *out, size_t cap) const
@@ -1062,7 +1115,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         if (statusReply && statusCap)
             snprintf(statusReply, statusCap, "MESHTACORE: trace already in progress");
         else
-            injectText(fromNum, to, channel, "🛰️ *Trace en curso*: espera a que termine.", replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, "🛰️ *Trace en curso*: espera a que termine.", replyId, direct, c, replyRoute(c));
         return true;
     }
 
@@ -1140,7 +1193,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         } else {
             char help[128];
             snprintf(help, sizeof(help), "🛰️ *Uso*: ..trace @nodo1 @nodo2 ... (termina en ... para vuelta simétrica)");
-            injectText(fromNum, to, channel, help, replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, help, replyId, direct, c, replyRoute(c));
         }
         return true;
     }
@@ -1161,7 +1214,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
                     snprintf(err, sizeof(err), "🛰️ *Nombre ambiguo*: @%s → %s", targetNames[i], candidates);
                 else
                     snprintf(err, sizeof(err), "🛰️ *Nodo no encontrado*: @%s", targetNames[i]);
-                injectText(fromNum, to, channel, err, replyId, direct, c, 0, 0, 0);
+                injectText(fromNum, to, channel, err, replyId, direct, c, replyRoute(c));
             }
             return true;
         }
@@ -1214,7 +1267,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
         } else {
             char err[128];
             snprintf(err, sizeof(err), "🛰️ *Error*: Radio no disponible o transmisión no permitida.");
-            injectText(fromNum, to, channel, err, replyId, direct, c, 0, 0, 0);
+            injectText(fromNum, to, channel, err, replyId, direct, c, replyRoute(c));
         }
         return true;
     }
@@ -1247,7 +1300,7 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
             snprintf(startMsg, sizeof(startMsg), "🛰️ *Iniciando trace* (%u saltos con vuelta)...", (unsigned)totalHops);
         else
             snprintf(startMsg, sizeof(startMsg), "🛰️ *Iniciando trace* (%u saltos, solo ida)...", (unsigned)totalHops);
-        injectText(fromNum, to, channel, startMsg, replyId, direct, c, 0, 0, 0);
+        injectText(fromNum, to, channel, startMsg, replyId, direct, c, replyRoute(c));
     }
     return true;
 }
@@ -1279,7 +1332,7 @@ bool MeshCoreCompanion::handleTraceCommand(const meshtastic_MeshPacket *p, bool 
     if (direct) {
         if (!c)
             return true;
-        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT);
+        ensureSenderNode(c->nodeNum, c->name, true, c->pub, meshtastic_Config_DeviceConfig_Role_CLIENT, storedRoute(*c));
     } else {
         ensurePseudoNode();
     }
@@ -1329,9 +1382,9 @@ void MeshCoreCompanion::handleTraceFrame(const uint8_t *raw, size_t len, const M
         }
 
         sanitizeUtf8(report, sizeof(report));
-        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.to) : nullptr;
+        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
         injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, report, activeTrace.replyId, activeTrace.direct, c,
-                   activeTrace.totalHops, snr, rssi);
+                   c ? storedRoute(*c) : MeshCoreRx(activeTrace.totalHops, snr, rssi));
         activeTrace.active = false;
     }
 }
@@ -1343,9 +1396,9 @@ void MeshCoreCompanion::checkTraceTimeout()
         char msg[128];
         snprintf(msg, sizeof(msg), "🛰️ *Trace sin respuesta*: no se recibió respuesta tras %u s.",
                  (unsigned)((Time::getMillis() - activeTrace.startMs) / 1000));
-        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.to) : nullptr;
-        injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, msg, activeTrace.replyId, activeTrace.direct, c, 0,
-                   0, 0);
+        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
+        injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, msg, activeTrace.replyId, activeTrace.direct, c,
+                   replyRoute(c));
     }
 }
 #endif

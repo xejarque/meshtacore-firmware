@@ -8,7 +8,7 @@
 // The false-positive half of the suite is the important one: with the sniffer enabled on a real
 // node, a Meshtastic frame misread as MeshCore is swallowed instead of routed - and flood-relayed
 // as garbage into the MeshCore network. The relay half covers the path-independent dedupe (one
-// re-emission per packet, not per path variant) and the ZephCore-style adaptive relay delay.
+// re-emission per packet, not per path variant) and the ZephCore 1.18.3 relay timing (slot draw sized by contention).
 #define MESHTASTIC_ENABLE_MESHCORE_SNIFFER 1
 #define MESHTASTIC_ENABLE_MESHCORE_RELAY 1
 #define MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS 1
@@ -512,22 +512,19 @@ static size_t queueDistinctFlood(MeshCoreRepeater &repeater, uint8_t hops, uint8
     return len;
 }
 
-// The post-TX hold-off is a start plus a length, so it survives the 32-bit clock being past 2^31 ms (~24 days of uptime):
-// a repeater that never armed one must not read as held off, and an armed one must end.
-void test_holdoff_neither_blocks_nor_sticks_after_24_days_of_uptime()
+// A sent frame does not hold the next one back (ZephCore has no post-TX hold-off; the next due frame takes its own CAD).
+void test_a_relayed_frame_does_not_hold_the_next_one_back()
 {
-    Time::setTestMillis(0x90000000u);
     MeshCoreRepeater repeater;
     queueDistinctFlood(repeater, 2, 0x50);
-    Time::advanceTestMillis(3000);
-    TEST_ASSERT_TRUE(repeater.isRelayDue());
-
-    repeater.afterTransmit(1000); // holds off 1-3 slots of 1000 ms
     queueDistinctFlood(repeater, 2, 0x51);
-    Time::advanceTestMillis(1);
-    TEST_ASSERT_FALSE(repeater.isRelayDue());
     Time::advanceTestMillis(3000);
+    uint8_t out[64];
+    TEST_ASSERT_NOT_EQUAL(0, repeater.takePendingFrame(out, sizeof(out)));
+    repeater.markRelayed();
+    repeater.clearPendingFrame();
     TEST_ASSERT_TRUE(repeater.isRelayDue());
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.relayDueInMs());
 }
 
 // A full queue keeps the floods with the fewest hops (ZephCore: the new one expels the worst only if it ranks above it).
@@ -715,51 +712,39 @@ void test_own_frames_are_never_evicted_by_each_other()
     TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
 }
 
-// --- busy channel backoff and post-TX hold-off ---
+// --- listen-before-talk slot draw (ZephCore 1.18.3) ---
 
-// A busy channel is retried after a random number of slots whose range doubles with every consecutive deferral
-// (2, 4, 8, 16 slots), so two repeaters that heard the same packet do not come back together.
-void test_busy_backoff_window_doubles_up_to_sixteen_slots()
+// A retry after a busy channel waits a whole number of slots, at least one and at most the window: 10 slots until the
+// contention estimate has warmed up.
+void test_retry_delay_is_whole_slots_within_the_cold_window()
 {
     MeshCoreRepeater repeater;
-    const uint32_t slot = 28;
-    const uint32_t maxSlots[] = {2, 4, 8, 16, 16, 16};
-    for (uint32_t cap : maxSlots) {
-        for (int trial = 0; trial < 20; trial++) {
-            MeshCoreRepeater probe = repeater; // same attempt count each trial
-            uint32_t wait = probe.busyBackoffMs(slot);
-            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(slot, wait);
-            TEST_ASSERT_LESS_OR_EQUAL_UINT32(cap * slot, wait);
-            TEST_ASSERT_EQUAL_UINT32(0, wait % slot);
-        }
-        repeater.busyBackoffMs(slot);
+    repeater.setLbtSlotMs(12);
+    TEST_ASSERT_EQUAL_UINT32(10, repeater.lbtWindowSlots());
+    for (int trial = 0; trial < 200; trial++) {
+        const uint32_t wait = repeater.retryDelayMs();
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT32(12, wait);
+        TEST_ASSERT_LESS_OR_EQUAL_UINT32(10 * 12, wait);
+        TEST_ASSERT_EQUAL_UINT32(0, wait % 12);
     }
 }
 
-// Fast presets have a few-ms slot: the backoff never degenerates into a spin.
-void test_busy_backoff_has_a_minimum_slot()
+// Without a modem to size it the slot falls back to 10 ms, so a retry never degenerates into a spin.
+void test_retry_delay_uses_the_fallback_slot_when_the_modem_is_unknown()
 {
     MeshCoreRepeater repeater;
-    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(20, repeater.busyBackoffMs(3));
+    TEST_ASSERT_EQUAL_UINT32(MeshCoreLbtBackoff::SLOT_FALLBACK_MS, repeater.getLbtSlotMs());
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(MeshCoreLbtBackoff::SLOT_FALLBACK_MS, repeater.retryDelayMs());
 }
 
-// After a transmission the next frame waits a few slots, like Meshtastic's own post-TX delay; and the busy
-// backoff starts over.
-void test_after_transmit_holds_the_next_frame_back()
+// A forward is dated from the end of the reception that carried it: the time spent processing that packet comes off.
+void test_forward_delay_counts_from_the_end_of_the_reception()
 {
     MeshCoreRepeater repeater;
-    queueDistinctFlood(repeater, 2, 0x41);
-    Time::advanceTestMillis(3000);
-    TEST_ASSERT_TRUE(repeater.isRelayDue());
-
-    repeater.afterTransmit(28);
-    TEST_ASSERT_FALSE(repeater.isRelayDue());
-    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(28, repeater.relayDueInMs());
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(3 * 28, repeater.relayDueInMs());
-
-    Time::advanceTestMillis(3 * 28);
-    TEST_ASSERT_TRUE(repeater.isRelayDue());
-    TEST_ASSERT_EQUAL_UINT32(0, repeater.relayDueInMs());
+    repeater.setLbtSlotMs(12);
+    repeater.channelAccess().noteRxEnd(Time::getMillis());
+    Time::advanceTestMillis(500); // a very slow mesh thread: more than the whole window
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.forwardDelayMs());
 }
 
 void test_dedup_forget_makes_a_hash_new_again()
@@ -772,49 +757,48 @@ void test_dedup_forget_makes_a_hash_new_again()
     TEST_ASSERT_TRUE(dedup.contains(0xBBBB));
 }
 
-// --- adaptive relay delay (ZephCore-style) ---
+// --- relay delay and the contention estimate ---
 
-// Jitter is 20ms floor + rand(0, 5 x airtime x factor), capped at 6 x airtime and 2000ms. With
-// airtime 100 and the pre-warmup factor 0.5 the delay lands in [20, 270].
-void test_adaptive_delay_is_bounded()
+// A flood is forwarded after one slot draw: with the fallback slot (10 ms) and the cold window (10 slots), within 100 ms.
+void test_forward_delay_is_bounded()
 {
     MeshCoreRepeater repeater;
     uint8_t buf[64];
     size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, 0x10);
-
-    TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, repeater.getFloodDelayFactor()); // pre-warmup default
 
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
     TEST_ASSERT_TRUE(repeater.hasPendingFrame());
     TEST_ASSERT_FALSE(repeater.isRelayDue());
 
     uint32_t delay = repeater.relayDueInMs();
-    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(20, delay);
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(270, delay); // 20 + 5 x 100 x 0.5
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(10, delay);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(100, delay);
 
     Time::advanceTestMillis(delay);
     TEST_ASSERT_TRUE(repeater.isRelayDue());
 }
 
-// The contention estimate: dupes heard per relay fold into an EMA. Busy mesh -> more dupes ->
-// bigger factor (longer jitter); quiet mesh -> back toward the minimum.
-void test_delay_factor_reflects_observed_contention()
+// The copies heard of each forward fold into the estimate once its 10 s window closes. Quiet mesh: the window stays at
+// its 10-slot floor. Busy mesh (30 copies per forward): 2 x 30 + 2 = 62 slots.
+void test_lbt_window_reflects_observed_contention()
 {
     uint8_t buf[64];
     uint8_t variant[64];
 
-    // Quiet mesh: four relays, zero dupes -> factor settles at the minimum.
     MeshCoreRepeater quiet;
     for (int n = 0; n < 4; n++) {
         size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, (uint8_t)(0x40 + n));
         quiet.handleReceivedFrame(buf, len, 5, kAirtimeMs);
         quiet.clearPendingFrame();
-        Time::advanceTestMillis(1000);
+        Time::advanceTestMillis(11000);
     }
-    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.40f, quiet.getFloodDelayFactor());
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, quiet.contentionEstimate());
+    TEST_ASSERT_EQUAL_UINT32(10, quiet.lbtWindowSlots());
 
-    // Busy mesh: four relays, each with 30 dupes (path variants of the same packet).
+    // The four originals differ in one payload byte, which the twin guard (on by default) takes for damaged copies of
+    // a forward the 30 variants already back. This test is about the window, so the guard stays out of it.
     MeshCoreRepeater busy;
+    busy.setTwinGuard(false);
     for (int n = 0; n < 4; n++) {
         size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, (uint8_t)(0x40 + n));
         busy.handleReceivedFrame(buf, len, 5, kAirtimeMs);
@@ -823,35 +807,27 @@ void test_delay_factor_reflects_observed_contention()
             busy.handleReceivedFrame(variant, vlen, 5, kAirtimeMs);
         }
         busy.clearPendingFrame();
-        Time::advanceTestMillis(1000);
+        Time::advanceTestMillis(11000);
     }
-    // factor = 0.40 + 0.60 x 30/(30+4) ~ 0.93
-    TEST_ASSERT_FLOAT_WITHIN(0.02f, 0.93f, busy.getFloodDelayFactor());
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 30.0f, busy.contentionEstimate());
+    TEST_ASSERT_EQUAL_UINT32(62, busy.lbtWindowSlots());
 }
 
-// Reactive extension: hearing another node retransmit the queued packet postpones ours, so the
-// echo lands after theirs instead of colliding with it (ZephCore extendPendingRetransmit).
-void test_dupe_postpones_pending_relay()
+// Hearing another node forward the queued packet no longer postpones ours (1.18.3 retired extendPendingRetransmit): it
+// is counted as contention, and the slot draw does the spreading.
+void test_dupe_counts_as_contention_without_moving_the_pending_relay()
 {
     MeshCoreRepeater repeater;
     uint8_t buf[64];
 
     size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, 0x10);
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
-    uint32_t initialDelay = repeater.relayDueInMs();
+    const uint32_t initialDelay = repeater.relayDueInMs();
 
-    // A dupe (path variant of the same packet): +0.2 x airtime = 20ms, clock frozen.
     len = makeFloodFrame(buf, kTxtMsg, 3, 1, 0x20, 0x10);
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
     TEST_ASSERT_EQUAL_UINT32(1, repeater.rxDup);
-    TEST_ASSERT_EQUAL_UINT32(initialDelay + 20, repeater.relayDueInMs());
-
-    // Cumulative extension caps at 12 x airtime = 1200ms: 60 more dupes add nothing past that.
-    for (int d = 0; d < 60; d++) {
-        len = makeFloodFrame(buf, kTxtMsg, 2, 1, (uint8_t)(0x30 + d), 0x10);
-        repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
-    }
-    TEST_ASSERT_EQUAL_UINT32(initialDelay + 1200, repeater.relayDueInMs());
+    TEST_ASSERT_EQUAL_UINT32(initialDelay, repeater.relayDueInMs());
 }
 
 // The absolute deadline survives the 32-bit millis() wrap (Throttle::deadlinePassed semantics).
@@ -865,7 +841,7 @@ void test_relay_deadline_survives_millis_wrap()
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
     TEST_ASSERT_FALSE(repeater.isRelayDue()); // deadline wrapped to the other side
 
-    Time::advanceTestMillis(300); // crosses 0; deadline is <= 270ms out
+    Time::advanceTestMillis(300); // crosses 0; deadline is <= 100ms out
     TEST_ASSERT_TRUE(repeater.isRelayDue());
 }
 
@@ -908,6 +884,88 @@ void test_expired_relay_is_forgotten()
     TEST_ASSERT_EQUAL_UINT32(dupBefore, repeater.rxDup);
 }
 
+// cad.ceiling (15 s by default) is longer than the dupe window: a flood a busy channel refused must still be queued when
+// the ceiling lets it out.
+void test_refused_relay_outlives_the_dupe_window_until_its_ceiling()
+{
+    MeshCoreRepeater repeater;
+    uint8_t refused[64];
+    const size_t refusedLen = makeFloodFrame(refused, kTxtMsg, 2, 1, 0x10, 0x10);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    Time::advanceTestMillis(1000);
+    uint8_t out[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(repeater.takePendingFrame(out, sizeof(out)) > 0);
+    repeater.notePendingRefused(Time::getMillis());
+
+    // Hearing it again queues nothing new; it only gives the relay the chance to expire what is stale.
+    Time::advanceTestMillis(15000); // the ceiling is reached
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
+
+    Time::advanceTestMillis(MeshCoreRepeater::CEILING_SEND_GRACE_MS - 1000);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.txDropped);
+
+    Time::advanceTestMillis(2000);
+    repeater.handleReceivedFrame(refused, refusedLen, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.txDropped);
+}
+
+// A copy too deep to forward is still a node on air that heard our flood: it counts for the contention window.
+void test_copies_past_the_hop_limit_count_as_contention()
+{
+    MeshCoreRepeater repeater;
+    repeater.setTwinGuard(false); // the originals differ in one payload byte
+    repeater.setFloodLimits(3, 3, 3);
+    uint8_t buf[64];
+
+    for (int n = 0; n < 4; n++) {
+        size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, (uint8_t)(0x40 + n));
+        repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+        for (int d = 0; d < 3; d++) {
+            len = makeFloodFrame(buf, kTxtMsg, 5, 1, (uint8_t)(0x30 + d), (uint8_t)(0x40 + n));
+            repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+        }
+        repeater.clearPendingFrame();
+        Time::advanceTestMillis(11000);
+    }
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 3.0f, repeater.contentionEstimate());
+}
+
+// twin.guard end to end: once a flood has been forwarded and heard again, a copy one bit off is not a new packet.
+void test_a_damaged_copy_of_a_forwarded_flood_is_not_relayed()
+{
+    MeshCoreRepeater repeater;
+    uint8_t buf[64];
+    const size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, 0x10, 32);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    repeater.clearPendingFrame();
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+
+    buf[len - 1] ^= 0x01;
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_EQUAL_UINT32(1, repeater.twinsRefused);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+}
+
+// A signature check accepts forgeries under a small-order key, so such an advert is dropped without running one.
+void test_an_advert_under_a_small_order_key_is_not_relayed()
+{
+    MeshCoreRepeater repeater;
+    uint8_t buf[160];
+    const size_t len = makeAdvertFlood(buf, 0, 0x10);
+    uint8_t *pub = &buf[2];
+    memset(pub, 0, 32);
+    pub[0] = 0x01; // the identity point
+    const uint32_t checksBefore = MeshCoreRepeater::advertSignatureChecks;
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+
+    Time::advanceTestMillis(1000);
+    uint8_t out[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_EQUAL_UINT32(0, repeater.takePendingFrame(out, sizeof(out)));
+    TEST_ASSERT_EQUAL_UINT32(checksBefore, MeshCoreRepeater::advertSignatureChecks);
+}
+
 // An own frame held back past its due time (duty cycle, busy channel) is not kept for ever: a queue full of them would leave
 // no slot to relay in. It goes after OWN_EXPIRY_MS, the next time a frame is heard; before that it stays.
 void test_stale_own_frame_is_dropped_after_the_own_expiry()
@@ -937,12 +995,12 @@ void test_dropped_pending_frame_is_forgotten_and_not_a_contention_sample()
     uint8_t buf[64];
     const size_t len = makeFloodFrame(buf, kTxtMsg, 2, 1, 0x10, 0x10);
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
-    const float factorBefore = repeater.getFloodDelayFactor();
+    const float estimateBefore = repeater.contentionEstimate();
 
     repeater.dropPendingFrame();
     TEST_ASSERT_FALSE(repeater.hasPendingFrame());
     TEST_ASSERT_EQUAL_UINT32(1, repeater.txDropped);
-    TEST_ASSERT_EQUAL_FLOAT(factorBefore, repeater.getFloodDelayFactor());
+    TEST_ASSERT_EQUAL_FLOAT(estimateBefore, repeater.contentionEstimate());
 
     const uint32_t dupBefore = repeater.rxDup;
     repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
@@ -1827,6 +1885,24 @@ void test_trace_revisiting_us_is_forwarded_twice()
     TEST_ASSERT_FALSE(repeater.hasPendingFrame());
 }
 
+// A list naming us more than four times would bounce between two repeaters for its whole length (ZephCore 1.19.0).
+void test_trace_naming_us_more_than_four_times_is_not_forwarded()
+{
+    MeshCoreRepeater repeater;
+    giveIdentity(repeater);
+    const uint8_t us = repeater.getIdentityPub()[0];
+    const uint8_t hashes[5] = {us, us, us, us, us};
+    uint8_t buf[64];
+
+    size_t len = makeTrace(buf, 0, hashes, 5, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+
+    len = makeTrace(buf, 0, hashes, 4, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_TRUE(repeater.hasPendingFrame());
+}
+
 // The path count has 6 bits: a 64th SNR would spill into the hash-size bits, so a full path is not forwarded.
 void test_trace_with_a_full_path_is_not_forwarded()
 {
@@ -2294,7 +2370,7 @@ void setup()
     RUN_TEST(test_relay_respects_role_and_rebroadcast_mode);
     RUN_TEST(test_relay_mode_overrides_role_and_rebroadcast_policy);
     RUN_TEST(test_second_flood_is_queued_beside_the_first);
-    RUN_TEST(test_holdoff_neither_blocks_nor_sticks_after_24_days_of_uptime);
+    RUN_TEST(test_a_relayed_frame_does_not_hold_the_next_one_back);
     RUN_TEST(test_full_queue_evicts_the_flood_with_most_hops);
     RUN_TEST(test_flood_dropped_for_room_is_relayed_when_heard_again);
     RUN_TEST(test_evicted_flood_is_forgotten);
@@ -2303,16 +2379,20 @@ void setup()
     RUN_TEST(test_due_flood_goes_before_a_better_frame_that_is_not_due);
     RUN_TEST(test_own_frame_evicts_a_flood_when_the_queue_is_full);
     RUN_TEST(test_own_frames_are_never_evicted_by_each_other);
-    RUN_TEST(test_busy_backoff_window_doubles_up_to_sixteen_slots);
-    RUN_TEST(test_busy_backoff_has_a_minimum_slot);
-    RUN_TEST(test_after_transmit_holds_the_next_frame_back);
+    RUN_TEST(test_retry_delay_is_whole_slots_within_the_cold_window);
+    RUN_TEST(test_retry_delay_uses_the_fallback_slot_when_the_modem_is_unknown);
+    RUN_TEST(test_forward_delay_counts_from_the_end_of_the_reception);
     RUN_TEST(test_dedup_forget_makes_a_hash_new_again);
-    RUN_TEST(test_adaptive_delay_is_bounded);
-    RUN_TEST(test_delay_factor_reflects_observed_contention);
-    RUN_TEST(test_dupe_postpones_pending_relay);
+    RUN_TEST(test_forward_delay_is_bounded);
+    RUN_TEST(test_lbt_window_reflects_observed_contention);
+    RUN_TEST(test_dupe_counts_as_contention_without_moving_the_pending_relay);
     RUN_TEST(test_relay_deadline_survives_millis_wrap);
     RUN_TEST(test_stale_pending_relay_is_dropped_for_new_frame);
     RUN_TEST(test_expired_relay_is_forgotten);
+    RUN_TEST(test_refused_relay_outlives_the_dupe_window_until_its_ceiling);
+    RUN_TEST(test_copies_past_the_hop_limit_count_as_contention);
+    RUN_TEST(test_a_damaged_copy_of_a_forwarded_flood_is_not_relayed);
+    RUN_TEST(test_an_advert_under_a_small_order_key_is_not_relayed);
     RUN_TEST(test_stale_own_frame_is_dropped_after_the_own_expiry);
     RUN_TEST(test_dropped_pending_frame_is_forgotten_and_not_a_contention_sample);
     RUN_TEST(test_take_pending_frame_copies_without_clearing);
@@ -2352,6 +2432,7 @@ void setup()
     RUN_TEST(test_trace_is_ignored_unless_we_are_next);
     RUN_TEST(test_trace_needs_an_identity);
     RUN_TEST(test_trace_revisiting_us_is_forwarded_twice);
+    RUN_TEST(test_trace_naming_us_more_than_four_times_is_not_forwarded);
     RUN_TEST(test_trace_with_a_full_path_is_not_forwarded);
     RUN_TEST(test_trace_with_wider_hashes);
     RUN_TEST(test_multipart_ack_is_forwarded_as_plain_ack);

@@ -122,6 +122,9 @@ class RadioInterface
 
     uint32_t computeSlotTimeMsec();
 
+    /** Time on air for totalPacketLen bytes at the current modem settings, for radios that can't ask RadioLib. */
+    [[nodiscard]] uint32_t computeTimeOnAirMsec(uint32_t totalPacketLen) const;
+
     // Symbols this part scans, declared per band: a part that works in both need not scan the same
     // length in each, and the parts sharing a band do not all agree. Each driver states its own, and
     // must pass a matching symNum - these are what size the CW slot, so a mismatch mis-scales backoff.
@@ -148,7 +151,17 @@ class RadioInterface
 
     RadioInterface();
 
-    virtual ~RadioInterface() {}
+    virtual ~RadioInterface()
+    {
+        if (active == this)
+            active = nullptr;
+    }
+
+    /// The radio constructed last and not yet destroyed: the one initLoRa() kept, or null.
+    static RadioInterface *active;
+
+    /// True if this radio's driver drives pin (CS, IRQ, reset, busy, RF switch).
+    virtual bool usesPin(uint32_t pin) const { return false; }
 
     /// Fires once per valid received LoRa packet (arg = sender NodeNum). Used e.g. to flash LED_LORA.
     static Observable<uint32_t> loraRxPacketObservable;
@@ -204,12 +217,14 @@ class RadioInterface
     /**
      * Queue a raw MeshCore frame for transmission through the radio's listen-before-talk path.
      * Unlike sendRawFrame(), this may defer until the channel is idle. Used by the MeshCore
-     * companion for GRP_TXT. The frame is copied; returns false if it could not be queued.
+     * companion for its texts, ACKs and path returns, delayMs after now. The frame is copied; returns false if it could not
+     * be queued.
      */
-    virtual bool queueMeshCoreFrame(const uint8_t *bytes, size_t len)
+    virtual bool queueMeshCoreFrame(const uint8_t *bytes, size_t len, uint32_t delayMs = 0)
     {
         (void)bytes;
         (void)len;
+        (void)delayMs;
         return false;
     }
 
@@ -261,6 +276,9 @@ class RadioInterface
 
     /** Returns true if we should rebroadcast early like a ROUTER */
     [[nodiscard]] bool shouldRebroadcastEarlyLikeRouter(meshtastic_MeshPacket *p);
+
+    /// CLIENT_BASE relaying a favorite's packet heard straight from it: its early slot survives a duplicate
+    [[nodiscard]] bool baseRelaysFavoriteEarly(const meshtastic_MeshPacket *p);
 
     /** The delay to use when we want to flood a message. Use a weighted scale based on SNR */
     [[nodiscard]] uint32_t getTxDelayMsecWeighted(meshtastic_MeshPacket *p);
@@ -337,9 +355,10 @@ class RadioInterface
 
     // Check if a candidate region is compatible and valid, with no side effects (safe for
     // speculative UI checks). prospectiveLicensedOwner is for a UI flow that requires
-    // confirmation before it sets the owner licensed. errBuf, if given, receives the failure reason.
+    // confirmation before it sets the owner licensed. errBuf and errType, if given, receive the failure reason.
     static bool checkConfigRegion(const meshtastic_Config_LoRaConfig &loraConfig, char *errBuf = nullptr, size_t errLen = 0,
-                                  bool prospectiveLicensedOwner = false);
+                                  bool prospectiveLicensedOwner = false,
+                                  meshtastic_ClientNotification_NotificationType *errType = nullptr);
 
     // Check if a candidate region is compatible and valid. On failure, logs at ERROR,
     // records a critical error, and sends a client notification.
@@ -354,8 +373,8 @@ class RadioInterface
     // How many frequency slots the config's region holds at the config's bandwidth. 0 for an UNSET region.
     static uint32_t frequencySlotCount(const meshtastic_Config_LoRaConfig &loraConfig);
 
-    // The 1-based slot a config lands on for a channel name, without making that channel primary: an in-range
-    // channel_num wins, else the region's override slot, else the hash applyModemConfig() would use.
+    // The 1-based slot a config tunes for a channel name, and the only slot rule: an in-range channel_num wins,
+    // else the region's override slot if it fits, else the name hash (the preset name where overrideSlot is -1).
     static uint32_t resolveFrequencySlot(const meshtastic_Config_LoRaConfig &loraConfig, const char *channelName);
 
     // If preset is locked to a sibling of currentRegion among the swappable EU regions
@@ -416,6 +435,17 @@ class RadioInterface
     // subclasses override (SX126x returns FSK only — no FLRC hardware there).
     virtual uint8_t altModemCaps() const { return 0; }
 
+    /** LR2021 only: send every LoRa packet with a convolutional coding rate (raw 8 = CR8, 9 = CR9, 0 = off).
+     *  RAM only. -1 on radios without it. */
+    virtual int16_t setConvolutionalCodingRate(uint8_t raw)
+    {
+        (void)raw;
+        return -1;
+    }
+
+    /** Raw convolutional coding rate in use (8 or 9), 0 when off or unsupported. */
+    virtual uint8_t getConvolutionalCodingRate() const { return 0; }
+
   private:
     /**
      * Convert our modemConfig enum into wf, sf, etc...
@@ -438,6 +468,9 @@ class RadioInterface
 };
 
 std::unique_ptr<RadioInterface> initLoRa();
+
+// True if pin belongs to the LoRa radio (its driver's pins, SPI bus or front end); config must not reuse it.
+bool isRadioPin(uint32_t pin);
 
 // What the plain-RX poll does with PREAMBLE/HEADER flags that no RX_DONE has consumed.
 enum class StaleRxFlagAction : uint8_t { Keep, ClearPreamble, ClearHeaderErr, Rearm };
