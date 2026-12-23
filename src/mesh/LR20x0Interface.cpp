@@ -833,6 +833,8 @@ template <typename T> void LR20x0Interface<T>::failDualSyncWrite()
     dualSyncRestoreFailed = true;
     rxArmedContinuous = false;
     rxOffline = true;
+    // One protocol is deaf until RX restarts: do it now, not at the next maintenance tick
+    notifyReadout();
 }
 
 template <typename T> uint32_t LR20x0Interface<T>::dualSyncWaitUs() const
@@ -1194,7 +1196,8 @@ template <typename T> bool LR20x0Interface<T>::adoptReceiveArmedFromIsr()
     rxArmedBeforeTxDone = false; // this is the TX_DONE; frames the task read meanwhile were delivered ahead of it
     if (state == REARM_FAILED)
         LOG_WARN("LR20x0 RX re-arm at TX_DONE failed %s%d, restarting RX", radioLibErr, rearmErr);
-    if (state != REARM_ARMED)
+    // A sync word write that failed since the task armed it left the word unknown: only a restart knows it again
+    if (state != REARM_ARMED || dualSyncRestoreFailed)
         return false;
     RadioLibInterface::startReceive();
     rxArmedContinuous = true; // the task armed a continuous RX
@@ -1313,7 +1316,10 @@ template <typename T> bool LR20x0Interface<T>::isActivelyReceiving()
     }
     if (dualSync.isActive())
         return true;
-    return receiveDetected(lora.getIrqStatus(), RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    const uint32_t irq = lora.getIrqStatus();
+    if (wakeForLatchedPreamble(irq & RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED))
+        return true;
+    return receiveDetected(irq, RADIOLIB_LR2021_IRQ_LORA_HEADER_VALID, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
 }
 
 #ifdef LR20X0_AGC_RESET

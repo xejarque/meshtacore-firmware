@@ -1168,6 +1168,12 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     virtual void onDualSyncRxEndedLocked() {}
     virtual void serviceDualSyncLocked() {}
 
+    /** Wake the radio thread for a captured frame, or an RX to re-arm, without clobbering a pending TX/fragment notification. */
+    bool notifyReadout();
+    /** Dual RX: a preamble still latched is an edge the readout task has not served. Wake it to open the sync window,
+     *  never clear the flag here. False when `irqPreamble` is not set or this is not a dual RX. */
+    bool wakeForLatchedPreamble(bool irqPreamble);
+
     /** Software-poll substitute for a hardware DIO interrupt, for radios whose IRQ line sits behind
      * an I2C IO expander with no INT routed to the MCU (e.g. Meshnology W10, LORA_DIO1_SOFTWARE_POLL).
      * The chip-specific subclass polls the radio's IRQ status register from the radio thread and
@@ -1250,8 +1256,6 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     static void rxReadoutTaskMain(void *arg);
     /** One readout, from the task, with the RadioLib calls handleReceiveInterrupt() makes */
     void readOutFromTask();
-    /** Wake the radio thread for a captured frame without clobbering a pending TX/fragment notification. */
-    bool notifyReadout();
     /** Move the oldest captured frame into radioBuffer; false if there is none */
     bool takeCapturedFrame(CapturedRxInfo &info);
 

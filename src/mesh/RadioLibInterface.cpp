@@ -1467,6 +1467,25 @@ void RadioLibInterface::clearReadIrqs()
     discardUnreadRxFrame();
 }
 
+bool RadioLibInterface::notifyReadout()
+{
+    // One notification slot: a pending TX completion must not be overwritten. Its own onNotify() drains the captured
+    // ring at the top.
+    if (pendingNotification() == ISR_TX)
+        return false;
+    // Any other pending value (a TX delay, a poll tick, or ISR_RX itself) can be replaced with ISR_RX: that path
+    // re-schedules the TX delay, and onNotify's top-level recovery delivers the ring.
+    return notify(ISR_RX, true);
+}
+
+bool RadioLibInterface::wakeForLatchedPreamble(bool irqPreamble)
+{
+    if (!irqPreamble || !isLrDualSyncActive())
+        return false;
+    wakeRxReadout();
+    return true;
+}
+
 bool RadioLibInterface::checkRxDoneIrqFlag()
 {
     if (iface->checkIrq(RADIOLIB_IRQ_RX_DONE)) {
@@ -1478,6 +1497,8 @@ bool RadioLibInterface::checkRxDoneIrqFlag()
         notify(ISR_RX, true);
         return true;
     }
+    if (isLrDualSyncActive())
+        wakeForLatchedPreamble(iface->checkIrq(RADIOLIB_IRQ_PREAMBLE_DETECTED) == 1);
     return false;
 }
 
@@ -1667,17 +1688,6 @@ void RadioLibInterface::readOutFromTask()
     __asm__ __volatile__("" ::: "memory"); // the entry is written before the head that publishes it
     rxRingHead = next;
     notifyReadout();
-}
-
-bool RadioLibInterface::notifyReadout()
-{
-    // One notification slot: a pending TX completion must not be overwritten. Its own onNotify() drains the captured
-    // ring at the top.
-    if (pendingNotification() == ISR_TX)
-        return false;
-    // Any other pending value (a TX delay, a poll tick, or ISR_RX itself) can be replaced with ISR_RX: that path
-    // re-schedules the TX delay, and onNotify's top-level recovery delivers the ring.
-    return notify(ISR_RX, true);
 }
 
 bool RadioLibInterface::takeCapturedFrame(CapturedRxInfo &info)

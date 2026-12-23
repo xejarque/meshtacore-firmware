@@ -83,6 +83,10 @@ class TestLr2021Interface : public LR2021Interface
     using LR20x0Interface<LR2021Radio>::serviceDualSyncLocked;
     using LR20x0Interface<LR2021Radio>::startReceive;
     using LR20x0Interface<LR2021Radio>::startTransmitChecked;
+    using LR20x0Interface<LR2021Radio>::isActivelyReceiving;
+    using LR20x0Interface<LR2021Radio>::checkRxDoneIrqFlag;
+
+    bool restartRequested() const { return pendingNotification() == ISR_RX; }
 
     bool tryResume() { return static_cast<RadioLibInterface *>(this)->resumeRunningReceive(); }
 
@@ -339,6 +343,98 @@ static void test_lr20x0_dynamic_dual_rx_timeline_and_failure()
     powerMon = saved;
 }
 
+// A refused sync word leaves one protocol unheard. RX must be restarted at once, not at the next maintenance tick, and a
+// restart must bring both back: the switch to 0x12 and the return to 0x2B can each be the write that fails.
+static void test_lr20x0_dual_rx_restarts_after_a_refused_sync_word()
+{
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    for (const bool failRestore : {false, true}) {
+        RecordingHal &hal = freshHal();
+        auto &iface = lr20x0Interface(hal);
+        lr2021AnswerStatusIrq(hal, 0);
+        iface.resetStateForTest();
+        iface.hostDualSync = true;
+        iface.simNowUs = 1000;
+        iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+        iface.startReceive();
+        TEST_ASSERT_FALSE(iface.restartRequested());
+
+        lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+        iface.handleDualSyncIrqLocked();
+        lr2021AnswerStatusIrq(hal, 0);
+        iface.simNowUs += 40000;
+        if (failRestore) {
+            iface.serviceDualSyncLocked();
+            TEST_ASSERT_TRUE(iface.dualSync.isHoldingAlt());
+            iface.simNowUs += 62000;
+        }
+        bool refuse = true;
+        hal.rejectUnless(
+            op16(RADIOLIB_LR2021_CMD_SET_LORA_SYNCWORD), [&refuse](const std::vector<uint8_t> &) { return !refuse; }, 0x02);
+        iface.serviceDualSyncLocked();
+        TEST_ASSERT_TRUE(iface.rxOffline);
+        TEST_ASSERT_TRUE(iface.restartRequested());
+
+        refuse = false;
+        iface.rearmReceive(); // what the radio thread does with that notification
+        TEST_ASSERT_FALSE(iface.rxOffline);
+        TEST_ASSERT_FALSE(iface.dualSyncRestoreFailed);
+        TEST_ASSERT_TRUE(iface.isLrDualSyncActive());
+        TEST_ASSERT_EQUAL_UINT8(0x2B, lr2021SyncWrites(hal).back());
+        iface.simNowUs += 200000;
+        lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+        iface.handleDualSyncIrqLocked();
+        TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+        iface.resetStateForTest();
+    }
+    powerMon = saved;
+}
+
+// The radio thread can look before the readout task has served a preamble, and an edge can be lost to a failed status
+// read. Either way the flag stays for the task: clearing it here would lose the sync window and the MeshCore frame.
+static void test_lr20x0_dual_rx_leaves_a_latched_preamble_to_the_readout_task()
+{
+    RecordingHal &hal = freshHal();
+    auto &iface = lr20x0Interface(hal);
+    static PowerMon monitor;
+    auto *saved = powerMon;
+    powerMon = &monitor;
+
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.hostDualSync = true;
+    iface.simNowUs = 1000;
+    iface.setModem(7, 62.5f, 16, 0x2B, true, false);
+    iface.startReceive();
+    hal.transactions.clear();
+
+    TEST_ASSERT_FALSE(iface.isActivelyReceiving());
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    TEST_ASSERT_TRUE(iface.isActivelyReceiving());
+    TEST_ASSERT_FALSE(iface.checkRxDoneIrqFlag());
+    TEST_ASSERT_EQUAL_UINT32(0, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+    iface.handleDualSyncIrqLocked();
+    TEST_ASSERT_TRUE(iface.dualSync.isWaitingSwitch());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+
+    // Without dual RX the preamble is still cleared and held, as before.
+    lr2021AnswerStatusIrq(hal, 0);
+    iface.resetStateForTest();
+    iface.setModem(7, 62.5f, 16, 0x2B, false, false);
+    iface.startReceive();
+    hal.transactions.clear();
+    lr2021AnswerStatusIrq(hal, RADIOLIB_LR2021_IRQ_PREAMBLE_DETECTED);
+    TEST_ASSERT_TRUE(iface.isActivelyReceiving());
+    TEST_ASSERT_EQUAL_UINT32(1, hal.count(op16(RADIOLIB_LR2021_CMD_CLEAR_IRQ)));
+
+    hal.reset();
+    iface.resetStateForTest();
+    powerMon = saved;
+}
+
 // A HEADER_ERR left latched by a failed frame must not swallow the switch for
 // the next preamble.
 static void test_lr20x0_dynamic_dual_rx_ignores_stale_header_error()
@@ -543,6 +639,8 @@ static void runLr20x0InterfaceTests()
     RUN_TEST(test_lr20x0_dynamic_dual_rx_timeline_and_failure);
     RUN_TEST(test_lr20x0_side_detectors_keep_own_syncword);
     RUN_TEST(test_lr20x0_dynamic_dual_rx_ignores_stale_header_error);
+    RUN_TEST(test_lr20x0_dual_rx_restarts_after_a_refused_sync_word);
+    RUN_TEST(test_lr20x0_dual_rx_leaves_a_latched_preamble_to_the_readout_task);
     RUN_TEST(test_lr20x0_busy_cad_rearms_the_dual_rx);
     RUN_TEST(test_lr20x0_isChannelActive_gives_up_on_a_cad_that_never_answers);
 #endif
