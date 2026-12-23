@@ -1,6 +1,7 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR2021 != 1
 #include "LR20x0Band.h"
+#include "LrDualSync.h"
 #include "MeshCoreCadPeak.h"
 #include "RadioLibInterface.h"
 
@@ -58,6 +59,7 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     {
         return isMeshCoreSyncFirst() ? MESHTASTIC_LR20X0_MESHCORE_FIRST_RX_SYNCWORD : MESHTASTIC_LR20X0_MESHCORE_RX_SYNCWORD;
     }
+    bool isLrDualSyncActive() const override { return dualSync.isEnabled() && rxArmedContinuous; }
 #endif
 
 #if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
@@ -101,10 +103,19 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /** Restore the RX-side radio config (hybrid sync word, our preamble) before an RX arm */
     int16_t applyReceiveConfig();
 
+    virtual bool dualSyncSupportedByHost() const { return rxReadoutActive(); }
+    virtual uint32_t dualSyncNowUs() const { return static_cast<uint32_t>(module.hal->micros()); }
+    uint32_t dualSyncWaitUs() const override;
+    void handleDualSyncIrqLocked() override;
+    void onDualSyncRxEndedLocked() override;
+    void serviceDualSyncLocked() override;
+    LrDualSync::State dualSync;
+    bool dualSyncRestoreFailed = false;
+
     /**
      *  We override to turn on transmitter power as needed.
      */
-    virtual void configHardwareForSend() override;
+    virtual int16_t configHardwareForSend() override;
 
     /**
      * Add SNR data to received messages
@@ -184,6 +195,11 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     bool rxArmedContinuous = false;
     bool resumeRunningReceive() override;
 
+    LrDualSync::Config computeDualSyncConfig() const;
+    uint32_t rxIrqMask() const;
+    LrDualSync::IrqFlags readDualSyncIrqFlags();
+    int16_t writeDualSyncWord(uint8_t word);
+    void failDualSyncWrite();
     /** Recover a chip that lost its runtime state via the same full begin() the band-hop path uses */
     bool recoverChipStateLoss() override;
 };

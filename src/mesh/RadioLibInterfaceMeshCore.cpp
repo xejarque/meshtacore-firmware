@@ -59,16 +59,18 @@ bool RadioLibInterface::sendRawFrame(const uint8_t *bytes, size_t len)
     // handleTransmitInterrupt() will route to completeRawSend(). rawSending is set before
     // configHardwareForSend() so drivers can pick the MeshCore sync word for this frame.
     rawSending = true;
-    enableInterrupt(isrTxLevel0);
-    configHardwareForSend();
-    int res = startTransmitChecked(rawTxBuf, rawTxLen);
+    int16_t res = configHardwareForSend();
+    if (res == RADIOLIB_ERR_NONE)
+        res = startTransmitChecked(rawTxBuf, rawTxLen);
     if (res != RADIOLIB_ERR_NONE) {
-        LOG_ERROR("sendRawFrame startTransmit failed, error=%d", res);
+        LOG_ERROR("sendRawFrame TX failed, error=%d", res);
         rawSending = false;
         rawTxLen = 0;
-        startReceive();
-        return false;
+        powerMon->clearState(meshtastic_PowerMon_State_Lora_TXOn);
+        return false; // scanAndSendMeshCoreFrame owns the return to RX
     }
+    // As in startSend(), arm only once startTransmit has cleared stale IRQ flags.
+    enableInterrupt(isrTxLevel0);
     // unset-sentinel-ok: busyTx/rawSending is the armed flag, so 0 is a legal stamp
     lastTxStart = Time::getMillis();
     return true;
@@ -843,7 +845,9 @@ MeshCoreCadRadio::ProbeResult RadioLibInterface::MeshCoreCadPort::cadProbe(uint8
     if (!idleForNoiseSample())
         return PROBE_FAILED;
     (void)radio.takeCadScanFailure();
+    radio.meshCoreCadProbe = true;
     const bool busy = radio.isChannelActiveForMeshCore(peak);
+    radio.meshCoreCadProbe = false;
     const bool failed = radio.takeCadScanFailure();
     if (busy) {
         // The chip went on receiving what it found; that RX answers the probe.
