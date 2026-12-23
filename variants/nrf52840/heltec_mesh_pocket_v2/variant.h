@@ -118,7 +118,8 @@ extern "C" {
 #define PIN_SPI_SCK (32 + 13)
 
 // SPI1 - Display (write-only)
-#define PIN_SPI1_MISO (-1)
+// The core indexes g_ADigitalPinMap with a uint8_t, so -1 would read past the table. Entry 0 is 0xff: "MISO not used".
+#define PIN_SPI1_MISO (0)
 #define PIN_SPI1_MOSI TFT_SDA
 #define PIN_SPI1_SCK TFT_SCL
 

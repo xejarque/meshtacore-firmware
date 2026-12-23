@@ -7,7 +7,7 @@ release, así que la clave es el patch-id, o la fecha y el asunto, no el hash. P
 Decisiones: `traído`, `en parte`, `descartado`, `pendiente`. Los bloques y fases son los del
 [plan](PLAN-mt-2.8.3-jt-2.8.301.md).
 
-Revisado hasta: **v2.8.301**.
+Revisado hasta: **v2.8.303**.
 
 | Fecha      | Patch-id       | Asunto                                                                                                                              | Decisión   | Motivo                                                                                                                     |
 | ---------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -92,3 +92,4 @@ Revisado hasta: **v2.8.301**.
 | 2026-12-03 | `483fb8abb912` | LR2021: /nexus CONVOLUTIONAL, TX with LI + convolutional coding                                                                     | traído     | bloque 3g: LR2021 CONVOLUTIONAL, con aviso al activarlo                                                                    |
 | 2026-12-04 | `5421b57ce69f` | /nexus RSSI, RT, SR: stay silent on the node's own commands                                                                         | traído     | bloque 3a                                                                                                                  |
 | 2026-12-14 | `fe75f79707f8` | Nexus 2.8.302                                                                                                                       | en parte   | pila: cola para runOnce, FIREWALL <sección>, CORE_PORTNUMS en canal Nexus, variante CutreTech y TELEDIA; no: multi-SF (3h) |
+| 2026-12-17 | `3a00df91b94d` | Nexus 2.8.303 | en parte | traído: MISO de Mesh Pocket V2 y `POWERBANK` (la causa de reset ya estaba); pendiente: `JENCORE ADVTAG` (fase 4) y recortes `NEXUS_THIN_MOBILE`; no: colores de arranque de Jentastic |

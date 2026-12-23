@@ -4228,6 +4228,26 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                  this->rx_sig_valid_count, this->rx_sig_valid_bytes, okPct,
                  total, totalBytes);
     }
+    else if (strcasecmp(cmd, "POWERBANK") == 0 || strcasecmp(cmd, "PBANK") == 0) {
+#if HAS_POWERBANK
+        // Same lines as the power bank screen page, plus the cell temperature from the fuel gauge.
+        PowerBankStatus status;
+        PowerBankDetail detail;
+        const bool haveStatus = powerBank && powerBank->getStatus(status);
+        const bool haveDetail = powerBank && powerBank->getDetail(detail);
+        static char lines[graphics::PowerBankPage::PAGE_LINES][graphics::PowerBankPage::PAGE_LINE_CHARS];
+        const uint8_t count = graphics::PowerBankPage::formatLines(haveStatus, status, haveDetail, detail, lines);
+        size_t l = snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " POWERBANK:");
+        for (uint8_t i = 0; i < count && l < sizeof(replyMsg); i++)
+            l += snprintf(replyMsg + l, sizeof(replyMsg) - l, "\n%s", lines[i]);
+        if (haveDetail && detail.hasBatteryTemperature && l < sizeof(replyMsg)) {
+            const int t = detail.batteryTempTenthsC;
+            snprintf(replyMsg + l, sizeof(replyMsg) - l, "\nCell %s%d.%dC", t < 0 ? "-" : "", abs(t) / 10, abs(t) % 10);
+        }
+#else
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " POWERBANK: no power bank on this board");
+#endif
+    }
     else if (isCommandWord(cmd, "ROLE")) {
         const char *roleStr = skipToken(cmd);
         if (*roleStr == '\0') {
@@ -7778,7 +7798,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             appendPaging("SIGINT: RSSILOG (PL), NETSCAN, CLIENTSCAN, FREQSCAN, NOISE, PPING, CHASH, DBINFO, MODULES, INFRA, RY, SEARCHKEY, HOPSTATS, TRANSSTATS, CHS, PS, LCS\n");
             appendPaging("SEND: TEXTC, DM, REDIRECT (R), SENDPOS, SENDNODE\n");
             appendPaging("ADMIN: SKEY, DM-FORWARD, SAVE, LOAD, BD, CHNAME, CHPSK, ADDCH, DELCH, ROLE, POWER, OKTOMQTT, PLAY, FULLCONFIGDUMP\n");
-            appendPaging("SYSTEM: HEALTH (SYS/UPTIME/UTIL), HW, TELEMETRY, POS, INFO (COMP), VAULT, STATS, SS, VS, RAM (MEM/HEAP), NODES, FNODE, GROUP, TIME, VECINOS, PHONE, PMGT, SMI, GPIO, WIFIOTA, MCUINFO, SENSORS, TELEDIA\n");
+            appendPaging("SYSTEM: HEALTH (SYS/UPTIME/UTIL), HW, TELEMETRY, POS, INFO (COMP), VAULT, STATS, SS, VS, RAM (MEM/HEAP), NODES, FNODE, GROUP, TIME, VECINOS, PHONE, PMGT, SMI, GPIO, WIFIOTA, MCUINFO, SENSORS, TELEDIA, POWERBANK\n");
             appendPaging("MESHCORE: MESHCORE [INFO|STATS|RELAY|ADVERT|VECINOS|KEY <hex>|RESET] (alias MCORE); SAVE keeps settings; ADDCH/CHPSK take hex key\n");
             appendPaging("TARGETS: FAV, UNFAV, IGNORE, UNIGNORE, NIGN\n");
             appendPaging("STORAGE: LS, RM, CAT, FS\n");
