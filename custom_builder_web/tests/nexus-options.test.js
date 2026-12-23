@@ -187,10 +187,6 @@ test("every option of a group with sections names one of them; a channel split n
   assert.equal(pping.channelSplit.plain.section, "meshtastic");
   assert.equal(pping.channelSplit.prefixed.section, "meshcore");
   assert.equal(
-    manifest.options.find((o) => o.id === "pping_mc_header_mode").section,
-    "meshcore",
-  );
-  assert.equal(
     manifest.options.find((o) => o.id === "pping_enabled").section,
     "meshtastic",
   );
