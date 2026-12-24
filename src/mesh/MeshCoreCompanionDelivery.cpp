@@ -129,6 +129,8 @@ bool MeshCoreCompanion::trackGroupText(const uint8_t *frame, size_t len, uint32_
     const uint32_t hash = MeshCoreRepeater::hashFrame(frame, len, info);
     PendingAck &e = claimPendingSlot();
     e.ackHashes[0] = hash;
+    e.frameHash = hash;
+    e.queued = true; // the wait for the echo starts once it is on air, see noteOnAir()
     e.packetId = packetId;
     e.contactNum = PSEUDO_NODE_NUM;
     e.sentMs = Time::getMillis();
@@ -239,7 +241,7 @@ void MeshCoreCompanion::giveUp(PendingAck &e)
     e.queued = false;
     e.sentMs = Time::getMillis();
     e.text.reset();
-    dmTimedOut++;
+    e.group ? groupTimedOut++ : dmTimedOut++;
     // A relayed message stops here without a failure, as a Meshtastic one does once its relay has ACKed it.
     if (!e.relayed)
         reportDelivery(e.contactNum, e.packetId, meshtastic_Routing_Error_MAX_RETRANSMIT);

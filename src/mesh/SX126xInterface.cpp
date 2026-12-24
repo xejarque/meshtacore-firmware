@@ -987,8 +987,13 @@ int16_t SX126xInterface::scanChannelForTx(const ChannelScanConfig_t &cfg)
     if (res != RADIOLIB_ERR_NONE)
         return res;
     // As scanChannel(): wait for DIO1 to report the CAD finished, then read the verdict from the IRQ flags alone
-    while (!module.hal->digitalRead(module.getIrq()))
+    const uint32_t scanStart = millis();
+    while (!module.hal->digitalRead(module.getIrq())) {
+        // The longest scan (SF12, 31 kHz) takes about a second. A chip that lost its state never reports the end.
+        if (!Throttle::isWithinTimespanMs(scanStart, 3000))
+            return RADIOLIB_ERR_RX_TIMEOUT;
         module.hal->yield();
+    }
     const uint32_t irq = lora.getIrqFlags();
     if (irq & RADIOLIB_SX126X_IRQ_CAD_DETECTED)
         return RADIOLIB_LORA_DETECTED;

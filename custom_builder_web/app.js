@@ -668,10 +668,10 @@ document.addEventListener("DOMContentLoaded", () => {
         </td>
         <td>
           <select class="ch-input ch-field-precision" data-idx="${idx}">
-            <option value="16" ${ch.precision === 16 ? "selected" : ""}>16 (~1.5m)</option>
-            <option value="14" ${ch.precision === 14 ? "selected" : ""}>14 (~6m)</option>
-            <option value="12" ${ch.precision === 12 ? "selected" : ""}>12 (~25m)</option>
-            <option value="10" ${ch.precision === 10 ? "selected" : ""}>10 (~100m)</option>
+            <option value="16" ${ch.precision === 16 ? "selected" : ""}>16 (~360 m)</option>
+            <option value="14" ${ch.precision === 14 ? "selected" : ""}>14 (~1,5 km)</option>
+            <option value="12" ${ch.precision === 12 ? "selected" : ""}>12 (~5,8 km)</option>
+            <option value="10" ${ch.precision === 10 ? "selected" : ""}>10 (~23 km)</option>
             <option value="0" ${ch.precision === 0 ? "selected" : ""}>0 (Sin pos)</option>
           </select>
         </td>
@@ -1006,8 +1006,8 @@ document.addEventListener("DOMContentLoaded", () => {
       solar_include_gps: includeGps,
       solar_radio_driver: radioDriver,
       extra_build_flags: extraFlagsStr,
-      owner_long_name: longName.substring(0, 24),
-      owner_short_name: shortName.substring(0, 4),
+      owner_long_name: NexusOptions.utf8Cut(longName, 24),
+      owner_short_name: NexusOptions.utf8Cut(shortName, 4),
       has_screen: hasScreen,
       enable_bluetooth: enableBluetooth,
       force_clean_install: forceCleanInstall,

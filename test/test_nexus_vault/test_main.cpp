@@ -6,6 +6,9 @@
 // Regressions guarded: the first vault not reaching flash; a later boot replacing a vault, readable or damaged, that is
 // already there; a master key overwriting an operator's secondary key.
 //
+// Also here, what is kept apart from the vault and must outlive a reboot too: the CRON runs (NexusCronState.cpp) and the fixed
+// position (FixedPositionStore.cpp).
+//
 // Why it matters: the vault is written to /nexus.bin.tmp, read back and renamed over /nexus.bin. On a 28 KB LittleFS
 // (nRF52) a tmp left behind by a failed save holds blocks that every other save (nodes, config) then lacks.
 //
@@ -14,6 +17,7 @@
 #include "modules/NexusRuntime.h"
 
 #include "FSCommon.h"
+#include "FixedPositionStore.h"
 #include "NodeDB.h"
 #include "TestUtil.h"
 #include "support/NexusModuleTestShim.h"
@@ -210,6 +214,61 @@ void test_master_keys_take_free_slots_only()
         TEST_ASSERT_TRUE(allBytes(slots[i], expected[i]));
 }
 
+// The vault is only written by SAVE. Regression guard: a daily REBOOT, or a one-shot job, was due again after every boot, so
+// the node rebooted without end.
+void test_a_cron_job_that_ran_is_not_due_again_after_a_reboot()
+{
+    using meshtastic::nexus::dailyDue;
+    constexpr uint32_t NOW = 1800000000;
+    meshtastic::NexusModuleTestShim boot;
+    auto daily = boot.cronJob(0) = {1, 1, NOW % 86400, NOW - 86400, "REBOOT"};
+    auto once = boot.cronJob(1) = {1, 2, NOW, NOW - 100, "REBOOT"};
+    boot.cronJob(0).last_run = boot.cronJob(1).last_run = NOW;
+    TEST_ASSERT_TRUE(boot.storeCronRunForTest(0));
+    TEST_ASSERT_TRUE(boot.storeCronRunForTest(1));
+
+    // What the vault still says after the reboot
+    boot.cronJob(0) = daily;
+    boot.cronJob(1) = once;
+    TEST_ASSERT_TRUE(dailyDue(NOW + 60, daily.value, boot.cronJob(0).last_run));
+    boot.restoreCronRunsForTest();
+    TEST_ASSERT_FALSE(dailyDue(NOW + 60, daily.value, boot.cronJob(0).last_run));
+    TEST_ASSERT_TRUE(dailyDue(NOW + 86400, daily.value, boot.cronJob(0).last_run));
+    TEST_ASSERT_EQUAL_UINT8(0, boot.cronJob(1).active);
+
+    // Another job in the same slot has not run
+    boot.cronJob(0) = {1, 1, NOW % 86400, NOW - 86400, "ADVERT"};
+    boot.restoreCronRunsForTest();
+    TEST_ASSERT_EQUAL_UINT32(NOW - 86400, boot.cronJob(0).last_run);
+    FSCom.remove("/prefs/nexuscron.dat");
+}
+
+void test_a_run_stamped_with_a_wrong_clock_does_not_hold_a_daily_job()
+{
+    TEST_ASSERT_TRUE(meshtastic::nexus::dailyDue(1800000000, 0, 1800000000 + 30 * 86400));
+}
+
+// Boards built without the position database lost their fixed position on every reboot.
+void test_a_fixed_position_is_stored_until_it_is_no_longer_fixed()
+{
+    meshtastic_Position set = meshtastic_Position_init_default, got = meshtastic_Position_init_default;
+    TEST_ASSERT_TRUE(FixedPositionStore::sync(false, set));
+    TEST_ASSERT_FALSE(FixedPositionStore::load(got));
+    set.latitude_i = 413851000;
+    set.longitude_i = -21734000;
+    set.altitude = 2648;
+    TEST_ASSERT_TRUE(FixedPositionStore::sync(true, set));
+    // Position not known yet, as early in a boot: what is stored stays.
+    TEST_ASSERT_TRUE(FixedPositionStore::sync(true, meshtastic_Position_init_default));
+    TEST_ASSERT_TRUE(FixedPositionStore::load(got));
+    TEST_ASSERT_EQUAL_INT32(set.latitude_i, got.latitude_i);
+    TEST_ASSERT_EQUAL_INT32(set.longitude_i, got.longitude_i);
+    TEST_ASSERT_EQUAL_INT32(set.altitude, got.altitude);
+    TEST_ASSERT_TRUE(got.has_latitude_i && got.has_longitude_i);
+    TEST_ASSERT_TRUE(FixedPositionStore::sync(false, set));
+    TEST_ASSERT_FALSE(FSCom.exists(FixedPositionStore::FILE_NAME));
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -223,6 +282,9 @@ void setup()
     RUN_TEST(test_the_first_vault_brings_the_build_settings_back_on_the_next_boot);
     RUN_TEST(test_an_existing_vault_is_never_replaced);
     RUN_TEST(test_master_keys_take_free_slots_only);
+    RUN_TEST(test_a_cron_job_that_ran_is_not_due_again_after_a_reboot);
+    RUN_TEST(test_a_run_stamped_with_a_wrong_clock_does_not_hold_a_daily_job);
+    RUN_TEST(test_a_fixed_position_is_stored_until_it_is_no_longer_fixed);
     exit(UNITY_END());
 }
 

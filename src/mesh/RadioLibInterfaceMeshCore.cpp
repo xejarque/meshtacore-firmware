@@ -42,8 +42,9 @@ bool RadioLibInterface::sendRawFrame(const uint8_t *bytes, size_t len)
         LOG_WARN("sendRawFrame rejected (len=%u sending=%d)", (unsigned)len, isSending());
         return false;
     }
-    if (disabled || !config.lora.tx_enabled) {
-        LOG_WARN("sendRawFrame - tx disabled");
+    // Without a region there is no legal frequency or power: RadioLibInterface::send() refuses it too.
+    if (disabled || !config.lora.tx_enabled || config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET) {
+        LOG_WARN("sendRawFrame - tx disabled or region unset");
         return false;
     }
 
@@ -79,7 +80,8 @@ bool RadioLibInterface::sendRawFrame(const uint8_t *bytes, size_t len)
 bool RadioLibInterface::meshCoreTxPossible()
 {
     // In transparent mode the client owns the air: nothing generated on-device goes out.
-    if (disabled || !config.lora.tx_enabled || config.lora.transparent_mode)
+    if (disabled || !config.lora.tx_enabled || config.lora.transparent_mode ||
+        config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_UNSET)
         return false;
     // MeshCore is LoRa with its own sync word: not on the alternate modem (FSK/FLRC), and only on chips whose driver
     // sets that sync word for a raw frame.
@@ -311,6 +313,8 @@ static bool saveMeshCoreRegionsData(const MeshCoreRegionMap &map)
  * The repeater's MeshCore identity seed, kept in flash so the node keeps the same MeshCore key across reboots.
  * Created from the hardware RNG on first use; never created from a weak source.
  */
+static bool meshCoreSeedCreated = false; // the radio lent its noise to a new seed, which leaves it in standby
+
 static bool loadOrCreateMeshCoreSeed(uint8_t seed[MESHCORE_SEED_LEN], bool forceNew)
 {
 #ifdef FSCom
@@ -334,9 +338,13 @@ static bool loadOrCreateMeshCoreSeed(uint8_t seed[MESHCORE_SEED_LEN], bool force
                 return false;
             }
             LOG_WARN("MeshCore identity: %s is corrupt, creating a new key", path);
+        } else if (FSCom.exists(path)) {
+            LOG_ERROR("MeshCore identity: could not open %s, keeping it", path);
+            return false;
         }
     }
 #endif
+    meshCoreSeedCreated = true;
     if (!HardwareRNG::fill(seed, MESHCORE_SEED_LEN, true)) {
         LOG_ERROR("MeshCore identity: no hardware entropy, not creating a key");
         return false;
@@ -628,9 +636,9 @@ void RadioLibInterface::applyMeshCoreConfig()
 
 bool RadioLibInterface::saveMeshCoreConfig()
 {
-    saveMeshCoreRegions();
+    const bool regionsSaved = saveMeshCoreRegions();
     if (saveMeshCoreConfigImage(meshCoreConfig))
-        return true;
+        return regionsSaved;
     LOG_ERROR("MeshCore config: could not save %s", meshCoreConfigPath);
     return false;
 }
@@ -1004,13 +1012,17 @@ uint32_t RadioLibInterface::meshCoreAdvertTick()
 {
     if (!meshCoreRepeater.hasIdentity()) {
         uint8_t seed[MESHCORE_SEED_LEN];
-        if (!loadOrCreateMeshCoreSeed(seed, false))
-            return MESHCORE_ADVERT_RETRY_MS;
+        bool ready = loadOrCreateMeshCoreSeed(seed, false);
         // A key MeshCore rejects (public key starting 0x00/0xFF, ~1 in 128) is replaced by a fresh one.
-        for (int attempt = 0; !meshCoreRepeater.setIdentitySeed(seed); attempt++) {
-            if (attempt >= 8 || !loadOrCreateMeshCoreSeed(seed, true))
-                return MESHCORE_ADVERT_RETRY_MS;
+        for (int attempt = 0; ready && !meshCoreRepeater.setIdentitySeed(seed); attempt++)
+            ready = attempt < 8 && loadOrCreateMeshCoreSeed(seed, true);
+        if (meshCoreSeedCreated) {
+            meshCoreSeedCreated = false;
+            if (!isSending())
+                startReceive();
         }
+        if (!ready)
+            return MESHCORE_ADVERT_RETRY_MS;
         const uint8_t *pub = meshCoreRepeater.getIdentityPub();
         LOG_INFO("MeshCore identity ready, pub=%02x%02x%02x%02x...", pub[0], pub[1], pub[2], pub[3]);
         if (meshCoreRepeater.hasAliasIdentity()) {
@@ -1338,6 +1350,8 @@ bool RadioLibInterface::scanAndSendMeshCoreFrame(const uint8_t *frame, size_t le
     if (forced && trySetStandby() != RADIOLIB_ERR_NONE) {
         maybeRecoverChipStateLoss();
         channel.holdTxUntil(now, meshCoreRepeater.retryDelayMs());
+        if (!isSending())
+            startReceive(); // the failed standby may have left RX: without this the node stays deaf until the next TX
         return false;
     }
     // The scan or the standby can dispatch a pending radio event that starts a Meshtastic TX: leave that one alone.

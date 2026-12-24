@@ -9,6 +9,20 @@ from pathlib import Path
 
 from build_crypto import decrypt_request, mask_secrets
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+from userprefs import utf8_cut  # noqa: E402
+
+
+def is_board_env(target: str) -> bool:
+    """Look for [env:<target>] in every platformio.ini; most boards live under variants/."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
+        return False
+    header = re.compile(rf"^\[env:{re.escape(target)}\]", re.MULTILINE)
+    inis = [Path("platformio.ini"), *Path("variants").rglob("platformio.ini")]
+    return any(
+        i.exists() and header.search(i.read_text(encoding="utf-8")) for i in inis
+    )
+
 
 def load_valid_targets() -> set:
     targets = set()
@@ -53,7 +67,7 @@ def main():
         if github_output:
             with open(github_output, "a", encoding="utf-8") as out:
                 out.write(f"{key}={val}\n")
-        print(f"[OUTPUT] {key}={val}")
+        print(f"[OUTPUT] {key} set")  # the log is public: no names
 
     if not match:
         write_output("valid", "false")
@@ -92,21 +106,16 @@ def main():
 
     # Check if target is known or valid
     valid_targets = load_valid_targets()
-    if valid_targets and target not in valid_targets:
-        # Check if it exists in platformio.ini or variants
-        pio_ini = Path("platformio.ini")
-        if pio_ini.exists() and f"env:{target}" not in pio_ini.read_text(
-            encoding="utf-8"
-        ):
-            write_output("valid", "false")
-            write_output(
-                "error_message",
-                f"La placa '{target}' no es un entorno válido reconocido en Meshtacore.",
-            )
-            return
+    if target not in valid_targets and not is_board_env(target):
+        write_output("valid", "false")
+        write_output(
+            "error_message",
+            "La placa solicitada no es un entorno válido reconocido en Meshtacore.",
+        )
+        return
 
-    long_name = str(config.get("owner_long_name", "Meshtacore Node"))[:24]
-    short_name = str(config.get("owner_short_name", "MTC"))[:4]
+    long_name = utf8_cut(str(config.get("owner_long_name", "Meshtacore Node")), 24)
+    short_name = utf8_cut(str(config.get("owner_short_name", "MTC")), 4)
 
     # Extract userprefs dictionary
     custom_prefs = config.get("custom_userprefs")

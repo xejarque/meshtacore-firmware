@@ -1137,9 +1137,9 @@ bool MeshCoreCompanion::startTrace(const char *args, uint32_t fromNum, uint32_t 
             pStr += 3;
             continue;
         }
-        if ((uint8_t)pStr[0] == 0xE2 && (uint8_t)pStr[1] == 0xA6) {
+        if (strncmp(pStr, "\xE2\x80\xA6", 3) == 0) { // "…", which phones type for "..."
             symmetric = true;
-            pStr += 2;
+            pStr += 3;
             continue;
         }
 

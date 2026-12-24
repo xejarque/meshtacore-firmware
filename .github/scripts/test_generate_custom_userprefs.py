@@ -1,5 +1,6 @@
 """Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'"""
 
+import base64
 import json
 import sys
 import tempfile
@@ -117,6 +118,50 @@ class ChannelKeys(unittest.TestCase):
         for bad in ("not base64!", "AAAA", "300", "0xzz", "{ 0x01; rm }"):
             with self.assertRaises(ValueError, msg=bad):
                 gen.format_psk(bad)
+
+
+class MasterKeys(unittest.TestCase):
+    ARRAY = "{ " + ", ".join(["0xab"] * 32) + " }"
+
+    def test_hex_and_base64_give_the_same_32_bytes(self):
+        # 64 hex digits are also valid base64 and used to decode to 48 junk bytes.
+        self.assertEqual(gen.key32_to_c_array("ab" * 32), self.ARRAY)
+        self.assertEqual(gen.key32_to_c_array("0x" + "ab" * 32), self.ARRAY)
+        self.assertEqual(
+            gen.key32_to_c_array(base64.b64encode(b"\xab" * 32).decode()), self.ARRAY
+        )
+
+    def test_a_key_of_another_length_is_an_error(self):
+        for bad in ("", "nope!", "AQ==", "ab" * 16):
+            with self.assertRaises(ValueError, msg=bad):
+                gen.key32_to_c_array(bad)
+
+
+class RequestedPrefs(unittest.TestCase):
+    def generate(self, extra: dict) -> dict:
+        stock = Path(__file__).resolve().parents[2] / "userPrefs.jsonc"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "userPrefs.jsonc"
+            argv = ["gen", "--file", str(stock), "--output", str(out)]
+            argv += ["--custom-userprefs-json", json.dumps(extra)]
+            with mock.patch.object(sys, "argv", argv):
+                gen.main()
+            return json.loads(out.read_text(encoding="utf-8"))
+
+    def test_null_removes_the_factory_radio_settings(self):
+        key = "USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"
+        self.assertIn(key, self.generate({}))
+        self.assertNotIn(key, self.generate({key: None}))
+
+    def test_names_are_cut_by_bytes(self):
+        prefs = self.generate(
+            {
+                "USERPREFS_CONFIG_OWNER_SHORT_NAME": "JOSÉ",
+                "USERPREFS_CHANNEL_0_NAME": "Peñíscola ñ",
+            }
+        )
+        self.assertEqual(prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"], "JOS")
+        self.assertEqual(prefs["USERPREFS_CHANNEL_0_NAME"], "Peñíscola")
 
 
 class CustomPrefsSanitizing(unittest.TestCase):

@@ -1,5 +1,6 @@
 #include "NRF52Bluetooth.h"
 #include "BLEDfuSecure.h"
+#include "BleWriteQueue.h"
 #include "BluetoothCommon.h"
 #include "PowerFSM.h"
 #include "SPILock.h"
@@ -177,8 +178,8 @@ static BLEDfuSecure bledfusecure; // DFU software update helper service
 static uint8_t fromRadioBytes[meshtastic_FromRadio_size];
 static uint8_t toRadioBytes[meshtastic_ToRadio_size];
 
-// Last ToRadio value received from the phone
-static uint8_t lastToRadio[MAX_TO_FROM_RADIO_SIZE];
+// ToRadio writes from the phone that the main loop has not handled yet
+static BleWriteQueue<3, MAX_TO_FROM_RADIO_SIZE> toRadioQueue;
 
 static uint16_t connectionHandle = BLE_CONN_HANDLE_INVALID;
 
@@ -186,9 +187,9 @@ static bool passkeyShowing;
 
 /**
  * The phone API for BLE. A ToRadio write arrives in the SoftDevice event task, but handling it reaches mesh state the
- * main loop owns (the MeshCore relay queue, node tables, secrets) without a lock. So the write is left in lastToRadio
+ * main loop owns (the MeshCore relay queue, node tables, secrets) without a lock. So the write is left in toRadioQueue
  * and handled by runOnce() on the main loop. The event task never blocks for long: it must keep serving the BLE events a
- * notify from the main loop waits for. Only a write that arrives while the previous one is still pending waits, briefly;
+ * notify from the main loop waits for. Only a write that finds the queue full waits, briefly;
  * if the main loop is still busy after that, the write is dropped. The event task never handles a write itself, and a
  * disconnect closes the API on the main loop too, so no PhoneAPI state is ever touched from two tasks.
  */
@@ -210,14 +211,17 @@ class BluetoothPhoneAPI : public PhoneAPI, public concurrency::OSThread
 
     virtual int32_t runOnce() override
     {
-        if (pendingLen != 0) {
-            handleToRadio(lastToRadio, pendingLen);
-            pendingLen = 0; // only now may the event task reuse lastToRadio
+        uint16_t len = 0;
+        if (const uint8_t *write = toRadioQueue.front(len)) {
+            handleToRadio(write, len);
+            toRadioQueue.pop(); // only now may the event task reuse the slot
+            if (!toRadioQueue.empty())
+                return 0; // one write per pass, so a burst does not hold the radio back
         }
         if (closePending) {
             close();
-            // Clear the last ToRadio packet buffer to avoid rejecting first packet from new connection
-            memset(lastToRadio, 0, sizeof(lastToRadio));
+            // Forget the last ToRadio packet to avoid rejecting first packet from new connection
+            toRadioQueue.forgetLast();
             closePending = false; // only now may the event task start a new write
         }
         return INT32_MAX; // idle until the next write or disconnect wakes it
@@ -226,22 +230,21 @@ class BluetoothPhoneAPI : public PhoneAPI, public concurrency::OSThread
   public:
     BluetoothPhoneAPI() : concurrency::OSThread("BLEToRadio") { api_type = TYPE_BLE; }
 
-    /// From the event task: wait (bounded) for the previous write or close to be handled; false if the main loop is still on it.
-    bool waitUntilIdle()
+    /// From the event task: wait (bounded) for room for a write and for a pending close; false if the main loop is still busy.
+    bool waitForRoom()
     {
-        constexpr uint32_t MAX_WAIT_MS = 200;
-        for (uint32_t waited = 0; pendingLen != 0 || closePending; waited++) {
-            if (waited >= MAX_WAIT_MS)
-                return false;
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-        return true;
+        return waitWhile([this] { return closePending || toRadioQueue.full(); });
     }
 
-    /// From the event task: the write now in lastToRadio is for the main loop to handle.
-    void handOverToMainLoop(uint16_t len)
+    /// From the event task: wait (bounded) until every write is handled, so that a read that follows a request gets its answer.
+    bool waitUntilHandled()
     {
-        pendingLen = len;
+        return waitWhile([] { return !toRadioQueue.empty(); });
+    }
+
+    /// From the event task: there is a write in toRadioQueue for the main loop to handle.
+    void handOverToMainLoop()
+    {
         setIntervalFromNow(0);
         concurrency::mainDelay.interrupt();
     }
@@ -255,7 +258,17 @@ class BluetoothPhoneAPI : public PhoneAPI, public concurrency::OSThread
     }
 
   private:
-    volatile uint16_t pendingLen = 0;
+    template <typename Busy> static bool waitWhile(Busy busy)
+    {
+        constexpr uint32_t MAX_WAIT_MS = 200;
+        for (uint32_t waited = 0; busy(); waited++) {
+            if (waited >= MAX_WAIT_MS)
+                return false;
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+        return true;
+    }
+
     volatile bool closePending = false;
 };
 
@@ -309,7 +322,7 @@ void onDisconnect(uint16_t conn_handle, uint8_t reason)
 #endif
     if (conn_handle == connectionHandle) {
         connectionHandle = BLE_CONN_HANDLE_INVALID;
-        // The main loop handles a write still pending, then closes the API and clears lastToRadio (see runOnce()).
+        // The main loop handles a write still pending, then closes the API (see runOnce()).
         if (bluetoothPhoneAPI)
             bluetoothPhoneAPI->requestClose();
 
@@ -445,6 +458,8 @@ void onFromRadioAuthorize(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_e
     markPhoneConnection(conn_hdl);
     if (request->offset == 0) {
         // If the read is long, we will get multiple authorize invocations - we only populate data on the first
+        if (!bluetoothPhoneAPI->waitUntilHandled())
+            LOG_WARN("FromRadio read before the last ToRadio was handled: main loop busy");
         size_t numBytes = bluetoothPhoneAPI->getFromRadio(fromRadioBytes);
         // Someone is going to read our value as soon as this callback returns.  So fill it with the next message in the queue
         // or make empty if the queue is empty
@@ -459,16 +474,16 @@ void onToRadioWrite(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *data, ui
 {
     markPhoneConnection(conn_hdl);
     LOG_INFO("toRadioWriteCb data %p, len %u", data, len);
-    if (!bluetoothPhoneAPI->waitUntilIdle()) {
-        // The main loop is stuck on the previous write. Handling this one here would race it on the same PhoneAPI state,
+    if (!bluetoothPhoneAPI->waitForRoom()) {
+        // The main loop is stuck on the previous writes. Handling this one here would race it on the same PhoneAPI state,
         // so it is dropped: the phone resyncs, a corrupted node table would not recover.
         LOG_WARN("ToRadio dropped: main loop busy");
         return;
     }
-    if (memcmp(lastToRadio, data, len) != 0) {
+    if (!toRadioQueue.repeatsLast(data, len)) {
         LOG_DEBUG("New ToRadio packet");
-        memcpy(lastToRadio, data, len);
-        bluetoothPhoneAPI->handOverToMainLoop(len);
+        if (toRadioQueue.push(data, len))
+            bluetoothPhoneAPI->handOverToMainLoop();
     } else {
         LOG_DEBUG("Drop dup ToRadio packet we just saw");
     }

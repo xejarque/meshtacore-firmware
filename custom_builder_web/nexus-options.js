@@ -24,16 +24,50 @@
     }
   }
 
-  // Misma conversión que b64_to_c_array() en generate_custom_userprefs.py.
-  function base64ToCArray(b64) {
-    const bin = root.atob
-      ? root.atob(b64.trim())
-      : Buffer.from(b64.trim(), "base64").toString("binary");
-    const bytes = [];
-    for (let i = 0; i < bin.length; i++) {
-      bytes.push("0x" + bin.charCodeAt(i).toString(16).padStart(2, "0"));
+  // Clave pública de 32 bytes en hexadecimal, Base64 o { 0x.., ... }. Lanza un error con cualquier otra cosa: una clave
+  // descartada en silencio dejaba el nodo sin administración remota. Igual que key32_to_c_array() en
+  // generate_custom_userprefs.py.
+  function key32ToCArray(text) {
+    const s = String(text).trim();
+    const hex = s.replace(/^0x/i, "");
+    let bytes;
+    if (s.startsWith("{") && s.endsWith("}")) {
+      const items = s.slice(1, -1).split(",");
+      if (!items.every((i) => /^\s*0x[0-9a-f]{1,2}\s*$/i.test(i)))
+        throw new Error("la clave { ... } debe ser una lista de bytes 0x..");
+      bytes = items.map((i) => parseInt(i, 16));
+    } else if (/^[0-9a-f]{64}$/i.test(hex)) {
+      // 64 dígitos hexadecimales también son Base64 válido (48 bytes sin sentido): gana el hexadecimal.
+      bytes = hex.match(/../g).map((h) => parseInt(h, 16));
+    } else {
+      let bin;
+      try {
+        bin = atob(s);
+      } catch (e) {
+        throw new Error("no es Base64 ni hexadecimal válido");
+      }
+      bytes = Array.from(bin, (c) => c.charCodeAt(0));
     }
-    return "{ " + bytes.join(", ") + " }";
+    if (bytes.length !== 32)
+      throw new Error(`la clave tiene ${bytes.length} bytes y debe tener 32`);
+    return (
+      "{ " +
+      bytes.map((b) => "0x" + b.toString(16).padStart(2, "0")).join(", ") +
+      " }"
+    );
+  }
+
+  // El prefijo más largo que cabe en maxBytes de UTF-8 sin partir un carácter: los límites del firmware son en bytes.
+  function utf8Cut(text, maxBytes) {
+    const encoder = new TextEncoder();
+    let out = "";
+    let used = 0;
+    for (const char of String(text)) {
+      used += encoder.encode(char).length;
+      if (used > maxBytes) break;
+      out += char;
+    }
+    return out;
   }
 
   // Devuelve el valor de USERPREFS para una opción, o null si no hay que emitirla.
@@ -85,10 +119,8 @@
       }
       case "key": {
         if (isEmpty(value)) return null;
-        const s = String(value).trim();
-        if (s.startsWith("{") && s.endsWith("}")) return s;
         try {
-          return base64ToCArray(s);
+          return key32ToCArray(value);
         } catch (e) {
           return null;
         }
@@ -521,13 +553,10 @@
       ) {
         problems.push(`${opt.label}: máximo ${opt.maxLen} caracteres`);
       } else if (opt.type === "key") {
-        const s = String(v).trim();
-        if (!(s.startsWith("{") && s.endsWith("}"))) {
-          try {
-            base64ToCArray(s);
-          } catch (e) {
-            problems.push(`${opt.label}: clave no válida (Base64 o {0x..})`);
-          }
+        try {
+          key32ToCArray(v);
+        } catch (e) {
+          problems.push(`${opt.label}: ${e.message}`);
         }
       }
     }
@@ -535,6 +564,8 @@
   }
 
   const api = {
+    key32ToCArray,
+    utf8Cut,
     emitOption,
     emitNexusPrefs,
     render,

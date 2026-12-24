@@ -110,11 +110,17 @@ static void screenOnFromUserInput()
 #endif
 }
 
+// UINT32_MAX means "sleep for ever". getConfiguredOrDefaultMs() clamps it to 24.8 days, a timed sleep that keeps the CPU powered.
+static uint32_t superDeepSleepMs(uint32_t secs)
+{
+    return secs == UINT32_MAX ? portMAX_DELAY : Default::getConfiguredOrDefaultMs(secs);
+}
+
 static void sdsEnter()
 {
     LOG_POWERFSM("State: SDS");
     // FIXME - make sure GPS and LORA radio are off first - because we want close to zero current draw
-    doDeepSleep(Default::getConfiguredOrDefaultMs(config.power.sds_secs), false, false);
+    doDeepSleep(superDeepSleepMs(config.power.sds_secs), false, false);
 }
 
 // sds_secs is set once from the role at first boot, so a client later made a router keeps "sleep forever",
@@ -127,7 +133,7 @@ static uint32_t lowBatterySleepMs()
         IS_ONE_OF(config.device.role, meshtastic_Config_DeviceConfig_Role_ROUTER, meshtastic_Config_DeviceConfig_Role_ROUTER_LATE,
                   meshtastic_Config_DeviceConfig_Role_CLIENT_BASE))
         sleepSecs = INFRASTRUCTURE_LOW_BATTERY_SLEEP_SECS;
-    return Default::getConfiguredOrDefaultMs(sleepSecs);
+    return superDeepSleepMs(sleepSecs);
 }
 
 static void lowBattSDSEnter()

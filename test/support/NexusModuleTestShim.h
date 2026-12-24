@@ -31,6 +31,14 @@ class NexusModuleTestShim : public NexusModule
         return replyMsg;
     }
 
+    /// The same, answered over the mesh and not only on this node's phone: how a remote operator's command runs.
+    const char *runFromMesh(const char *cmd, const meshtastic_MeshPacket &mp)
+    {
+        memset(replyMsg, 0, sizeof(replyMsg));
+        handleNexusCommand(mp, cmd, false, 0, false);
+        return replyMsg;
+    }
+
     // The command alone, with the work it queued for runOnce() still pending.
     const char *dispatch(const char *cmd, const meshtastic_MeshPacket &mp = ownPhonePacket())
     {
@@ -64,6 +72,10 @@ class NexusModuleTestShim : public NexusModule
 
     const uint8_t *secondaryKey(int slot) const { return nexus_secondary_keys[slot - 1]; }
     bool scanActive() const { return netscan_active || clientscan_active; }
+
+    NexusCronEntry &cronJob(int slot) { return cron_table[slot]; }
+    bool storeCronRunForTest(int slot) { return storeCronRun(slot); }
+    void restoreCronRunsForTest() { restoreCronRuns(); }
 
     void setHibernatingForTest(bool hibernating) { is_hibernating = hibernating; }
     bool hibernating() const { return is_hibernating; }

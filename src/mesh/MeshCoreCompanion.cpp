@@ -538,10 +538,15 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
             dmRx++;
             LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
             const uint32_t packetId = injectDirectText(*c, text, rx, freqErr);
+            if (!packetId) {
+                // Out of packets: the client never got it. Unacknowledged and forgotten, the sender's retry delivers it.
+                LOG_WARN("MeshCore direct text not delivered, no free packet: not acknowledged");
+                textRepeats.forgetLast();
+                return;
+            }
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
-            if (packetId)
-                noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
-                               info.path_hash_count, info.route_type, snr, rssi);
+            noteHeardRoute(packetId, hash, c->nodeNum, HeardPath::DIRECT_CHANNEL, pathOf(raw, info), info.path_hash_size,
+                           info.path_hash_count, info.route_type, snr, rssi);
 #endif
         }
         // The first repeat means the sender missed our ACK, so the route that carried it lets go.

@@ -338,6 +338,23 @@ static void test_binary_serialization_round_trip()
     TEST_ASSERT_EQUAL_UINT32(0, in.encode(buffer, encLen - 1));
 }
 
+// Regression guard: the buffer the node saves with was six bytes short, so a full table was never stored.
+static void test_a_full_table_survives_a_save()
+{
+    MeshCoreRegionMap in;
+    char name[16];
+    for (int i = 0; i < MAX_REGION_ENTRIES; i++) {
+        snprintf(name, sizeof(name), "R%d", i);
+        TEST_ASSERT_NOT_NULL(in.putRegion(name, 0));
+    }
+    uint8_t buffer[MeshCoreRegionMap::SERIALIZED_MAX_LEN];
+    const size_t len = in.encode(buffer, sizeof(buffer));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(buffer), len);
+    MeshCoreRegionMap out;
+    TEST_ASSERT_TRUE(out.decode(buffer, len));
+    TEST_ASSERT_EQUAL_INT(MAX_REGION_ENTRIES, out.getCount());
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -354,6 +371,7 @@ void setup()
     RUN_TEST(test_process_def_bulk_definition);
     RUN_TEST(test_tree_export_and_list_names);
     RUN_TEST(test_binary_serialization_round_trip);
+    RUN_TEST(test_a_full_table_survives_a_save);
     exit(UNITY_END());
 }
 

@@ -1009,6 +1009,25 @@ void test_overheard_own_broadcast_via_mqtt_keeps_retries_when_the_ack_is_dropped
     expectPendingBroadcastAfterUnloopedCopy(meshtastic_MeshPacket_TransportMechanism_TRANSPORT_MQTT, 1);
 }
 
+// The relays of a channel text are reported from a table of eight packets. Regression guard: the node's own telemetry and
+// positions took those slots, so on a busy node a text lost its confirmations.
+void test_own_telemetry_does_not_push_a_text_out_of_relay_tracking(void)
+{
+    auto text = makeDecodedPacket(meshtastic_PortNum_TEXT_MESSAGE_APP, kLocalNode, NODENUM_BROADCAST, 1, /*wantAck=*/false);
+    reliableShim->send(packetPool.allocCopy(text));
+    for (int i = 1; i <= 10; i++) {
+        auto telemetry = makeDecodedPacket(meshtastic_PortNum_TELEMETRY_APP, kLocalNode, NODENUM_BROADCAST, 1, false);
+        telemetry.id = text.id + i;
+        reliableShim->send(packetPool.allocCopy(telemetry));
+    }
+    mockRoutingModule->ackNaks.clear();
+
+    auto copy = makeOverheardOwnCopy(text.id, 0x31, meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA);
+    copy.to = NODENUM_BROADCAST;
+    reliableShim->filterForTest(&copy);
+    TEST_ASSERT_EQUAL_UINT32(1, mockRoutingModule->ackNaks.size());
+}
+
 void test_overheard_foreign_packet_mints_no_implicit_ack(void)
 {
     // Someone else's traffic must never mint an ACK, even with a colliding packet id.
@@ -1257,6 +1276,7 @@ void setup()
     RUN_TEST(test_overheard_own_broadcast_via_lora_stops_retries_when_the_ack_is_dropped);
     RUN_TEST(test_overheard_own_broadcast_via_mqtt_keeps_retries_when_the_ack_is_dropped);
     RUN_TEST(test_overheard_foreign_packet_mints_no_implicit_ack);
+    RUN_TEST(test_own_telemetry_does_not_push_a_text_out_of_relay_tracking);
 
     printf("\n=== implicit ACK through the opaque ingress short-circuit (#11502) ===\n");
     RUN_TEST(test_ingress_opaque_own_dm_lora_mints_implicit_ack_and_stops_retries);

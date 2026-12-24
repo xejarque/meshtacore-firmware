@@ -775,9 +775,9 @@ void NexusModule::updateStats(const meshtastic_MeshPacket &mp) {
     }
 }
 
-bool NexusModule::checkReplay(uint32_t id)
+bool NexusModule::checkReplay(uint32_t id) const
 {
-    return replayRing.check(id);
+    return replayRing.contains(id);
 }
 
 void NexusModule::sniffPacket(const meshtastic_MeshPacket &mp) {
@@ -1261,7 +1261,7 @@ bool NexusModule::verifyTrustedSignature(const meshtastic_MeshPacket *p, char *o
 
 int NexusModule::nexus_base64_decode(unsigned char *out, size_t out_len, size_t *out_written, const char *in) {
     // Accepts both alphabets: '+' '/' and the base64url '-' '_' used by Meshtastic URLs.
-    // Bytes >= 0x80 are not base64 and are skipped like any other unknown character.
+    // Padding and blanks are skipped; any other character fails.
     static const int b64_table[128] = {
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
         -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, 62, -1, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
@@ -1272,7 +1272,8 @@ int NexusModule::nexus_base64_decode(unsigned char *out, size_t out_len, size_t 
     size_t count = 0;
     for (const char *p = in; *p; p++) {
         const uint8_t c = (uint8_t)*p;
-        if (c >= 128 || b64_table[c] == -1) continue;
+        if (c == '=' || isspace(c)) continue;
+        if (c >= 128 || b64_table[c] == -1) return -1; // a mistyped key must not become another key
         val = (val << 6) + b64_table[c];
         valb += 6;
         if (valb >= 0) {
@@ -2080,6 +2081,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                 pendingReply.channel = mp.channel;
                 pendingReply.reply_id = mp.id;
                 pendingReply.want_ack = true;
+                pendingReply.is_reaction = false; // a reaction sent before would turn this text into another one
                 memcpy(pendingReply.message, rMsg, rLen);
                 pendingReply.message[rLen] = '\0';
 
@@ -2177,9 +2179,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
             // MeshPacket.id from a non-internal sender is treated as a replay
             // and rejected before any dispatch. Internal packets (isFromUs)
             // bypass, matching the REQ_SIG policy. No TTL — ids stay in the
-            // 256-entry ring until evicted by a newer one. The check records
-            // the id regardless of accept/reject (so a malicious duplicate
-            // doesn't unlock the original slot).
+            // 256-entry ring until evicted by a newer one. Only the id of an
+            // authorised command is recorded, below the authorization gate.
             //
             // Bypass_RP toggle (Nexus-28005, 2026-09-06): opt-out for
             // operators who want RP off. Per spec the bypass skips the check
@@ -2246,6 +2247,8 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
             }
 
                 if (authorized) {
+                    if (!isInternal && !securityBypassRP())
+                        replayRing.check(mp.id);
                     // Nexus: Block /mtl if received over the mesh (Security Violation)
                     if (isLocalOnly) {
                         if (isInternal)
@@ -2275,7 +2278,7 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                                     queueMeshReply(mp.from, mp.channel, mp.id, scopeRefusalText(scope), strlen(scopeRefusalText(scope)), false, true);
                                 return ProcessMessage::CONTINUE;
                             }
-                            LOG_INFO("MTC: Targeted command for us (kind=%u): %s", (unsigned)kind, finalCmd);
+                            LOG_INFO("MTC: Targeted command for us (kind=%u): %.*s", (unsigned)kind, (int)strcspn(finalCmd, " "), finalCmd);
                             {
                                 const ScopeGuard guard(activeScope, scope);
                                 handleNexusCommand(mp, finalCmd, isGroup, mp.id, false);
@@ -2640,7 +2643,7 @@ int32_t NexusModule::runOnce() {
         while (*cmdPtr == ' ') cmdPtr++;
 
         if (*cmdPtr != '\0') {
-            LOG_INFO("MTC: Macro executing step: %s", cmdPtr);
+            LOG_INFO("MTC: Macro executing step: %.*s", (int)strcspn(cmdPtr, " "), cmdPtr);
             // Execute the command (as a shadow command to reuse existing logic)
             macroStepExecuting = true;
             handleNexusCommand(macroRequest, cmdPtr, macroIsBroadcast, macro_reply_to, macro_to_phone, macroDepth);
@@ -2945,10 +2948,15 @@ int32_t NexusModule::runOnce() {
             }
 
             if (trigger) {
-                LOG_INFO("MTC: Cron Triggering Job %d: %s", i, job.command);
+                LOG_INFO("MTC: Cron Triggering Job %d: %.*s", i, (int)strcspn(job.command, " "), job.command);
                 cronLastRunMs[i] = now;
                 job.last_run = (job.mode == 0) ? static_cast<uint32_t>(Time::getUptimeSecs()) : wall_clock;
                 if (job.mode == 2) job.active = 0;
+                // Stored before it runs: the command may reboot the node, and the job would be due again after the boot.
+                if (job.mode != 0 && !storeCronRun(i)) {
+                    LOG_ERROR("MTC: Cron job %d skipped, its run could not be stored", i);
+                    continue;
+                }
 
                 meshtastic_MeshPacket dummy = meshtastic_MeshPacket_init_default;
                 dummy.from = myNodeInfo.my_node_num;
@@ -4642,6 +4650,27 @@ int NexusModule::findChannelByNameOrIndex(const char* input, const char** nextTo
     return -1;
 }
 
+void NexusModule::restoreCronRuns()
+{
+    nexus::loadCronStamps(cronStamps);
+    for (size_t i = 0; i < nexus::CRON_JOBS; i++) {
+        NexusCronEntry &job = cron_table[i];
+        if (!job.active || job.mode == 0 || cronStamps[i].job != nexus::cronJobKey(job.mode, job.value, job.command))
+            continue;
+        if (cronStamps[i].lastRun > job.last_run)
+            job.last_run = cronStamps[i].lastRun;
+        if (job.mode == 2 && job.last_run >= job.value)
+            job.active = 0; // a one-shot job that already ran; the vault still lists it as active
+    }
+}
+
+bool NexusModule::storeCronRun(int slot)
+{
+    const NexusCronEntry &job = cron_table[slot];
+    cronStamps[slot] = {nexus::cronJobKey(job.mode, job.value, job.command), job.last_run};
+    return nexus::saveCronStamps(cronStamps);
+}
+
 bool NexusModule::saveVault()
 {
     NexusVault *v = new (std::nothrow) NexusVault();
@@ -4855,9 +4884,9 @@ bool NexusModule::loadVault()
         return false;
     }
     {
-        // Small inline sanitizer: clamp uint16 to [lo, hi], default to lo on garbage.
+        // Small inline sanitizer: clamp uint16 to [lo, hi]. A limit above hi must stay a limit: 0 means none.
         auto clamp_u16 = [](uint16_t val, uint16_t lo, uint16_t hi) -> uint16_t {
-            return (val >= lo && val <= hi) ? val : lo;
+            return val < lo ? lo : (val > hi ? hi : val);
         };
 
         // ─── Sanitized field application ────────────────────────────────
@@ -4927,6 +4956,7 @@ bool NexusModule::loadVault()
                 job.active = 0;
             cronLastRunMs[i] = Time::getMillis();
         }
+        restoreCronRuns();
 
         trace_alert      = (v->trace_alert != 0);
         trace_alert_mode = (v->trace_alert_mode <= 2) ? v->trace_alert_mode : 0;

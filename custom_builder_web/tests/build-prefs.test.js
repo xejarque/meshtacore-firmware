@@ -114,22 +114,48 @@ test("the bot's channel mask follows the enabled channels end to end", () => {
   assert.equal(prefs[opt.key], String((1 << 1) | (1 << 2)));
 });
 
-test("master key: a predefined name or a byte array is accepted, anything else is ignored", () => {
-  assert.match(
-    buildUserPrefs(form({ nexus_master_key: "eevee" }), ctx())
-      .NEXUS_MASTER_KEY_1,
-    /^\{ 0x9a, /,
+test("master key: a predefined name, a byte array, hex or base64; anything else is an error", () => {
+  const key = (nexus_master_key) =>
+    buildUserPrefs(form({ nexus_master_key }), ctx()).NEXUS_MASTER_KEY_1;
+  const array = `{ ${Array(32).fill("0xab").join(", ")} }`;
+  assert.match(key("eevee"), /^\{ 0x9a, /);
+  assert.equal(key(array), array);
+  assert.equal(key("ab".repeat(32)), array);
+  assert.equal(key(Buffer.alloc(32, 0xab).toString("base64")), array);
+  // It used to be dropped without a word: the node came out with no remote administration.
+  assert.throws(() => key("nope"), /Clave de administración remota/);
+  assert.throws(() => key("{ 0x01 }"), /debe tener 32/);
+});
+
+test("a standard preset removes the fixed SFNarrow radio settings", () => {
+  const radio = [
+    "BANDWIDTH",
+    "SPREAD_FACTOR",
+    "CODING_RATE",
+    "OVERRIDE_FREQUENCY",
+  ];
+  const values = (mode) => {
+    const prefs = buildUserPrefs(form({ lora_preset_mode: mode }), ctx());
+    return radio.map((k) => prefs[`USERPREFS_LORACONFIG_${k}`]);
+  };
+  // null is what makes the generator delete the key; undefined would leave 869.618 MHz in place.
+  assert.deepEqual(values("modem_preset_long_fast"), [null, null, null, null]);
+  assert.deepEqual(values("custom_sfnarrow_default"), [
+    "62",
+    "7",
+    "6",
+    "869.618",
+  ]);
+});
+
+test("names are cut by bytes without splitting a character", () => {
+  const prefs = buildUserPrefs(
+    form({ owner_long_name: "ñ".repeat(13), owner_short_name: "JOSÉ" }),
+    ctx([channel("Peñíscola ñ")]),
   );
-  assert.equal(
-    buildUserPrefs(form({ nexus_master_key: "{ 0x01 }" }), ctx())
-      .NEXUS_MASTER_KEY_1,
-    "{ 0x01 }",
-  );
-  assert.equal(
-    "NEXUS_MASTER_KEY_1" in
-      buildUserPrefs(form({ nexus_master_key: "nope" }), ctx()),
-    false,
-  );
+  assert.equal(prefs.USERPREFS_CONFIG_OWNER_LONG_NAME, "ñ".repeat(12));
+  assert.equal(prefs.USERPREFS_CONFIG_OWNER_SHORT_NAME, "JOS");
+  assert.equal(prefs.USERPREFS_CHANNEL_0_NAME, "Peñíscola");
 });
 
 test("formatPskToCArray: index, hex, base64 and rejects", () => {

@@ -1089,6 +1089,7 @@ void RadioLibInterface::handleReceiveInterrupt(const CapturedRxInfo *captured)
             // seconds after boot. A frame heard before that must already be handled with them.
             ensureMeshCoreConfigLoaded();
             rxMeshCore++;
+            lastRxGoodMs = millis(); // a radio that decodes MeshCore is not deaf either
             // The firewall (/mtc DROP rules, NIGN, rate limits) runs first: a dropped frame reaches neither the companion nor
             // the relay.
             if (meshCoreRepeater.handleReceivedFrame((const uint8_t *)&radioBuffer, length, mcSnr,

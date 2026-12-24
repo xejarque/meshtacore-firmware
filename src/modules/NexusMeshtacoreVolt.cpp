@@ -41,7 +41,9 @@ bool rtcNexusHibernating = false;
 void sleepUntilNextHibernateSniff()
 {
 #ifdef ARCH_NRF52
-    if (!nrf52ArmsBatteryLpcompWake())
+    // The comparator wakes on a rise through its level: a battery already above it would never cross it.
+    const uint32_t batteryMv = powerStatus && powerStatus->getBatteryVoltageMv() > 0 ? powerStatus->getBatteryVoltageMv() : 0;
+    if (!nrf52ArmsBatteryLpcompWake() || batteryMv >= nrf52EstimateBatteryLpcompWakeMv())
         nrf52RequestTimedSleep();
 #endif
     doDeepSleep(HIBERNATE_SNIFF_INTERVAL_MS, true, true);
@@ -195,7 +197,9 @@ uint16_t NexusModule::getVoltageReadingMv(uint8_t channel)
     const bool inaPresent = false;
 #endif
     if (channel == 0) {
-        uint16_t millivolts = powerStatus ? powerStatus->getBatteryVoltageMv() : 0;
+        // -1 means unknown; as uint16_t it would read as 65 V
+        const int batteryMv = powerStatus ? powerStatus->getBatteryVoltageMv() : 0;
+        uint16_t millivolts = batteryMv > 0 ? (uint16_t)batteryMv : 0;
 #if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && __has_include(<INA3221.h>)
         if (millivolts == 0 && inaPresent) {
             const int16_t raw = ina3221Sensor.getRawBusVoltage(0);

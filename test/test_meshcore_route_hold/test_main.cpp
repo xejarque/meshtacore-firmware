@@ -113,6 +113,19 @@ void test_another_text_in_the_same_second_is_new(void)
     TEST_ASSERT_TRUE(repeats.note(kBob, 100, "yes") == Copy::FirstRepeat);
 }
 
+// A text that could not be handed to the client is forgotten, so the sender's next attempt is delivered instead of being
+// acknowledged as a repeat.
+void test_an_undelivered_text_is_new_again(void)
+{
+    MeshCoreTextRepeats repeats;
+    using Copy = MeshCoreTextRepeats::Copy;
+    TEST_ASSERT_TRUE(repeats.note(kAlice, 100, "hi") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "yes") == Copy::New);
+    repeats.forgetLast();
+    TEST_ASSERT_TRUE(repeats.note(kBob, 100, "yes") == Copy::New);
+    TEST_ASSERT_TRUE(repeats.note(kAlice, 100, "hi") == Copy::FirstRepeat);
+}
+
 // Every attempt but the last goes over a known route; with none, all flood.
 void test_last_attempt_floods(void)
 {
@@ -144,6 +157,7 @@ void setup()
     RUN_TEST(test_full_hold_table_drops_the_least_recently_proven);
     RUN_TEST(test_text_repeat_counts_once);
     RUN_TEST(test_another_text_in_the_same_second_is_new);
+    RUN_TEST(test_an_undelivered_text_is_new_again);
     RUN_TEST(test_last_attempt_floods);
     RUN_TEST(test_answer_waits_follow_zephcore);
     exit(UNITY_END());

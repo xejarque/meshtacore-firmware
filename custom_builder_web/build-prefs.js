@@ -11,6 +11,10 @@
     typeof require === "function"
       ? require("./node-profiles.js")
       : root.NodeProfiles;
+  const { key32ToCArray, utf8Cut } =
+    typeof require === "function"
+      ? require("./nexus-options.js")
+      : root.NexusOptions;
 
   // Valores que el builder aplica cuando el usuario deja vacío el campo MQTT (el generador tiene su propia copia).
   const MQTT_DEFAULTS = {
@@ -97,10 +101,16 @@
     };
 
     if (data.owner_long_name) {
-      prefs["USERPREFS_CONFIG_OWNER_LONG_NAME"] = data.owner_long_name;
+      prefs["USERPREFS_CONFIG_OWNER_LONG_NAME"] = utf8Cut(
+        data.owner_long_name,
+        24,
+      );
     }
     if (data.owner_short_name) {
-      prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"] = data.owner_short_name;
+      prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"] = utf8Cut(
+        data.owner_short_name,
+        4,
+      );
     }
 
     if (!data.has_screen) {
@@ -125,8 +135,12 @@
       const k = data.nexus_master_key.toLowerCase();
       if (NEXUS_PREDEFINED_KEYS[k]) {
         prefs["NEXUS_MASTER_KEY_1"] = NEXUS_PREDEFINED_KEYS[k];
-      } else if (k.startsWith("{") && k.endsWith("}")) {
-        prefs["NEXUS_MASTER_KEY_1"] = data.nexus_master_key;
+      } else {
+        try {
+          prefs["NEXUS_MASTER_KEY_1"] = key32ToCArray(data.nexus_master_key);
+        } catch (err) {
+          throw new Error(`Clave de administración remota: ${err.message}`);
+        }
       }
     }
 
@@ -166,6 +180,12 @@
       prefs["USERPREFS_LORACONFIG_USE_PRESET"] = "true";
       prefs["USERPREFS_LORACONFIG_MODEM_PRESET"] =
         `meshtastic_Config_LoRaConfig_ModemPreset_${p}`;
+      // null borra la clave en el generador, que parte de SFNarrow: con su frecuencia fija, un LongFast emitiría en
+      // 869,618 MHz y no oiría a nadie.
+      prefs["USERPREFS_LORACONFIG_BANDWIDTH"] = null;
+      prefs["USERPREFS_LORACONFIG_SPREAD_FACTOR"] = null;
+      prefs["USERPREFS_LORACONFIG_CODING_RATE"] = null;
+      prefs["USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"] = null;
     }
 
     // OK to MQTT applies to every preset, not only the custom one: without the bit other gateways do not uplink our packets.
@@ -182,7 +202,7 @@
         Math.min(activeChannels.length, 8),
       );
       activeChannels.slice(0, 8).forEach((ch, idx) => {
-        prefs[`USERPREFS_CHANNEL_${idx}_NAME`] = ch.name;
+        prefs[`USERPREFS_CHANNEL_${idx}_NAME`] = utf8Cut(ch.name, 11);
         try {
           prefs[`USERPREFS_CHANNEL_${idx}_PSK`] = formatPskToCArray(ch.psk);
         } catch (err) {

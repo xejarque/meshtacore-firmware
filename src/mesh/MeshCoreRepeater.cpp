@@ -172,11 +172,13 @@ MeshCoreRepeater::AdvertVerdict MeshCoreRepeater::cachedAdvertVerdict(const uint
 // Every encrypted MeshCore payload is [routing hashes][2-byte MAC][AES-128 blocks], and Utils::encrypt zero-pads the
 // last block, so what follows the fixed part is a whole number of 16-byte blocks. A Meshtastic frame that parsed as
 // MeshCore by accident has this shape about one time in sixteen.
-static bool payloadShapeValid(uint8_t payloadType, size_t payloadLen)
+static bool payloadShapeValid(const MeshCoreRepeater::FrameInfo &info, const uint8_t *payload)
 {
+    const size_t payloadLen = info.payload_len;
+    const bool direct = info.route_type == MC_ROUTE_DIRECT || info.route_type == MC_ROUTE_TRANSPORT_DIRECT;
     constexpr size_t macSize = 2, blockSize = 16;
     size_t fixedLen;
-    switch (payloadType) {
+    switch (info.payload_type) {
     case MC_PAYLOAD_TYPE_REQ:
     case MC_PAYLOAD_TYPE_RESPONSE:
     case MC_PAYLOAD_TYPE_TXT_MSG:
@@ -190,8 +192,23 @@ static bool payloadShapeValid(uint8_t payloadType, size_t payloadLen)
     case MC_PAYLOAD_TYPE_GRP_DATA:
         fixedLen = 1 + macSize; // channel hash
         break;
+    // The rest is not encrypted. Their sizes and routes are what MeshCore's Mesh.cpp builds and accepts: a type accepted
+    // whatever its shape would swallow one in some thirty Meshtastic unicasts.
+    case MC_PAYLOAD_TYPE_ACK:
+        return payloadLen >= 4 && payloadLen <= 8; // CRC, plus up to four bytes that tell repeats apart
+    case MC_PAYLOAD_TYPE_ADVERT: {
+        constexpr size_t signedLen = MC_PUB_KEY_SIZE + 4 + MC_SIGNATURE_SIZE;
+        return payloadLen >= signedLen && payloadLen <= signedLen + MAX_ADVERT_DATA_SIZE;
+    }
+    case MC_PAYLOAD_TYPE_TRACE:
+        return direct && payloadLen >= 4 + 4 + 1; // tag, auth code, flags
+    case MC_PAYLOAD_TYPE_MULTIPART:
+        return payloadLen >= 5 && payloadLen <= 9 && (payload[0] & 0x0F) == MC_PAYLOAD_TYPE_ACK;
+    case MC_PAYLOAD_TYPE_CONTROL:
+    case MC_PAYLOAD_TYPE_RAW_CUSTOM:
+        return direct && payloadLen > 0;
     default:
-        return true; // ADVERT is signed, the rest has no block structure we check
+        return false;
     }
     return payloadLen > fixedLen && (payloadLen - fixedLen) % blockSize == 0;
 }
@@ -204,7 +221,7 @@ bool MeshCoreRepeater::looksLikeMeshCoreFrame(const uint8_t *raw, size_t len, ui
     FrameInfo info;
     if (!parse(raw, len, &info))
         return false;
-    if (!payloadShapeValid(info.payload_type, info.payload_len))
+    if (!payloadShapeValid(info, &raw[info.header_len]))
         return false;
 
     // Meshtastic-header veto: bytes 0..3 and 4..7 of a real Meshtastic frame are its to/from

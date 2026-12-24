@@ -51,6 +51,13 @@ export async function resolveBundle(name, bytes, { decrypt }, depth = 0) {
     const inner = unwrapArtifact(entries);
     return resolveBundle(inner.name, inner.data, { decrypt }, depth + 1);
   }
+  // The nRF52 file of a release is the DFU package itself, not a bundle that carries one.
+  if (files.some((e) => e.name === "manifest.json"))
+    return {
+      kind: "nrf52",
+      image: { name, data: bytes },
+      dfu: readDfuPackage(entries),
+    };
   const bundle = classifyBundle(entries);
   if (bundle.kind === "nrf52") bundle.dfu = openDfuZip(bundle.image);
   return bundle;

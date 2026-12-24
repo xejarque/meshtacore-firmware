@@ -16,6 +16,8 @@
 #include "mesh/MeshModule.h"
 #include "mesh/generated/meshtastic/mesh.pb.h"
 #include "modules/NexusCommandParse.h"
+#include "modules/NexusCronState.h"
+#include "modules/NexusMeshCoreKey.h"
 #include "modules/NexusRuntime.h"
 #include "modules/NexusScratch.h"
 #include "modules/NexusSurvivalWatch.h"
@@ -219,7 +221,10 @@ private:
     // /mtc MESHCORE PATH <contact>: the last route heard from a MeshCore contact.
     void handleMeshCorePathCommand(const char *arg, char *reply, size_t replyLen);
     // The MeshCore settings follow SAVE and LOAD, in their own flash file.
-    void saveMeshCoreSettings();
+  public:
+    bool saveMeshCoreSettings(); // false: flash refused the settings or the regions
+
+  private:
     void loadMeshCoreSettings();
     // /mtc VECINOS (NexusMeshCoreCommand.cpp): the direct Meshtastic neighbours in one reply.
     void formatNeighbors(char *reply, size_t replyLen);
@@ -753,6 +758,9 @@ public:
     };
     NexusCronEntry cron_table[8] = {{0}};
     uint32_t cronLastRunMs[8] = {};
+    nexus::CronStamp cronStamps[nexus::CRON_JOBS] = {};
+    void restoreCronRuns();
+    bool storeCronRun(int slot);
 
     struct __attribute__((packed)) NexusAliasEntry {
         uint32_t nodeID;
@@ -1193,6 +1201,12 @@ private:
     int onInputEvent(const InputEvent *event);
     void updateSigint(const meshtastic_MeshPacket &mp);
     int nexus_base64_decode(unsigned char *out, size_t out_len, size_t *out_written, const char *in);
+    /// A channel key in hex or Base64. False unless it is 1 (preset key), 16 or 32 bytes long, the only sizes the radio uses.
+    bool decodeChannelKey(unsigned char (&out)[32], size_t &len, const char *in)
+    {
+        return (parseHexPsk(out, sizeof(out), &len, in) || nexus_base64_decode(out, sizeof(out), &len, in) == 0) &&
+               (len == 1 || len == 16 || len == 32);
+    }
     int8_t getChipPower(int8_t power);
 
     const char* getResetReason();
@@ -1500,10 +1514,11 @@ private:
     static constexpr size_t REPLAY_RING_SIZE = 256;
     nexus::ReplayRing<REPLAY_RING_SIZE> replayRing;
 
-    // Returns true if `id` was already in the ring (replay). On a miss, the
-    // id is recorded (evicting oldest when full). Caller skips dispatch on
+    // Returns true if `id` was already in the ring (replay). The caller records
+    // the id only once the command is authorised, so that a stranger cannot
+    // evict real ids or burn the id of a command yet to come. It skips dispatch on
     // true and replies with MESHTACORE SECURITY: replay detected — ... .
-    bool checkReplay(uint32_t id);
+    bool checkReplay(uint32_t id) const;
 
     void getRelayNames(char *buf, size_t bufSize, uint8_t suffix);
 
@@ -1527,6 +1542,11 @@ private:
 
     // FreqScan state
     bool freqscan_active = false;
+  public:
+    /// The LoRa settings to store while a frequency scan is sweeping config.lora, or nullptr when there is none.
+    const meshtastic_Config_LoRaConfig *loraConfigDuringScan() const { return freqscan_active ? &freqscan_backup : nullptr; }
+
+  private:
     uint32_t freqscan_start = 0;
     uint32_t freqscan_to = 0;
     uint32_t freqscan_ch = 0;

@@ -26,6 +26,7 @@
 #include "TestUtil.h"
 #include "mesh/PhonePacketQueue.h"
 #include "mesh/mesh-pb-constants.h"
+#include "platform/nrf52/BleWriteQueue.h"
 #include <cstdlib>
 #include <cstring>
 #include <pb_encode.h>
@@ -269,6 +270,39 @@ static void test_queueThatCannotGrow_keepsItsPacketsWhenRoomCannotBeMade(void)
     TEST_ASSERT_EQUAL_UINT32(1, popId(queue));
 }
 
+// The other direction on nRF52: writes from the phone wait for the main loop in BleWriteQueue. A burst must come out whole and
+// in order, a write that does not fit is refused, and only the very last write counts as a duplicate.
+void test_ble_writes_come_out_in_order_and_a_full_queue_refuses(void)
+{
+    BleWriteQueue<3, 8> queue;
+    const uint8_t a[] = {1, 1}, b[] = {2, 2, 2}, c[] = {3}, d[] = {4}, tooLong[9] = {};
+    uint16_t len = 0;
+    TEST_ASSERT_NULL(queue.front(len));
+    TEST_ASSERT_FALSE(queue.push(tooLong, sizeof(tooLong)));
+    TEST_ASSERT_TRUE(queue.push(a, sizeof(a)));
+    TEST_ASSERT_TRUE(queue.repeatsLast(a, sizeof(a)));
+    TEST_ASSERT_FALSE(queue.repeatsLast(a, 1));
+    TEST_ASSERT_TRUE(queue.push(b, sizeof(b)));
+    TEST_ASSERT_FALSE(queue.repeatsLast(a, sizeof(a)));
+    TEST_ASSERT_TRUE(queue.push(c, sizeof(c)));
+    TEST_ASSERT_FALSE(queue.push(d, sizeof(d)));
+
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(a, queue.front(len), sizeof(a));
+    queue.pop();
+    TEST_ASSERT_TRUE(queue.push(d, sizeof(d)));
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(b, queue.front(len), sizeof(b));
+    TEST_ASSERT_EQUAL_UINT16(sizeof(b), len);
+    queue.pop();
+    TEST_ASSERT_EQUAL_HEX8(3, queue.front(len)[0]);
+    queue.pop();
+    TEST_ASSERT_EQUAL_HEX8(4, queue.front(len)[0]);
+    queue.pop();
+    TEST_ASSERT_TRUE(queue.empty());
+    TEST_ASSERT_TRUE(queue.repeatsLast(d, sizeof(d)));
+    queue.forgetLast(); // a new connection may start with the same bytes
+    TEST_ASSERT_FALSE(queue.repeatsLast(d, sizeof(d)));
+}
+
 void setUp(void)
 {
     largestBlock = SIZE_MAX;
@@ -292,6 +326,7 @@ void setup()
     RUN_TEST(test_growth_settlesForTheExactSizeWhenDoublingIsRefused);
     RUN_TEST(test_evictOldest_makesRoomInHeldRamWhenItCannotGrow);
     RUN_TEST(test_queueThatCannotGrow_keepsItsPacketsWhenRoomCannotBeMade);
+    RUN_TEST(test_ble_writes_come_out_in_order_and_a_full_queue_refuses);
     exit(UNITY_END());
 }
 
