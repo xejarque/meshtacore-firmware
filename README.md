@@ -1,22 +1,18 @@
 <div align="center" markdown="1">
 
+<img src="custom_builder_web/logo.svg" alt="" width="88" />
+
 # Meshtacore
 
-**One radio, two meshes.**
+**Two meshes, the same radio.**
 
-A Meshtastic firmware fork that hears [MeshCore](https://github.com/meshcore-dev/MeshCore) on the same SX126x, repeats it, and bridges its groups and direct messages into the Meshtastic client.
+Meshtastic® firmware that also hears, writes and relays [MeshCore](https://github.com/meshcore-dev/MeshCore), and takes orders over the air.
 
-![Status](https://img.shields.io/badge/status-experimental-orange)
-![License](https://img.shields.io/badge/license-GPL--3.0%20%2B%20AGPL--3.0-blue)
-![Base](https://img.shields.io/badge/based%20on-Meshtastic%20firmware%202.8.1-lightgrey)
-[![Website](https://img.shields.io/badge/Web-Landing%20Page-38bdf8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://xejarque.github.io/meshtacore-firmware/)
-[![Custom Firmware Builder](https://img.shields.io/badge/Web%20Builder-Generar%20Firmware-2ea043?style=for-the-badge&logo=githubactions&logoColor=white)](https://xejarque.github.io/meshtacore-firmware/builder.html)
-[![Documentation](https://img.shields.io/badge/Docs-Documentaci%C3%B3n%20Oficial-8b5cf6?style=for-the-badge&logo=gitbook&logoColor=white)](https://xejarque.github.io/meshtacore-firmware/docs/)
+[**Website**](https://xejarque.github.io/meshtacore-firmware/) · [Install](https://xejarque.github.io/meshtacore-firmware/update.html) · [Build your own](https://xejarque.github.io/meshtacore-firmware/builder.html) · [Manual (Spanish)](https://xejarque.github.io/meshtacore-firmware/docs/) · [Releases](https://github.com/xejarque/meshtacore-firmware/releases)
 
 </div>
 
-> 🌐 **[Portal Oficial & Landing de Meshtacore](https://xejarque.github.io/meshtacore-firmware/)** | 🚀 **[Generador Web (Builder)](https://xejarque.github.io/meshtacore-firmware/builder.html)** | 📚 **[Documentación](https://xejarque.github.io/meshtacore-firmware/docs/)**:  
-> Compila firmwares personalizados para tu placa con tu configuración de fábrica integrada en el binario (canales SFNarrow de la comunidad española, MeshCore con PSK `AQ==`, nombres dinámicos por MAC y optimizaciones de bajo consumo sin pantalla/sin bluetooth). ¡Inmune a _Factory Reset_!
+Based on Meshtastic firmware 2.8.3 and Jentastic/Nexus. Every release so far is a pre-release: try it at home before you put it on a repeater people depend on.
 
 ## Why Meshtacore
 
@@ -30,13 +26,52 @@ No second radio, no second antenna, no second power budget.
 
 Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeater sites that can also cover a MeshCore mesh, and anyone testing MeshCore interoperability without dedicating a node to it.
 
+## What it adds to stock Meshtastic
+
+|                                         | Meshtastic 2.8.3           | Meshtacore                                                       |
+| --------------------------------------- | -------------------------- | ---------------------------------------------------------------- |
+| Meshtastic network, apps and encryption | Yes                        | Yes, unchanged                                                   |
+| Hear and relay MeshCore                 | No                         | Yes, on by default                                               |
+| MeshCore channels and direct messages   | No                         | Yes, inside the Meshtastic app                                   |
+| MeshCore identity and regions           | No                         | Yes                                                              |
+| Remote administration                   | From the app, node by node | Also as text commands, to one node, a board type, a group or all |
+| Admin keys                              | 3                          | 3, plus 4 you can add and revoke over the air                    |
+| Scheduled tasks and macros              | No                         | 8 tasks, 4 macros                                                |
+| Rules by battery voltage                | No                         | 4 rules                                                          |
+| Battery chemistry                       | At build time              | With a command                                                   |
+| After a factory reset                   | Region unset               | Gets admin keys, channels, radio settings, role and name back    |
+| Firewall and rate limits for MeshCore   | No                         | Yes, optional                                                    |
+| Factory settings                        | LongFast, no region        | SFNarrow, EU_868                                                 |
+
+Traffic management, hop scaling, geofences and games come from Meshtastic itself and are here too.
+
 ## Features
+
+### Remote control: the Nexus commands
+
+Send a message on a trusted channel and the node obeys. There are more than a hundred commands.
+
+```text
+/mtc HEALTH          battery, memory and uptime
+/mt-group 2 STATS    only the nodes in group 2
+/mc VECINOS          which MeshCore repeaters it hears
+/mtcl CHEM LIFEPO4   local: nothing goes on air
+```
+
+- `/mt` is for Meshtastic, `/mc` for MeshCore and `/mtc` for both. A trailing `l` runs the command on your own node only. `-device`, `-node`, `-mac` and `-group` pick who listens.
+- **Security**: by default anyone with the key of the Nexus channel can send commands. Turn on `REQ_SIG` to require a signature. See [remote administration](https://xejarque.github.io/meshtacore-firmware/docs/administracion-remota.html).
+- **Recovery**: a rescue copy survives a factory reset, and the vault saves, compares and restores a configuration.
+- **Power**: LiPo, NiMH, sodium and LiFePO4 batteries, voltage rules, storm sleep up to 24 hours, and a watchdog for low memory or 12 hours without reception.
+- **Diagnostics**: noise, `FREQSCAN`, `NETSCAN`, watchlists and statistics per network.
+
+Full list: [docs/mtc-commands.md](docs/mtc-commands.md).
 
 ### One radio, two networks
 
 - **Hybrid sync word RX**: register `0x14B4` receives Meshtastic (`0x2B`) and MeshCore (`0x12`) on one SX126x. TX still uses each protocol's own sync word, so both meshes hear a native frame.
 - **Meshtastic first**: a frame that parses as MeshCore is first trial-decrypted with our channels. Only if that fails is it handled as MeshCore, so Meshtastic traffic is never sacrificed for the bridge.
-- **Best on SX126x**: the hybrid receive is a radio-register trick, not a protocol change. LR11x0 and LR20x0 default to `0x1B`, which keeps Meshtastic whole but, as measured on a T1000-E (LR1110), only hears MeshCore frames that arrive weak: strong, direct MeshCore traffic is lost there. `/mtc MESHCORE HYBRID MC` switches to `0x22`, which puts MeshCore first and may lose strong Meshtastic frames instead. LR20x0 is not measured yet.
+- **LR11x0 and LR2021**: they alternate between both sync words during the preamble, for SF5 to SF8 with a 16 symbol preamble. Other profiles fall back to `0x1B`, which keeps Meshtastic whole but only hears MeshCore frames that arrive weak. `/mtc MESHCORE HYBRID MC` puts MeshCore first instead. The alternating mode has no recorded test on a board yet.
+- **Not on SX127x or SX128x**: those boards run Meshtastic only.
 
 ### MeshCore repeater
 
@@ -45,7 +80,7 @@ Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeat
 - An adaptive CAD that learns the detection threshold of its listen-before-talk scan from the noise floor and probes, and a twin guard that refuses damaged copies of a flood already forwarded.
 - Its own thread, so relay timers never compete for the radio thread's single notification slot.
 - Direct frames forwarded when we are the next hop (our hop removed), direct TRACE with our SNR appended, MULTIPART ACK downgraded to a plain direct ACK.
-- ADVERT floods capped at 8 hops.
+- ADVERT floods capped at 8 hops. Region-scoped floods follow the regions you configure with `/mc REGION`.
 
 ### Bridge to the Meshtastic client
 
@@ -56,7 +91,7 @@ Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeat
 ### Real repeater identity
 
 - Ed25519 identity persisted with `SafeFile` in `/prefs/meshcore_identity.bin`, so the MeshCore public key survives reboots.
-- Signed ADVERTs named after the Meshtastic owner: zero-hop every 2 minutes for direct neighbours, flood every 47 hours for the whole mesh.
+- Signed ADVERTs named after the Meshtastic owner: a flood 3 minutes after boot and then every 12 hours. `/mc ADVERT` changes the period from 1 to 168 hours.
 - Answers `NODE_DISCOVER_REQ` and appends its own hash to the path. The node shows up in the MeshCore companion's neighbour search.
 - Advertises as a chat node unless the Meshtastic role is `ROUTER`, `ROUTER_LATE` or `REPEATER`.
 
@@ -70,7 +105,7 @@ Good fits: clubs and events that run both ecosystems, Meshtastic solar or repeat
 
 ### Requirements
 
-- An SX126x radio. Tested on a ThinkNode M1 (nRF52840 + SX1262), env `thinknode_m1_meshcore`.
+- A board from [nexus-targets.txt](nexus-targets.txt): 77 builds, 23 for nRF52 and 54 for ESP32. MeshCore needs an SX126x, LR11x0 or LR2021 radio.
 - [PlatformIO](https://platformio.org/).
 - Both networks configured with the same frequency, bandwidth and spreading factor. Meshtastic and MeshCore use different sync words, which is exactly what the hybrid receive exploits.
 
@@ -117,30 +152,28 @@ Full implementation notes, wire formats, threading and failure modes: **[docs/me
 
 ## Status
 
-Meshtacore is experimental and developed against a single board. It is honest about what has been verified and what has not.
+Meshtacore is experimental. This is what has been verified and what has not.
 
 Verified:
 
 - Hybrid receive of both networks on a ThinkNode M1.
+- The firmware running on ThinkNode M1, GAT562, SenseCAP T1000-E and Heltec V3.
 - Group text and direct messages on air against a MeshCore companion, in both directions.
 - Relay and forwarding behaviour covered by the native tests.
 
 Not verified yet:
 
 - Hybrid sync word packet loss and sensitivity over a long run. The value was measured for reception, never for loss.
-- Builds and flash fit on boards other than the ThinkNode M1.
 - Other regions and modem presets.
-- Region-scope filtering: the relay currently forwards region-scoped floods like any other.
+- FSK and FLRC modulation, and the alternating receive on LR11x0 and LR2021.
 
 If hybrid loss turns out too high on your hardware, the fallback is a second SX1262.
 
 ## Roadmap
 
 - Measure hybrid sync word packet loss against a normal build over a long run.
-- Bring up and size the build on the other SX126x boards in this repository, then run the full native suite.
 - Test on more hardware, regions and presets.
-- Region-scope filtering for floods.
-- Admin and config for the MeshCore side (identity, advert intervals, relay on/off) from the client, instead of build flags.
+- Administer MeshCore repeaters that run other firmware.
 - Documentation upstream in the [meshtastic/meshtastic](https://github.com/meshtastic/meshtastic) docs repository.
 
 ## Tests
@@ -157,6 +190,16 @@ The suite reports GREEN (0), RED (1), AMBER (2) or FILTERED (3). Run the full su
 
 Work happens on the `main` branch. Open issues and pull requests on this fork. Before proposing a change, run `./bin/run-tests.sh` and `trunk fmt`; the repository rejects unformatted code.
 
+## Related projects
+
+- [ZephtaCore](https://xejarque.github.io/ZephtaCore/). Firmware. It starts from ZephCore, compatible with MeshCore, and adds Meshtastic. It can host a BBS inside the repeater.
+- [MeshtaCore for Android](https://xejarque.github.io/nexus-android/). Phone app. Messages, nodes and map for both networks, with radio diagnostics and repeater administration.
+- [RemoteTerm](https://xejarque.github.io/Remote-Terminal-for-MeshCore/). Web server. Leave the radio at home and use it from the browser. This fork understands both firmwares.
+- [ZephBBS](https://xejarque.github.io/zephbbs-app/). Graphical app for the BBS over radio: boards, mail and games. It has a demo in the browser.
+- [zbbs](https://xejarque.github.io/zephbbs-cli/). The same BBS from a terminal window.
+
+Meshtacore or ZephtaCore? Both speak both networks. Meshtacore works with the Meshtastic app and ZephtaCore with the MeshCore one.
+
 ## Credits
 
 Meshtacore builds on four projects:
@@ -168,7 +211,7 @@ Meshtacore builds on four projects:
 
 ## License and attribution
 
-Meshtacore is a fork of [Meshtastic firmware](https://github.com/meshtastic/firmware) 2.8.1 with the Jentastic/Nexus additions. Its code is licensed per file:
+Meshtacore is a fork of [Meshtastic firmware](https://github.com/meshtastic/firmware) 2.8.3 with the Jentastic/Nexus additions. Its code is licensed per file:
 
 - Inherited Meshtastic code, which has no license tag, is under the [GNU General Public License v3.0](LICENSE-GPL).
 - Nexus, the MeshCore relay and companion code, and the scripts that accompany them are under the [GNU Affero General Public License v3.0](LICENSE). Each such file starts with `SPDX-License-Identifier: AGPL-3.0-only`.

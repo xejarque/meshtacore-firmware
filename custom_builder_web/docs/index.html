@@ -55,7 +55,9 @@
             <li><a href="../admin.html">Admin Bluetooth</a></li>
             <li><a href="../flasher.html">⚡ Flasher</a></li>
             <li><a href="../update.html">🔄 Instalar / Actualizar</a></li>
-            <li><a href="../builder.html" class="nav-cta-btn">🚀 Web Builder</a></li>
+            <li>
+              <a href="../builder.html" class="nav-cta-btn">🚀 Web Builder</a>
+            </li>
             <li>
               <a
                 href="https://github.com/xejarque/meshtacore-firmware"
@@ -142,7 +144,7 @@
         <section class="docs-section" id="introduccion">
           <h1>Manual Oficial y Referencia de Comandos</h1>
           <p class="docs-lead">
-            Meshtacore es una bifurcación optimizada de Meshtastic 2.8.1 y
+            Meshtacore es una bifurcación optimizada de Meshtastic 2.8.3 y
             Jentastic/Nexus diseñada para la resiliencia en nodos de montaña,
             repetidores solares y redes de emergencia. Incorpora la tecnología
             <strong>Dual-Mesh</strong> para escuchar simultáneamente Meshtastic
@@ -162,7 +164,7 @@
 
         <!-- Section: MeshCore Dual -->
         <section class="docs-section" id="meshcore-dual">
-          <h2>Coexistencia MeshCore (Dual-Mesh en SX126x y LR11x0)</h2>
+          <h2>Coexistencia MeshCore (Dual-Mesh en SX126x, LR11x0 y LR2021)</h2>
           <p class="docs-paragraph">
             Normalmente, Meshtastic y MeshCore no pueden escucharse mutuamente
             porque utilizan palabras de sincronismo (Sync Word) distintas en la
@@ -180,13 +182,15 @@
             y mensajes directos directamente a la aplicación móvil.
           </div>
           <p class="docs-paragraph">
-            Los chips LR11x0 (LR1110, LR1120 y LR1121, como el de la T1000-E)
-            usan una palabra de 8 bits en lugar de un registro: la híbrida es
-            <code>0x1B</code>. Está verificada en una T1000-E; LR1120 y LR1121
-            comparten el controlador pero no se han medido. SX128x y LR2021 no
-            tienen modo híbrido. Con <code>/mc HYBRID OFF</code> el nodo vuelve
-            a la palabra de Meshtastic y deja de oír MeshCore hasta que se
-            reinicia o se ejecuta <code>/mc HYBRID ON</code>.
+            Los chips LR11x0 y LR2021 no tienen ese registro. Alternan la
+            escucha entre <code>0x2B</code> y <code>0x12</code> durante el
+            preámbulo, de SF5 a SF8 con preámbulo de 16 símbolos. Con otros
+            perfiles usan <code>0x1B</code>, que conserva Meshtastic pero solo
+            oye las tramas MeshCore que llegan débiles. La escucha alterna
+            todavía no tiene una prueba registrada en placa. SX127x y SX128x no
+            oyen MeshCore. Con <code>/mc HYBRID OFF</code> el nodo vuelve a la
+            palabra de Meshtastic y deja de oír MeshCore hasta que se reinicia o
+            se ejecuta <code>/mc HYBRID ON</code>.
           </p>
         </section>
 
@@ -232,24 +236,26 @@
             <li>
               <strong>ESP32 sin navegador:</strong> descarga de la release el
               <code>.factory.bin</code>, su <code>.mt.json</code>, el
-              <code>littlefs-*.bin</code>, <code>mt-&lt;mcu&gt;-ota.bin</code>
-              y <code>device-install.sh</code> (Linux/macOS) o
+              <code>littlefs-*.bin</code>, <code>mt-&lt;mcu&gt;-ota.bin</code> y
+              <code>device-install.sh</code> (Linux/macOS) o
               <code>device-install.bat</code> (Windows, con Python y esptool), y
               ejecuta <code>device-install -f firmware-…factory.bin</code>.
             </li>
           </ul>
           <p class="docs-paragraph">
-            <strong>No escribas el <code>.factory.bin</code> a mano con
-            esptool sin el OTA Loader</strong>: la placa arranca, pero la app
-            de Meshtastic no podrá actualizarla por Bluetooth ("Device does not
-            have a valid OTA Loader").
+            <strong
+              >No escribas el <code>.factory.bin</code> a mano con esptool sin
+              el OTA Loader</strong
+            >: la placa arranca, pero la app de Meshtastic no podrá actualizarla
+            por Bluetooth ("Device does not have a valid OTA Loader").
           </p>
 
           <h3>Actualizar por Bluetooth (OTA)</h3>
           <p class="docs-paragraph">
-            Con el OTA Loader instalado, la app de Meshtastic
-            (<em>Ajustes → Actualización de firmware</em>, archivo local)
-            actualiza la placa sin cable. Hay que elegir el fichero correcto:
+            Con el OTA Loader instalado, la app de Meshtastic (<em
+              >Ajustes → Actualización de firmware</em
+            >, archivo local) actualiza la placa sin cable. Hay que elegir el
+            fichero correcto:
           </p>
           <ul
             style="
@@ -259,9 +265,10 @@
             "
           >
             <li>
-              <strong>ESP32:</strong> <code>firmware-&lt;placa&gt;-&lt;versión&gt;.bin</code>,
-              el normal, <strong>sin</strong> <code>factory</code> en el
-              nombre y de la variante exacta de tu placa. La app rechaza el
+              <strong>ESP32:</strong>
+              <code>firmware-&lt;placa&gt;-&lt;versión&gt;.bin</code>, el
+              normal, <strong>sin</strong> <code>factory</code> en el nombre y
+              de la variante exacta de tu placa. La app rechaza el
               <code>.factory.bin</code> ("does not match") porque ese solo vale
               por cable.
             </li>
@@ -280,7 +287,7 @@
         <!-- §1 THE NEXUS CHANNEL & INVOCATIONS -->
         <!-- =================================================================== -->
         <section class="docs-section" id="sec-1">
-          <h2>§1. Canales de Control e Invocación (/mtc y /mtc)</h2>
+          <h2>§1. Canales de Control e Invocación (/mt, /mc y /mtc)</h2>
           <p class="docs-paragraph">
             Los comandos Nexus se transmiten como mensajes de texto normales a
             través de la malla LoRa o mediante la interfaz Bluetooth/Serial con
@@ -401,7 +408,7 @@
                   </td>
                   <td>
                     <code
-                      >MESHTACORE INFO: !3f2a89c1 [MTC1] Ver:2.8.104 (rak4631)
+                      >MESHTACORE INFO: !3f2a89c1 [MTC1] Ver:2.8.304 (rak4631)
                       Role:ROUTER MAC:aa:bb:cc:dd:ee:ff</code
                     >
                   </td>
@@ -415,7 +422,7 @@
                     Devuelve la cadena textual completa de versión del firmware.
                   </td>
                   <td>
-                    <code>MESHTACORE VERSION: meshtacore-beta-2.8.104</code>
+                    <code>MESHTACORE VERSION: meshtacore-beta-2.8.304</code>
                   </td>
                 </tr>
               </tbody>
@@ -1483,8 +1490,8 @@
                   </td>
                 </tr>
                 <tr class="cmd-row">
-                  <td><span class="cmd-badge">CHEMISTRY</span></td>
-                  <td><code>CHEMISTRY &lt;LIFEPO4|LIION|LTO&gt;</code></td>
+                  <td><span class="cmd-badge">CHEM</span></td>
+                  <td><code>CHEM [VARIANT|LIPO|NIMH|SODIUM|LIFEPO4]</code></td>
                   <td>
                     Cambia el perfil químico de la batería ajustando las curvas
                     de descarga y corte.
@@ -1494,8 +1501,8 @@
                   <td><span class="cmd-badge">STORM</span></td>
                   <td><code>STORM &lt;minutos&gt;</code></td>
                   <td>
-                    Apaga la radio LoRa durante los minutos especificados para
-                    recarga solar ante baja batería.
+                    Duerme el nodo entero de 1 a 1440 minutos, para ahorrar
+                    batería, y lo reinicia al terminar.
                   </td>
                 </tr>
                 <tr class="cmd-row">
@@ -1807,15 +1814,16 @@
                 </tr>
                 <tr class="cmd-row">
                   <td><span class="cmd-badge">/mc ADVERT</span></td>
-                  <td><code>/mc ADVERT [mins]</code></td>
+                  <td><code>/mc ADVERT [1-168|NOW]</code></td>
                   <td>
-                    Fuerza la emisión de un anuncio de identidad MeshCore
-                    firmado por el nodo.
+                    Cada cuántas horas anuncia el nodo su identidad MeshCore (12
+                    por defecto), o la anuncia ahora con <code>NOW</code>, como
+                    mucho una vez cada 10 minutos.
                   </td>
                 </tr>
                 <tr class="cmd-row">
                   <td><span class="cmd-badge">/mc RELAY</span></td>
-                  <td><code>/mc RELAY &lt;ON|OFF&gt;</code></td>
+                  <td><code>/mc RELAY &lt;AUTO|ON|OFF&gt;</code></td>
                   <td>
                     Activa o apaga la retransmisión de tramas MeshCore en
                     caliente sin reiniciar.
@@ -1853,11 +1861,12 @@
                 </tr>
                 <tr class="cmd-row">
                   <td><span class="cmd-badge">/mc HYBRID</span></td>
-                  <td><code>/mc HYBRID [ON|OFF]</code></td>
+                  <td><code>/mc HYBRID [ON|OFF|MC|MT]</code></td>
                   <td>
                     Activa o desactiva la palabra de sincronismo híbrida en
-                    SX126x y LR11x0. Solo en RAM: con OFF el nodo no oye
-                    MeshCore hasta reiniciar.
+                    SX126x, LR11x0 y LR2021. ON y OFF van solo en RAM: con OFF
+                    el nodo no oye MeshCore hasta reiniciar. MC y MT eligen la
+                    red preferente en LR11x0 y LR2021.
                   </td>
                 </tr>
                 <tr class="cmd-row">
@@ -1973,10 +1982,10 @@
                   <td>Listado de canales configurados y hashes de cifrado</td>
                 </tr>
                 <tr class="cmd-row">
-                  <td><code>CHEMISTRY</code></td>
+                  <td><code>CHEM</code></td>
                   <td>§13 Sensores</td>
                   <td>
-                    Selección de química de batería (LiFePO4, Li-Ion, LTO)
+                    Selección de química de batería (LiPo, NiMH, sodio, LiFePO4)
                   </td>
                 </tr>
                 <tr class="cmd-row">
@@ -2449,9 +2458,7 @@
                 <tr class="cmd-row">
                   <td><code>STORM</code></td>
                   <td>§13 Sensores</td>
-                  <td>
-                    Apagado temporal de radio para recuperación solar de batería
-                  </td>
+                  <td>Sueño temporal del nodo entero para ahorrar batería</td>
                 </tr>
                 <tr class="cmd-row">
                   <td><code>SYS</code></td>
