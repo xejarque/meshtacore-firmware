@@ -342,11 +342,14 @@ void drawRadarOverlay(OLEDDisplay *display, int16_t x, int16_t y)
     // -----------------------------------------------------------------------
     const meshtastic_NodeInfoLite *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
     meshtastic_PositionLite ourPos;
-    if (!ourNode || !nodeDB->copyNodePosition(ourNode->num, ourPos) || (ourPos.latitude_i == 0 && ourPos.longitude_i == 0)) {
+    // Without the position database no other node can be plotted: the constant lets the compiler drop the radar.
+    if (MESHTASTIC_EXCLUDE_POSITIONDB || !ourNode || !nodeDB->copyNodePosition(ourNode->num, ourPos) ||
+        (ourPos.latitude_i == 0 && ourPos.longitude_i == 0)) {
         graphics::drawCommonHeader(display, x, y, "Radar");
         display->setFont(FONT_SMALL);
         display->setTextAlignment(TEXT_ALIGN_CENTER);
-        display->drawString(x + sw / 2, y + sh / 2 - FONT_HEIGHT_SMALL / 2, "No GPS fix");
+        display->drawString(x + sw / 2, y + sh / 2 - FONT_HEIGHT_SMALL / 2,
+                            MESHTASTIC_EXCLUDE_POSITIONDB ? "No positions" : "No GPS fix");
         graphics::drawCommonFooter(display, x, y, false);
         return;
     }

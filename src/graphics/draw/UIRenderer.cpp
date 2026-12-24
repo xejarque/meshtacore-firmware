@@ -841,7 +841,8 @@ void UIRenderer::drawFavoriteNode(OLEDDisplay *display, OLEDDisplayUiState *stat
         const bool haveOurPos = ourNode && nodeDB->copyNodePosition(ourNode->num, ourPos);
         const bool hasOwnPositionFix = (ourNode && nodeDB->hasValidPosition(ourNode));
         const bool hasNodePositionFix = nodeDB->hasValidPosition(node);
-        const bool hasFix = hasOwnPositionFix && hasNodePositionFix && haveOurPos && haveNodePos;
+        const bool hasFix =
+            !MESHTASTIC_EXCLUDE_POSITIONDB && hasOwnPositionFix && hasNodePositionFix && haveOurPos && haveNodePos;
 
         if (favoriteViewIndex == 0) {
             // --- Long name (falls back to short) ---
@@ -1229,7 +1230,8 @@ void UIRenderer::drawFavoriteNode(OLEDDisplay *display, OLEDDisplayUiState *stat
     meshtastic_PositionLite ourPos;
     const bool haveNodePos = nodeDB->copyNodePosition(node->num, nodePos);
     const bool haveOurPos = ourNode && nodeDB->copyNodePosition(ourNode->num, ourPos);
-    if (nodeDB->hasValidPosition(ourNode) && nodeDB->hasValidPosition(node) && haveNodePos && haveOurPos) {
+    if (!MESHTASTIC_EXCLUDE_POSITIONDB && nodeDB->hasValidPosition(ourNode) && nodeDB->hasValidPosition(node) && haveNodePos &&
+        haveOurPos) {
         // Use shared meter conversion, then format display units with lightweight integer rounding.
         const float distanceMeters = GeoCoord::latLongToMeter(DegD(nodePos.latitude_i), DegD(nodePos.longitude_i),
                                                               DegD(ourPos.latitude_i), DegD(ourPos.longitude_i));
@@ -1319,7 +1321,7 @@ void UIRenderer::drawFavoriteNode(OLEDDisplay *display, OLEDDisplayUiState *stat
     const bool hasNodePositionFix = nodeDB->hasValidPosition(node);
     const char *statusLine1 = nullptr;
     const char *statusLine2 = nullptr;
-    if (hasOwnPositionFix && hasNodePositionFix && haveOurPos && haveNodePos) {
+    if (!MESHTASTIC_EXCLUDE_POSITIONDB && hasOwnPositionFix && hasNodePositionFix && haveOurPos && haveNodePos) {
         const auto &op = ourPos;
         showCompass = CompassRenderer::getHeadingRadians(DegD(op.latitude_i), DegD(op.longitude_i), myHeading);
         if (showCompass) {

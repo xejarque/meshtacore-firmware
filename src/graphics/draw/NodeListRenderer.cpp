@@ -422,7 +422,9 @@ void drawNodeDistance(OLEDDisplay *display, meshtastic_NodeInfoLite *node, int16
     meshtastic_PositionLite theirPos;
     const bool haveOurPos = ourNode && nodeDB->copyNodePosition(ourNode->num, ourPos);
     const bool haveTheirPos = nodeDB->copyNodePosition(node->num, theirPos);
-    if (nodeDB->hasValidPosition(ourNode) && nodeDB->hasValidPosition(node) && haveOurPos && haveTheirPos) {
+    // Without the position database there is no other position to compare with, so this is compiled out.
+    if (!MESHTASTIC_EXCLUDE_POSITIONDB && nodeDB->hasValidPosition(ourNode) && nodeDB->hasValidPosition(node) && haveOurPos &&
+        haveTheirPos) {
         double lat1 = ourPos.latitude_i * 1e-7;
         double lon1 = ourPos.longitude_i * 1e-7;
         double lat2 = theirPos.latitude_i * 1e-7;
@@ -936,7 +938,9 @@ void drawNodeListWithCompasses(OLEDDisplay *display, OLEDDisplayUiState *state, 
     float headingRadian = 0.0f;
     const auto *ourNode = nodeDB->getMeshNode(nodeDB->getNodeNum());
     meshtastic_PositionLite ourSelfPos;
-    if (!ourNode || !nodeDB->hasValidPosition(ourNode) || !nodeDB->copyNodePosition(ourNode->num, ourSelfPos)) {
+    // Without the position database there is no node to point at, so the arrows are compiled out.
+    if (MESHTASTIC_EXCLUDE_POSITIONDB || !ourNode || !nodeDB->hasValidPosition(ourNode) ||
+        !nodeDB->copyNodePosition(ourNode->num, ourSelfPos)) {
         drawNodeListScreen(display, state, x, y, "Bearings", drawEntryCompass, drawCompassUnknown, headingRadian, 0.0, 0.0);
         return;
     }
