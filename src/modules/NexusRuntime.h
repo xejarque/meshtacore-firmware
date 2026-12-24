@@ -132,11 +132,18 @@ inline void adoptKeys(uint8_t (&slots)[4][32], const uint8_t *const *keys, int n
 template <size_t Capacity> class ReplayRing
 {
   public:
-    bool check(uint32_t id)
+    bool contains(uint32_t id) const
     {
         for (size_t i = 0; i < count; ++i)
             if (ids[i] == id)
                 return true;
+        return false;
+    }
+    /// True if id was already there; records it otherwise.
+    bool check(uint32_t id)
+    {
+        if (contains(id))
+            return true;
         ids[next] = id;
         next = (next + 1) % Capacity;
         if (count < Capacity)
@@ -237,6 +244,9 @@ inline bool parseCron(const char *args, uint32_t now, uint8_t &mode, uint32_t &v
 
 inline bool dailyDue(uint32_t now, uint32_t secondsOfDay, uint32_t lastRun)
 {
+    // A run stamped more than a day ahead was made with a wrong clock: it must not hold the job back until that date.
+    if (lastRun > now && lastRun - now > 86400)
+        lastRun = 0;
     return now > 1700000000 && secondsOfDay < 86400 && now % 86400 >= secondsOfDay &&
            (lastRun == 0 || now / 86400 > lastRun / 86400);
 }

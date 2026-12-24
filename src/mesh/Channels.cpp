@@ -11,6 +11,7 @@
 #include "SafeFile.h"
 #include "concurrency/LockGuard.h"
 #include "configuration.h"
+#include "meshUtils.h"
 #include <SHA256.h>
 
 #include <assert.h>

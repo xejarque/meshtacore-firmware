@@ -742,6 +742,38 @@ static void formatDateTime(char *out, size_t outLen, const struct tm &t)
 
 // === BEGIN handleNexusCommand (from NexusModule.cpp:1651-8873) ===
 
+// Sets the node's names (nullptr keeps the short one), tells the mesh and stores them. False if flash refused them.
+static bool setOwnerNames(const char *shortName, const char *longName)
+{
+    if (shortName) {
+        snprintf(owner.short_name, sizeof(owner.short_name), "%s", shortName);
+        sanitizeUtf8(owner.short_name, sizeof(owner.short_name)); // a cut character would make the protobuf fail to encode
+    }
+    snprintf(owner.long_name, sizeof(owner.long_name), "%s", longName);
+    clampLongName(owner.long_name);
+    if (service)
+        service->reloadOwner();
+    return nodeDB->saveToDisk(SEGMENT_DEVICESTATE | SEGMENT_NODEDATABASE);
+}
+
+// Why this radio cannot take LoRa parameters for a band and bandwidth code, or nullptr when it can. Parameters the chip rejects
+// leave the radio unconfigured and the node deaf. The band comes from radioType, not from the configured region: a fresh
+// SX1280 (2.4 GHz only) at UNSET must take its only band, and an SX1262 stuck on LORA_24 must take the preset that recovers it.
+// SIM_RADIO/NO_RADIO (portduino / undetected) take both.
+static const char *loraParamsRefusal(bool band24, int bwCode)
+{
+    const bool only24 = radioType == SX1280_RADIO;
+    const bool cap24 = only24 || IS_ONE_OF(radioType, LR1121_RADIO, LR2021_RADIO, SIM_RADIO, NO_RADIO);
+    if (band24 && !cap24)
+        return "Cannot set 2.4GHz on this single-band radio.";
+    if (!band24 && only24)
+        return "Cannot set Sub-GHz on this single-band radio.";
+    // The LR11x0 low band has no 31.25 kHz (62.5/125/250/500 only).
+    if (bwCode == 31 && IS_ONE_OF(radioType, LR1110_RADIO, LR1120_RADIO, LR1121_RADIO))
+        return "BW 31.25 kHz is not supported on this radio.";
+    return nullptr;
+}
+
 // True when a reply starts with one of the three CHECKSIG prefixes. Each literal is compared in full.
 static bool isChecksigReplyText(const char *text) {
     return strncmp(text, "✅ " MTC_NAME " CHECKSIG", sizeof("✅ " MTC_NAME " CHECKSIG") - 1) == 0 ||
@@ -925,7 +957,7 @@ void NexusModule::handleNexusCommand(const meshtastic_MeshPacket &mp, const char
         while (*p == ' ') p++;
 
         if (foundTarget && *p != '\0') {
-            LOG_INFO("MTC: Command REDIRECT to %08x Ch %d: %s", (unsigned int)targetTo, (int)targetCh, p);
+            LOG_INFO("MTC: Command REDIRECT to %08x Ch %d: %.*s", (unsigned int)targetTo, (int)targetCh, (int)strcspn(p, " "), p);
             // Re-execute with overridden context
             // From the pool, not a local: the copy would sit under the whole redirected command.
             meshtastic_MeshPacket *mock = packetPool.allocCopy(mp, 0);
@@ -2657,7 +2689,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             } else if (lr2021->configureSideDetectors(sfs, count)) {
                 lr2021->setSideDetectors(sfs, count);
                 snprintf(replyMsg, sizeof(replyMsg),
-                         count ? MTC_NAME " LR2021_SF: stored and applied (n=%u)" : MTC_NAME " LR2021_SF: cleared and applied (single-SF RX)",
+                         count ? MTC_NAME " LR2021_SF: stored and applied (n=%u)" : MTC_NAME " LR2021_SF: cleared, single-SF RX after a reboot",
                          count);
             } else {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " LR2021_SF: chip rejected change; previous stored table retained");
@@ -2759,9 +2791,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Busy, try again.");
         } else {
             const bool saved = saveVault();
-            if (saved) saveMeshCoreSettings();
-            snprintf(replyMsg, sizeof(replyMsg),
-                     saved ? MTC_NAME ": Nexus vault saved and verified." : MTC_NAME ": SAVE failed. Previous vault preserved.");
+            const bool meshCoreSaved = saved && saveMeshCoreSettings();
+            snprintf(replyMsg, sizeof(replyMsg), "%s",
+                     !saved          ? MTC_NAME ": SAVE failed. Previous vault preserved."
+                     : meshCoreSaved ? MTC_NAME ": Nexus vault saved and verified."
+                                     : MTC_NAME ": Nexus vault saved, but the MeshCore settings or regions were NOT.");
         }
     }
     else if (isCommandWord(cmd, "LOAD") || strcasecmp(cmd, "BLOAD") == 0) {
@@ -3308,7 +3342,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         else if (strncasecmp(p, "GPS", 3) == 0) {
             pc.which_payload_variant = meshtastic_Config_position_tag;
             pc.payload_variant.position = config.position;
-            pc.payload_variant.position.gps_enabled = onOff;
+            pc.payload_variant.position.gps_mode = onOff ? meshtastic_Config_PositionConfig_GpsMode_ENABLED
+                                                         : meshtastic_Config_PositionConfig_GpsMode_DISABLED;
             if (!onOffOk) valid = false;
             setBase = true;
         }
@@ -3328,6 +3363,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     am.which_payload_variant = meshtastic_AdminMessage_set_fixed_position_tag;
                     am.set_fixed_position.latitude_i = (int32_t)(lat * 1e7);
                     am.set_fixed_position.longitude_i = (int32_t)(lon * 1e7);
+                    am.set_fixed_position.has_latitude_i = am.set_fixed_position.has_longitude_i = true;
+                    am.set_fixed_position.location_source = meshtastic_Position_LocSource_LOC_MANUAL;
                     am.set_fixed_position.time = getTime();
 
                     NEXUS_TAKE_SCRATCH(buffers, meshtastic_MeshPacket, dummyPacket, return commandScratchFailure()); dummyPacket = meshtastic_MeshPacket meshtastic_MeshPacket_init_default;
@@ -3787,17 +3824,18 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             } else {
                 size_t dlen = 0;
                 unsigned char buffer[32];
-                if (parseHexPsk(buffer, sizeof(buffer), &dlen, next) || nexus_base64_decode(buffer, sizeof(buffer), &dlen, next) == 0) {
+                if (decodeChannelKey(buffer, dlen, next)) {
                     memcpy(ch.settings.psk.bytes, buffer, dlen);
                     ch.settings.psk.size = dlen;
                     ch.index = idx;
                     channels.setChannel(ch);
                     channels.onConfigChanged();
-                    nodeDB->saveToDisk(SEGMENT_CHANNELS);
+                    const bool saved = nodeDB->saveToDisk(SEGMENT_CHANNELS);
                     if (service) service->configChanged.notifyObservers(nullptr);
-                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d PSK updated (%d bytes)", idx, (int)dlen);
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d PSK updated (%d bytes)%s", idx, (int)dlen,
+                             saved ? "" : ", but NOT saved: it is lost on reboot");
                 } else {
-                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Base64 or Hex PSK");
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid PSK (Base64 or hex, 1, 16 or 32 bytes)");
                 }
             }
         }
@@ -3807,14 +3845,22 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         const char *p = cmd + 6;
         while (*p == ' ') p++;
 
-        char name[16];
-        int i = 0;
-        while (*p && *p != ' ' && i < 15) name[i++] = *p++;
-        name[i] = '\0';
+        char name[sizeof(meshtastic_ChannelSettings::name)] = {0};
+        const size_t nameLen = strcspn(p, " ");
+        if (nameLen < sizeof(name))
+            memcpy(name, p, nameLen);
+        p += nameLen;
         while (*p == ' ') p++;
 
-        if (strlen(name) == 0) {
+        // Checked before anything changes: the channel must not be created with another name, or open for want of a key.
+        size_t dlen = 0;
+        unsigned char key[32];
+        if (nameLen == 0) {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Missing channel name");
+        } else if (nameLen >= sizeof(name)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Channel name too long (max %u bytes)", (unsigned)sizeof(name) - 1);
+        } else if (*p != '\0' && !decodeChannelKey(key, dlen, p)) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid PSK (Base64 or hex, 1, 16 or 32 bytes)");
         } else {
             int freeIdx = -1;
             for (int j = 0; j < (int)MAX_NUM_CHANNELS; j++) {
@@ -3835,12 +3881,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 strncpy(ch.settings.name, name, sizeof(ch.settings.name));
 
                 if (*p != '\0') {
-                    size_t dlen = 0;
-                    unsigned char buffer[32];
-                    if (parseHexPsk(buffer, sizeof(buffer), &dlen, p) || nexus_base64_decode(buffer, sizeof(buffer), &dlen, p) == 0) {
-                        memcpy(ch.settings.psk.bytes, buffer, dlen);
-                        ch.settings.psk.size = dlen;
-                    }
+                    memcpy(ch.settings.psk.bytes, key, dlen);
+                    ch.settings.psk.size = dlen;
                 } else {
                     // Default to alias 1 (Default PSK)
                     ch.settings.psk.bytes[0] = 1;
@@ -3849,9 +3891,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 
                 channels.setChannel(ch);
                 channels.onConfigChanged();
-                nodeDB->saveToDisk(SEGMENT_CHANNELS);
+                const bool saved = nodeDB->saveToDisk(SEGMENT_CHANNELS);
                 if (service) service->configChanged.notifyObservers(nullptr);
-                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Added Ch %d '%s'", freeIdx, name);
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Added Ch %d '%s'%s", freeIdx, name,
+                         saved ? "" : ", but NOT saved: it is lost on reboot");
             }
         }
     }
@@ -4567,6 +4610,19 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 // blocks below skip their work (which would clobber this
                 // unknown-bit message with their own snprintf), then fall
                 // through to the dispatcher tail at the end of the function.
+                securityReject = true;
+            }
+        }
+
+        // Once REQ_SIG is on, only signed commands enter through the channel. Whoever turns it on from there must prove their
+        // own commands pass, or a remote node is left with nobody able to configure it.
+        const bool turnsOnReqSig = turnOn && targetName && (strcmp(targetName, "REQ_SIG") == 0 || strcmp(targetName, "ALL") == 0);
+        if (turnsOnReqSig && !securityReject && !securityRequiresSignature() && !toPhoneOnly && !isDM && mp.from != 0 &&
+            mp.from != myNodeInfo.my_node_num) {
+            char sigLabel[8] = {0};
+            if (!verifyTrustedSignature(&mp, sigLabel, sizeof(sigLabel))) {
+                snprintf(replyMsg, sizeof(replyMsg),
+                         MTC_NAME " SECURITY: refused, this command is not signed by a trusted key: REQ_SIG would lock you out");
                 securityReject = true;
             }
         }
@@ -5400,34 +5456,9 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             if (!found) {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Unknown Preset '%s'", p);
             } else {
-                // Magnemite tweak at apply (R4, Jenny 2026-10-20): band capability comes
-                // from radioType, NOT the currently-configured region. Region is only a
-                // proxy and is wrong exactly where the guard matters: a fresh SX1280
-                // (2.4GHz-only) at UNSET would be refused Madrid24 — its only band — while
-                // an SX1262 stuck on LORA_24 would be refused the sub-GHz preset that would
-                // recover it. SIM_RADIO/NO_RADIO (portduino / undetected) pass both ways.
-                const bool cap24 = (radioType == SX1280_RADIO || radioType == LR1121_RADIO ||
-                                    radioType == LR2021_RADIO || radioType == SIM_RADIO ||
-                                    radioType == NO_RADIO);
-                const bool capSub = (radioType == RF95_RADIO || radioType == SX1262_RADIO ||
-                                     radioType == SX1268_RADIO || radioType == LLCC68_RADIO ||
-                                     radioType == LR1110_RADIO || radioType == LR1120_RADIO ||
-                                     radioType == LR1121_RADIO || radioType == LR2021_RADIO ||
-                                     radioType == STM32WLx_RADIO || radioType == SIM_RADIO ||
-                                     radioType == NO_RADIO);
-                const bool isTarget24 = (target.region == meshtastic_Config_LoRaConfig_RegionCode_LORA_24);
-                // Mini-1..8 are BW code 31 (31.25 kHz). The LR11x0 low-band register set has
-                // no 31.25 case (62.5/125/250/500 only), so RadioLib would reject the apply
-                // with INVALID_BANDWIDTH — block at the command layer instead (Jenny 2026-10-20).
-                const bool isMiniUnsupported = (target.bw == 31) &&
-                    (radioType == LR1110_RADIO || radioType == LR1120_RADIO || radioType == LR1121_RADIO);
-
-                if (isTarget24 && !cap24) {
-                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Cannot set 2.4GHz preset on this single-band radio.");
-                } else if (!isTarget24 && !capSub) {
-                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Cannot set Sub-GHz preset on this single-band radio.");
-                } else if (isMiniUnsupported) {
-                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Mini presets (BW 31.25 kHz) are not supported on this radio.");
+                const char *refusal = loraParamsRefusal(target.region == meshtastic_Config_LoRaConfig_RegionCode_LORA_24, target.bw);
+                if (refusal) {
+                    snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s", refusal);
                 } else {
                     memset(&pendingConfig, 0, sizeof(pendingConfig));
                     pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
@@ -5480,7 +5511,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             bwOk = (bw == 31 || bw == 62 || bw == 125 || bw == 250 || bw == 500);
         }
 
-        if (sfOk && crOk && bwOk && freqOk) {
+        const char *refusal = loraParamsRefusal(freq >= 2400.0f, bw);
+        if (sfOk && crOk && bwOk && freqOk && refusal) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s", refusal);
+        } else if (sfOk && crOk && bwOk && freqOk) {
             memset(&pendingConfig, 0, sizeof(pendingConfig));
             pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
             pendingConfig.payload_variant.lora = config.lora;
@@ -5812,7 +5846,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 
         if (!delNode) {
             // Fix: Only use getOrCreateMeshNode if 'force' is true (FFAV/FUNFAV/etc)
-            auto node = force ? nodeDB->getOrCreateMeshNode(targetNum) : nodeDB->getMeshNode(targetNum);
+            auto node = force && targetNum != 0 ? nodeDB->getOrCreateMeshNode(targetNum) : nodeDB->getMeshNode(targetNum);
 
             if (targetNum != 0 && node) {
                 if (setFav)
@@ -7511,10 +7545,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         if (*newName == '\0') {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - NAME <long_name>");
         } else {
-            memset(owner.long_name, 0, sizeof(owner.long_name));
-            strncpy(owner.long_name, newName, sizeof(owner.long_name) - 1);
-            nodeDB->pickNewNodeNum();
-            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Name set to '%s'. New NodeNum.", owner.long_name);
+            const bool saved = setOwnerNames(nullptr, newName);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Name set to '%s'%s", owner.long_name, saved ? "." : ", but NOT saved.");
         }
     }
     else if (strncasecmp(cmd, "OWNER ", 6) == 0) {
@@ -7523,16 +7555,13 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         const char *second = strchr(p, ' ');
         while (second && *second == ' ') second++;
         if (second && *second) {
-            char shortName[5] = {0};
-            size_t sLen = (size_t)(strchr(p, ' ') - p);
-            if (sLen > 4) sLen = 4;
+            char shortName[sizeof(owner.short_name)] = {0};
+            size_t sLen = strcspn(p, " ");
+            if (sLen >= sizeof(shortName)) sLen = sizeof(shortName) - 1;
             memcpy(shortName, p, sLen);
-            memset(owner.short_name, 0, sizeof(owner.short_name));
-            strncpy(owner.short_name, shortName, sizeof(owner.short_name) - 1);
-            memset(owner.long_name, 0, sizeof(owner.long_name));
-            strncpy(owner.long_name, second, sizeof(owner.long_name) - 1);
-            nodeDB->pickNewNodeNum();
-            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Owner updated to %s / %s. New NodeNum.", owner.short_name, owner.long_name);
+            const bool saved = setOwnerNames(shortName, second);
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Owner updated to %s / %s%s", owner.short_name, owner.long_name,
+                     saved ? "." : ", but NOT saved.");
         } else {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - OWNER <short> <long>");
         }

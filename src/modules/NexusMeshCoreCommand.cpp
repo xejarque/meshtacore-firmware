@@ -1963,10 +1963,9 @@ void NexusModule::handleMeshCorePingSend(const char *target, char *reply, size_t
     snprintf(reply, replyLen, MTC_NAME ": Unknown channel or contact '%s'", target);
 }
 
-void NexusModule::saveMeshCoreSettings()
+bool NexusModule::saveMeshCoreSettings()
 {
-    if (RadioLibInterface::instance)
-        RadioLibInterface::instance->saveMeshCoreConfig();
+    return !RadioLibInterface::instance || RadioLibInterface::instance->saveMeshCoreConfig();
 }
 
 void NexusModule::loadMeshCoreSettings()
@@ -2034,7 +2033,10 @@ void NexusModule::handleMeshCoreFavCommand(const char *, char *reply, size_t rep
     snprintf(reply, replyLen, MTC_NAME ": not in this build (MeshCore sniffer off)");
 }
 
-void NexusModule::saveMeshCoreSettings() {}
+bool NexusModule::saveMeshCoreSettings()
+{
+    return true;
+}
 
 void NexusModule::loadMeshCoreSettings() {}
 

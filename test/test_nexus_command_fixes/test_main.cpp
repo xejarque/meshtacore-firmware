@@ -13,16 +13,19 @@
 //   - The deferred jobs (NexusDeferredJobs.cpp): sends, BSAVE and macros wait for runOnce(), off the dispatcher's stack.
 //   - FIREWALL <section>, and the CORE_PORTNUMS_ONLY exemption of the Nexus channels.
 //   - CONVOLUTIONAL (LR2021): off until asked, and switching it on says who stops hearing this node.
+//   - Commands that left a node unreachable or changed: ADDCH, LORA, SECURITY REQ_SIG from the mesh, NAME, OWNER.
 //
 // Why it matters: the command line is often the only way into a remote node. A silent or wrong answer makes the operator
 // repeat or trust the wrong thing, a half-written key locks them out, and a WAKE rule that never fires leaves the node
 // asleep for good.
 //
 // Regressions guarded: each case names the behaviour before the fix, and fails when that code is put back.
+#include "Channels.h"
 #include "NodeDB.h"
 #include "PowerStatus.h"
 #include "Router.h"
 #include "TestUtil.h"
+#include "detect/LoRaRadioType.h"
 #include "support/NexusModuleTestShim.h"
 #include <string.h>
 #include <unity.h>
@@ -305,6 +308,65 @@ void test_convolutional_is_off_until_asked_and_warns_who_stops_hearing()
     router = nullptr;
 }
 
+int channelsInUse()
+{
+    int used = 0;
+    for (int i = 0; i < MAX_NUM_CHANNELS; i++)
+        used += channels.getByIndex(i).role != meshtastic_Channel_Role_DISABLED;
+    return used;
+}
+
+// A channel created with a cut name or without the key asked for looks right and talks to nobody, or to everybody.
+void test_addch_creates_nothing_from_a_bad_name_or_key()
+{
+    const int before = channelsInUse();
+    assertReplyHas("name too long", module->run("ADDCH twelve_bytes AQ=="));
+    assertReplyHas("Invalid PSK", module->run("ADDCH Mountain QUJD"));                 // three bytes
+    assertReplyHas("Invalid PSK", module->run("ADDCH Mountain 1PG7*iKywqP7u0sF5Iv2Rw==")); // a mistyped character
+    TEST_ASSERT_EQUAL_INT(before, channelsInUse());
+
+    assertReplyHas("Added", module->run("ADDCH elevenbytes 000102030405060708090a0b0c0d0e0f"));
+    TEST_ASSERT_EQUAL_INT(before + 1, channelsInUse());
+}
+
+void test_lora_refuses_what_the_chip_cannot_do()
+{
+    const LoRaRadioType previous = radioType;
+    radioType = SX1262_RADIO;
+    assertReplyHas("Cannot set 2.4GHz", module->run("LORA 7 800 5 2420"));
+    radioType = LR1110_RADIO;
+    assertReplyHas("31.25 kHz is not supported", module->run("LORA 7 31 5 869.5"));
+    radioType = SX1280_RADIO;
+    assertReplyHas("Cannot set Sub-GHz", module->run("LORA 7 125 5 869.5"));
+    radioType = previous;
+}
+
+// With REQ_SIG on, an operator whose commands are not signed by a trusted key can no longer turn it off.
+void test_req_sig_is_refused_to_a_remote_operator_who_does_not_sign()
+{
+    module->run("SECURITY RS OFF");
+    meshtastic_MeshPacket remote = NexusModuleTestShim::ownPhonePacket();
+    remote.from = 0x11223344;
+    remote.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    assertReplyHas("lock you out", module->runFromMesh("SECURITY RS ON", remote));
+    TEST_ASSERT_FALSE(module->securityRequiresSignature());
+
+    module->run("SECURITY RS ON");
+    TEST_ASSERT_TRUE(module->securityRequiresSignature());
+    module->run("SECURITY RS OFF");
+}
+
+// Regression guard: NAME picked a new node number and stored nothing.
+void test_name_keeps_the_node_number_and_whole_characters()
+{
+    const NodeNum before = myNodeInfo.my_node_num;
+    assertReplyHas("Name set to 'Cumbre'", module->run("NAME Cumbre"));
+    TEST_ASSERT_EQUAL_STRING("Cumbre", owner.long_name);
+    module->run("OWNER ñññ Cumbre"); // three two-byte letters do not fit in four bytes
+    TEST_ASSERT_EQUAL_STRING("ññ", owner.short_name);
+    TEST_ASSERT_EQUAL_HEX32(before, myNodeInfo.my_node_num);
+}
+
 } // namespace
 
 void setUp(void) {}
@@ -341,6 +403,10 @@ void setup()
     RUN_TEST(test_a_volt_rule_sends_before_the_node_can_go_to_sleep);
     RUN_TEST(test_a_nexus_channel_keeps_every_port_under_core_portnums_only);
     RUN_TEST(test_convolutional_is_off_until_asked_and_warns_who_stops_hearing);
+    RUN_TEST(test_addch_creates_nothing_from_a_bad_name_or_key);
+    RUN_TEST(test_lora_refuses_what_the_chip_cannot_do);
+    RUN_TEST(test_req_sig_is_refused_to_a_remote_operator_who_does_not_sign);
+    RUN_TEST(test_name_keeps_the_node_number_and_whole_characters);
     exit(UNITY_END());
 }
 

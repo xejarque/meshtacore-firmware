@@ -8,6 +8,7 @@
 #include "CryptoEngine.h"
 #include "Default.h"
 #include "FSCommon.h"
+#include "FixedPositionStore.h"
 #include "MeshRadio.h"
 #include "MeshService.h"
 #include "MessageStore.h"
@@ -849,6 +850,12 @@ NodeDB::NodeDB()
         if (copyNodePosition(getNodeNum(), fixedPos) && (fixedPos.latitude_i != 0 || fixedPos.longitude_i != 0)) {
             setLocalPosition(TypeConversions::ConvertToPosition(fixedPos));
             LOG_INFO("Restored fixed position to localPosition: lat=%d lon=%d", fixedPos.latitude_i, fixedPos.longitude_i);
+        } else {
+            meshtastic_Position stored;
+            if (FixedPositionStore::load(stored)) {
+                setLocalPosition(stored);
+                LOG_INFO("Restored the fixed position from %s", FixedPositionStore::FILE_NAME);
+            }
         }
     }
 
@@ -1271,6 +1278,11 @@ bool NodeDB::applyRequestedCleanInstall()
 #if HAS_NEXUS
     // factoryReset() re-applies the rescue copy, so drop it first or the previous settings come back.
     NexusRescue::clear();
+    {
+        concurrency::LockGuard g(spiLock);
+        if (FSCom.exists("/nexus.bin") && !FSCom.remove("/nexus.bin"))
+            LOG_ERROR("Clean install: can't remove the Nexus vault");
+    }
 #endif
     factoryReset(false); // keeps the PKI private key the loaded config still holds in RAM
     return true;
@@ -2265,9 +2277,11 @@ void NodeDB::clearLocalPosition()
 bool NodeDB::copyNodePosition(NodeNum n, meshtastic_PositionLite &out) const
 {
 #if MESHTASTIC_EXCLUDE_POSITIONDB
-    (void)n;
-    (void)out;
-    return false;
+    // No positions are stored, but our own is always known.
+    if (n != myNodeInfo.my_node_num || (localPosition.latitude_i == 0 && localPosition.longitude_i == 0))
+        return false;
+    out = TypeConversions::ConvertToPositionLite(localPosition);
+    return true;
 #else
     concurrency::LockGuard guard(&satelliteMutex);
     return copySatelliteEntry(nodePositions, n, out);
@@ -3891,9 +3905,23 @@ bool NodeDB::saveToDiskNoRetry(int saveWhat)
         config.has_bluetooth = true;
         config.has_security = true;
 
+#if HAS_NEXUS
+        // A frequency scan sweeps config.lora: store the user's settings, not the frequency being sampled.
+        const meshtastic_Config_LoRaConfig *settled =
+            meshtastic::nexusModule ? meshtastic::nexusModule->loraConfigDuringScan() : nullptr;
+        const meshtastic_Config_LoRaConfig scanning = config.lora;
+        if (settled)
+            config.lora = *settled;
+#endif
         success &= saveProto(configFileName, meshtastic_LocalConfig_size, &meshtastic_LocalConfig_msg, &config, true);
+#if HAS_NEXUS
+        if (settled)
+            config.lora = scanning;
+#endif
         if (success)
             refreshConfigBackup(); // keep a last known good copy next to the one just verified
+        if (!FixedPositionStore::sync(config.position.fixed_position, localPosition))
+            LOG_WARN("Could not store the fixed position");
     }
 
     if (saveWhat & SEGMENT_MODULECONFIG) {
@@ -4032,6 +4060,13 @@ bool NodeDB::saveToDisk(int saveWhat)
         else
             success = saveToDiskNoRetry(SEGMENT_CONFIG | SEGMENT_MODULECONFIG | SEGMENT_DEVICESTATE | SEGMENT_CHANNELS |
                                         SEGMENT_NODEDATABASE);
+#if HAS_NEXUS
+        if (success && meshtastic::nexusModule) {
+            const bool vaultSaved = meshtastic::nexusModule->saveVault();
+            if (!meshtastic::nexusModule->saveMeshCoreSettings() || !vaultSaved)
+                LOG_ERROR("Nexus or MeshCore settings not rewritten after the format");
+        }
+#endif
 
         RECORD_CRITICALERROR(success ? meshtastic_CriticalErrorCode_FLASH_CORRUPTION_RECOVERABLE
                                      : meshtastic_CriticalErrorCode_FLASH_CORRUPTION_UNRECOVERABLE);
