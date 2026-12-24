@@ -28,12 +28,10 @@
   function updateButtons(theme) {
     document.querySelectorAll(".theme-toggle-btn").forEach((btn) => {
       if (theme === "dark") {
-        btn.innerHTML =
-          '<span class="theme-icon">☀️</span> <span class="theme-label">Claro</span>';
+        btn.textContent = "Claro";
         btn.setAttribute("title", "Cambiar a Modo Claro");
       } else {
-        btn.innerHTML =
-          '<span class="theme-icon">🌙</span> <span class="theme-label">Oscuro</span>';
+        btn.textContent = "Oscuro";
         btn.setAttribute("title", "Cambiar a Modo Oscuro");
       }
     });
@@ -57,19 +55,4 @@
       btn.addEventListener("click", window.toggleTheme);
     });
   }
-})();
-
-// El menú "Más" se cierra al pulsar fuera de él o con la tecla Escape.
-(function () {
-  function closeMenus(except) {
-    document.querySelectorAll(".nav-more details[open]").forEach((d) => {
-      if (d !== except) d.removeAttribute("open");
-    });
-  }
-  document.addEventListener("click", (event) => {
-    closeMenus(event.target.closest(".nav-more details"));
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeMenus(null);
-  });
 })();

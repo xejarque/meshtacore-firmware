@@ -9,8 +9,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Meshtacore - Firmware Builder</title>
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
-    <link rel="stylesheet" href="styles.css?v=7" />
-    <link rel="stylesheet" href="flasher.css?v=7" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="flasher.css" />
     <script src="theme.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -28,73 +28,35 @@
   </head>
   <body>
     <!-- Top Navigation -->
-    <header class="site-nav">
-      <div class="nav-content">
-        <a href="index.html" class="brand-logo">
-          <img
-            src="logo.svg"
-            alt="Meshtacore Logo"
-            class="brand-logo-img"
-            width="28"
-            height="28"
-          />
-          <span>Meshtacore</span>
-          <span class="brand-badge">Dual-Mesh</span>
-        </a>
-        <nav>
-          <ul class="nav-links">
-            <li><a href="index.html">Inicio</a></li>
-            <li><a href="flasher.html">⚡ Instalar un archivo</a></li>
-            <li><a href="update.html">🔄 Instalar / Actualizar</a></li>
-            <li>
-              <a href="builder.html" class="active nav-cta-btn"
-                >🚀 Crear mi firmware</a
-              >
-            </li>
-            <li class="nav-more">
-              <details>
-                <summary>Más</summary>
-                <ul class="nav-more-list">
-                  <li><a href="docs/index.html">Ayuda y manuales</a></li>
-                  <li><a href="admin.html">Administrar por Bluetooth</a></li>
-                  <li>
-                    <a
-                      href="https://github.com/xejarque/meshtacore-firmware"
-                      target="_blank"
-                      rel="noopener"
-                      >GitHub</a
-                    >
-                  </li>
-                </ul>
-              </details>
-            </li>
-            <li>
-              <button
-                class="theme-toggle-btn"
-                type="button"
-                aria-label="Cambiar tema de color"
-              >
-                🌙 Oscuro
-              </button>
-            </li>
-          </ul>
-        </nav>
-      </div>
+    <header class="cab ancho">
+      <a class="marca" href="index.html"
+        ><img src="logo.svg" alt="" width="36" height="36" />Meshtacore</a
+      >
+      <nav aria-label="Principal">
+        <a href="index.html#comparativa">Frente a Meshtastic</a
+        ><a href="update.html">Instalar</a
+        ><a href="builder.html" aria-current="page">Crear a medida</a
+        ><a href="admin.html">Administrar</a><a href="docs/index.html">Manual</a
+        ><a href="https://github.com/xejarque/meshtacore-firmware">Código</a>
+      </nav>
+      <button
+        class="theme-toggle-btn"
+        type="button"
+        aria-label="Cambiar tema de color"
+      >
+        Oscuro
+      </button>
     </header>
 
-    <div class="app-container">
-      <header class="app-header">
-        <div class="logo-area">
-          <img src="logo.svg" alt="Meshtacore Logo" width="38" height="38" />
-          <h1>Meshtacore</h1>
-          <div class="badge">Builder</div>
-        </div>
-        <p class="subtitle">
-          Genera firmwares personalizados para tus nodos con configuración de
-          fábrica integrada en el binario. Inmune a <em>Factory Reset</em>: si
-          se reinicia, mantiene tus canales comunitarios, frecuencias y ajustes.
+    <div class="ancho">
+      <div class="cabecera">
+        <h1>Crear una versión a medida</h1>
+        <p>
+          Elige tu placa, tus canales y tus ajustes y te preparamos un firmware
+          que ya los lleva dentro. Se conservan aunque restaures el nodo de
+          fábrica.
         </p>
-      </header>
+      </div>
 
       <main class="main-content">
         <form id="builderForm" onsubmit="return false;">
@@ -102,7 +64,7 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">1</span>
-              <h2>Dispositivo & Placa Objetivo</h2>
+              <h2>Placa y tipo de nodo</h2>
             </div>
             <div class="card-body">
               <!-- Selector de Perfil / Tipo de Nodo -->
@@ -114,7 +76,7 @@
                     margin-bottom: 6px;
                     display: block;
                   "
-                  >🎯 Perfil / Tipo de Nodo</label
+                  >Perfil / Tipo de Nodo</label
                 >
                 <div class="preset-selector-grid">
                   <label class="preset-card active" id="presetCompanionLabel">
@@ -126,7 +88,6 @@
                       checked
                     />
                     <div class="preset-content">
-                      <div class="preset-icon">📱</div>
                       <div class="preset-details">
                         <strong>Companion</strong>
                         <small
@@ -145,7 +106,6 @@
                       value="client_base"
                     />
                     <div class="preset-content">
-                      <div class="preset-icon">🏙️</div>
                       <div class="preset-details">
                         <strong>Client Base</strong>
                         <small
@@ -164,7 +124,6 @@
                       value="solar_repeater"
                     />
                     <div class="preset-content">
-                      <div class="preset-icon">🏔️</div>
                       <div class="preset-details">
                         <strong>Router</strong>
                         <small
@@ -183,7 +142,7 @@
               <div id="solarRepeaterOptions" class="solar-options-box mb-3">
                 <div class="solar-options-header">
                   <span class="badge badge-solar"
-                    >⚙️ Ajustes de ahorro de RAM y Flash</span
+                    >Ajustes de ahorro de RAM y Flash</span
                   >
                 </div>
 
@@ -191,15 +150,15 @@
                   <!-- Pregunta GPS -->
                   <div class="form-group">
                     <label for="solarIncludeGps"
-                      >🛰️ ¿Incluir soporte para GPS físico?</label
+                      >¿Incluir soporte para GPS físico?</label
                     >
                     <select id="solarIncludeGps" class="form-control">
                       <option value="no" selected>
-                        ❌ No (Recomendado: Ahorra RAM/Flash con
+                        No (Recomendado: Ahorra RAM/Flash con
                         -DMESHTASTIC_EXCLUDE_GPS=1)
                       </option>
                       <option value="yes">
-                        📡 Sí (Mantener driver para antena/módulo GPS físico)
+                        Sí (Mantener driver para antena/módulo GPS físico)
                       </option>
                     </select>
                     <small class="helper-text"
@@ -211,16 +170,14 @@
 
                   <!-- Pregunta Radio Driver -->
                   <div class="form-group">
-                    <label for="solarRadioDriver"
-                      >📻 Driver de Radio LoRa</label
-                    >
+                    <label for="solarRadioDriver">Driver de Radio LoRa</label>
                     <select id="solarRadioDriver" class="form-control">
                       <option value="sx1262" selected>
-                        ⚡ Solo SX1262 (Recomendado para Ebyte E22 / HT-RA62 /
+                        Solo SX1262 (Recomendado para Ebyte E22 / HT-RA62 /
                         Heltec)
                       </option>
                       <option value="all">
-                        🌐 Multi-Driver (Autodetección completa de varios chips)
+                        Multi-Driver (Autodetección completa de varios chips)
                       </option>
                     </select>
                     <small class="helper-text"
@@ -504,7 +461,7 @@
               <!-- Ajustes Avanzados de Comportamiento -->
               <details class="collapsible mt-3">
                 <summary>
-                  ⚙️ Ajustes Avanzados de Comportamiento (Retransmisión,
+                  Ajustes Avanzados de Comportamiento (Retransmisión,
                   Intervalos, PIN BLE)
                 </summary>
                 <div class="grid-2 mt-2">
@@ -516,14 +473,14 @@
                       id="muteNoticeRebroadcast"
                       style="
                         display: none;
-                        color: #f59e0b;
+                        color: var(--accent-amber);
                         font-size: 0.78rem;
                         margin-bottom: 0.35rem;
                         font-weight: 500;
                       "
                     >
-                      ⚠️ Forzado a NONE: el rol CLIENT_MUTE no retransmite
-                      ningún paquete.
+                      Forzado a NONE: el rol CLIENT_MUTE no retransmite ningún
+                      paquete.
                     </div>
                     <select id="rebroadcastMode" class="form-control">
                       <option value="ALL" selected>
@@ -634,7 +591,7 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">2</span>
-              <h2>Identidad del Nodo</h2>
+              <h2>Nombre del nodo</h2>
             </div>
             <div class="card-body">
               <div class="grid-2">
@@ -654,7 +611,7 @@
                       class="btn btn-secondary"
                       title="Generar nuevo código aleatorio"
                     >
-                      🎲 Aleatorio
+                      Aleatorio
                     </button>
                   </div>
                   <small class="helper-text">Hasta 24 bytes UTF-8.</small>
@@ -674,7 +631,7 @@
                 </div>
               </div>
               <div class="info-alert mt-2">
-                💡 Si dejas ambos campos vacíos, el firmware generará el nombre
+                Si dejas ambos campos vacíos, el firmware generará el nombre
                 único automáticamente basado en los últimos dígitos de la MAC
                 física del nodo (ej. <code>Meshtacore 1B4F</code> /
                 <code>1B4F</code>).
@@ -686,11 +643,11 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">3</span>
-              <h2>MeshCore & Nexus (Motor Híbrido)</h2>
+              <h2>MeshCore y Nexus</h2>
             </div>
             <div class="card-body">
               <div class="info-alert">
-                ⚡ <strong>Motor MeshCore & Nexus: Siempre Activo</strong><br />
+                <strong>Motor MeshCore & Nexus: Siempre Activo</strong><br />
                 El sniffer de tramas MeshCore, el repetidor transparente
                 híbrido, los comandos <code>/mc</code> y el SyncWord híbrido
                 (<code>0x14B4</code>) forman parte integral del firmware
@@ -704,14 +661,14 @@
                     id="muteNoticeMeshcoreRelay"
                     style="
                       display: none;
-                      color: #f59e0b;
+                      color: var(--accent-amber);
                       font-size: 0.78rem;
                       margin-bottom: 0.35rem;
                       font-weight: 500;
                     "
                   >
-                    ⚠️ Forzado a OFF: el rol CLIENT_MUTE no retransmite tráfico
-                    de terceros.
+                    Forzado a OFF: el rol CLIENT_MUTE no retransmite tráfico de
+                    terceros.
                   </div>
                   <select id="meshcoreRelayMode" class="form-control">
                     <option value="AUTO" selected>
@@ -751,13 +708,13 @@
                     id="muteNoticeBaseTexts"
                     style="
                       display: none;
-                      color: #f59e0b;
+                      color: var(--accent-amber);
                       font-size: 0.78rem;
                       margin: 0.25rem 0;
                       font-weight: 500;
                     "
                   >
-                    ⚠️ Desactivado: no disponible con rol CLIENT_MUTE (el nodo
+                    Desactivado: no disponible con rol CLIENT_MUTE (el nodo
                     silencia retransmisiones).
                   </div>
                   <p>
@@ -880,7 +837,7 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">4</span>
-              <h2>Radio LoRa & Canales Editables</h2>
+              <h2>Radio y canales</h2>
             </div>
             <div class="card-body">
               <div class="grid-2">
@@ -907,7 +864,7 @@
                       class="btn btn-outline btn-sm"
                       style="padding: 2px 8px; font-size: 0.75rem"
                     >
-                      ⚙️ Modificar parámetros
+                      Modificar parámetros
                     </button>
                   </div>
                   <select id="loraPreset" class="form-control">
@@ -916,8 +873,8 @@
                       Recomendado España
                     </option>
                     <option value="custom">
-                      ⚙️ Perfil LoRa Personalizado (Definir Frecuencia, BW, SF,
-                      CR, Potencia...)
+                      Perfil LoRa Personalizado (Definir Frecuencia, BW, SF, CR,
+                      Potencia...)
                     </option>
                     <option value="modem_preset_long_fast">
                       LongFast (Estándar Meshtastic)
@@ -938,7 +895,7 @@
                 class="subcard subcard-lora mt-3 hidden"
               >
                 <div class="subcard-header flex-between">
-                  <strong>⚙️ Parámetros de Radio LoRa Personalizados</strong>
+                  <strong>Parámetros de Radio LoRa Personalizados</strong>
                   <span class="badge-mini">Modo Personalizado</span>
                 </div>
                 <p class="helper-text mb-2">
@@ -1102,7 +1059,7 @@
                       id="btnResetChannels"
                       class="btn btn-sm btn-secondary"
                     >
-                      🔄 Valores Recomendados
+                      Valores Recomendados
                     </button>
                     <button
                       type="button"
@@ -1142,7 +1099,7 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">5</span>
-              <h2>Conexión MQTT Comunitaria</h2>
+              <h2>MQTT</h2>
             </div>
             <div class="card-body">
               <div class="toggle-row">
@@ -1164,13 +1121,13 @@
                 id="mqttNoNetworkNotice"
                 style="
                   display: none;
-                  color: #f59e0b;
+                  color: var(--accent-amber);
                   font-size: 0.78rem;
                   margin-top: 0.35rem;
                   font-weight: 500;
                 "
               >
-                ⚠️ Esta placa no tiene red propia (WiFi/Ethernet): el MQTT solo
+                Esta placa no tiene red propia (WiFi/Ethernet): el MQTT solo
                 funciona con «Proxy MQTT vía teléfono» activado.
               </div>
 
@@ -1253,7 +1210,7 @@
           <section class="card">
             <div class="card-header">
               <span class="step-num">6</span>
-              <h2>Posición Geográfica, Zona Horaria & Mapa</h2>
+              <h2>Posición y zona horaria</h2>
             </div>
             <div class="card-body">
               <div class="form-group">
@@ -1287,14 +1244,14 @@
                     id="btnGeolocate"
                     class="btn btn-primary btn-sm"
                   >
-                    📍 Detectar mi ubicación actual
+                    Detectar mi ubicación actual
                   </button>
                   <button
                     type="button"
                     id="btnClearLocation"
                     class="btn btn-secondary btn-sm"
                   >
-                    🗑 Limpiar
+                    Limpiar
                   </button>
                 </div>
               </div>
@@ -1341,8 +1298,8 @@
               <!-- Zona Horaria (Auto-detectada automáticamente) -->
               <div class="subcard subcard-tz mt-3">
                 <div class="subcard-header flex-between">
-                  <strong>🕒 Zona Horaria (Fecha & Hora local del Nodo)</strong>
-                  <span id="tzBadge" class="badge-mini">🌍 Auto-detectada</span>
+                  <strong>Zona Horaria (Fecha & Hora local del Nodo)</strong>
+                  <span id="tzBadge" class="badge-mini">Auto-detectada</span>
                 </div>
                 <div class="form-group mt-2">
                   <div class="input-with-button">
@@ -1358,7 +1315,7 @@
                       class="btn btn-secondary btn-sm"
                       title="Horario Peninsular y Balear (CET)"
                     >
-                      📍 Península
+                      Península
                     </button>
                     <button
                       type="button"
@@ -1366,7 +1323,7 @@
                       class="btn btn-secondary btn-sm"
                       title="Horario Islas Canarias (WET)"
                     >
-                      🌴 Canarias
+                      Canarias
                     </button>
                     <button
                       type="button"
@@ -1374,7 +1331,7 @@
                       class="btn btn-secondary btn-sm"
                       title="Tiempo Universal Coordinado (UTC)"
                     >
-                      🌐 UTC
+                      UTC
                     </button>
                   </div>
                   <small class="helper-text" id="tzHelper">
@@ -1406,13 +1363,13 @@
                 id="wifiNoNetworkNotice"
                 style="
                   display: none;
-                  color: #f59e0b;
+                  color: var(--accent-amber);
                   font-size: 0.78rem;
                   margin-top: 0.35rem;
                   font-weight: 500;
                 "
               >
-                ⚠️ Esta placa no tiene WiFi: la red local no está disponible en
+                Esta placa no tiene WiFi: la red local no está disponible en
                 este modelo.
               </div>
 
@@ -1442,15 +1399,15 @@
           <!-- Card 7: Lanzar Compilación -->
           <section class="card action-card">
             <div class="card-header">
-              <span class="step-num">🚀</span>
-              <h2>Generar Firmware</h2>
+              <span class="step-num">7</span>
+              <h2>Generar el firmware</h2>
             </div>
             <div class="card-body">
               <!-- Live userPrefs.jsonc preview (estilo lazynoda builder) -->
               <details class="json-preview mb-3">
                 <summary>
-                  👁️ Previsualizar configuración userPrefs.jsonc generada en
-                  tiempo real
+                  Previsualizar configuración userPrefs.jsonc generada en tiempo
+                  real
                 </summary>
                 <textarea
                   id="prefsJsonPreview"
@@ -1462,7 +1419,7 @@
 
               <div class="actions-grid mt-3">
                 <div class="action-box">
-                  <h3>🚀 Pedir mi firmware</h3>
+                  <h3>Pedir mi firmware</h3>
                   <div class="badge-mini mb-2" style="display: inline-block">
                     Recomendado
                   </div>
@@ -1501,7 +1458,7 @@
                       font-weight: 700;
                     "
                   >
-                    🚀 Pedir mi firmware
+                    Pedir mi firmware
                   </button>
                   <div id="issueStatus" class="status-msg hidden mt-2"></div>
                 </div>
@@ -1524,7 +1481,7 @@
                       id="btnDownloadJson"
                       class="btn btn-secondary"
                     >
-                      💾 Descargar userPrefs.jsonc
+                      Descargar userPrefs.jsonc
                     </button>
                     <button
                       type="button"
@@ -1537,7 +1494,7 @@
 
                   <details class="collapsible mt-3">
                     <summary>
-                      🔑 Disparo directo vía GitHub Token (Colaboradores)
+                      Disparo directo vía GitHub Token (Colaboradores)
                     </summary>
                     <div class="form-group mt-2">
                       <input
@@ -1556,7 +1513,7 @@
                       id="btnDispatch"
                       class="btn btn-sm btn-outline mt-2"
                     >
-                      ⚡ Disparar vía API REST
+                      Disparar vía API REST
                     </button>
                     <div
                       id="dispatchStatus"
@@ -1570,8 +1527,8 @@
 
           <section class="card" id="flasherCard">
             <div class="card-header">
-              <span class="step-num">⚡</span>
-              <h2>Flashear por USB</h2>
+              <span class="step-num">8</span>
+              <h2>Instalar por USB</h2>
             </div>
             <div class="card-body">
               <p>
@@ -1597,7 +1554,7 @@
                   class="btn btn-primary"
                   id="btnPickFlasherFile"
                 >
-                  📂 Elegir archivo de firmware
+                  Elegir archivo de firmware
                 </button>
                 <input
                   type="file"
@@ -1614,11 +1571,22 @@
           </section>
         </form>
       </main>
-
-      <footer class="app-footer">
-        <p>Meshtacore • Firmware comunitario para Meshtastic & MeshCore.</p>
-      </footer>
     </div>
+    <footer class="pie ancho">
+      <p>
+        <a href="index.html">Portada</a>, <a href="docs/index.html">manual</a>,
+        <a href="decrypt.html">descifrador de paquetes</a>,
+        <a href="https://github.com/xejarque/meshtacore-firmware/releases"
+          >versiones publicadas</a
+        >. Licencia GPL-3.0, con partes AGPL-3.0 y MIT detalladas en el
+        repositorio.
+      </p>
+      <p>
+        Meshtastic® is a registered trademark of Meshtastic LLC. Meshtacore es
+        un proyecto independiente: ni Meshtastic ni MeshCore lo avalan ni están
+        afiliados a él.
+      </p>
+    </footer>
 
     <!-- Leaflet JS -->
     <script

@@ -9,64 +9,42 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Meshtacore - Administración del nodo por Bluetooth</title>
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
-    <link rel="stylesheet" href="landing.css?v=7" />
+    <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="admin.css" />
     <script src="theme.js"></script>
   </head>
   <body>
-    <header class="site-nav">
-      <div class="nav-content">
-        <a href="index.html" class="brand-logo">
-          <img src="logo.svg" alt="Meshtacore" width="28" height="28" />
-          <span>Meshtacore</span>
-          <span class="brand-badge">Admin</span>
-        </a>
-        <nav>
-          <ul class="nav-links">
-            <li><a href="index.html">Inicio</a></li>
-            <li><a href="flasher.html">⚡ Instalar un archivo</a></li>
-            <li><a href="update.html">🔄 Instalar / Actualizar</a></li>
-            <li>
-              <a href="builder.html" class="nav-cta-btn"
-                >🚀 Crear mi firmware</a
-              >
-            </li>
-            <li class="nav-more">
-              <details>
-                <summary>Más</summary>
-                <ul class="nav-more-list">
-                  <li><a href="docs/index.html">Ayuda y manuales</a></li>
-                  <li>
-                    <a href="admin.html" class="active"
-                      >Administrar por Bluetooth</a
-                    >
-                  </li>
-                  <li>
-                    <a
-                      href="https://github.com/xejarque/meshtacore-firmware"
-                      target="_blank"
-                      rel="noopener"
-                      >GitHub</a
-                    >
-                  </li>
-                </ul>
-              </details>
-            </li>
-            <li>
-              <button
-                class="theme-toggle-btn"
-                type="button"
-                aria-label="Cambiar tema de color"
-              >
-                🌙 Oscuro
-              </button>
-            </li>
-          </ul>
-        </nav>
-      </div>
+    <header class="cab ancho">
+      <a class="marca" href="index.html"
+        ><img src="logo.svg" alt="" width="36" height="36" />Meshtacore</a
+      >
+      <nav aria-label="Principal">
+        <a href="index.html#comparativa">Frente a Meshtastic</a
+        ><a href="update.html">Instalar</a
+        ><a href="builder.html">Crear a medida</a
+        ><a href="admin.html" aria-current="page">Administrar</a
+        ><a href="docs/index.html">Manual</a
+        ><a href="https://github.com/xejarque/meshtacore-firmware">Código</a>
+      </nav>
+      <button
+        class="theme-toggle-btn"
+        type="button"
+        aria-label="Cambiar tema de color"
+      >
+        Oscuro
+      </button>
     </header>
 
-    <main class="admin">
+    <main class="admin ancho">
+      <div class="cabecera">
+        <h1>Administrar el nodo</h1>
+        <p>
+          Mira cómo está tu nodo y cambia sus ajustes por Bluetooth, sin
+          instalar nada. Necesitas Chrome o Edge, en el ordenador o en Android,
+          y el nodo emparejado. Las órdenes se ejecutan en el propio nodo con
+          <code>/mtcl</code>: no salen por radio.
+        </p>
+      </div>
       <section class="bar">
         <button id="connect" class="run">Conectar por Bluetooth</button>
         <button id="disconnect" class="when-connected">Desconectar</button>
@@ -83,11 +61,6 @@
           respuestas reales.</span
         >
       </section>
-      <p class="muted">
-        Requiere Chrome o Edge (escritorio o Android) con el Bluetooth del nodo
-        activo y emparejado. Los comandos se ejecutan en local con
-        <code>/mtcl</code>: no salen por radio.
-      </p>
 
       <nav class="tabs" role="tablist">
         <button role="tab" id="tab-panel" aria-selected="true" data-tab="panel">
@@ -159,6 +132,21 @@
         </section>
       </div>
     </main>
+    <footer class="pie ancho">
+      <p>
+        <a href="index.html">Portada</a>, <a href="docs/index.html">manual</a>,
+        <a href="decrypt.html">descifrador de paquetes</a>,
+        <a href="https://github.com/xejarque/meshtacore-firmware/releases"
+          >versiones publicadas</a
+        >. Licencia GPL-3.0, con partes AGPL-3.0 y MIT detalladas en el
+        repositorio.
+      </p>
+      <p>
+        Meshtastic® is a registered trademark of Meshtastic LLC. Meshtacore es
+        un proyecto independiente: ni Meshtastic ni MeshCore lo avalan ni están
+        afiliados a él.
+      </p>
+    </footer>
     <script src="vendor/qrcode.js"></script>
     <script type="module" src="admin.js"></script>
   </body>

@@ -1,7 +1,6 @@
 {
   "id": "03",
   "title": "Cortafuegos",
-  "icon": "🛡️",
   "intro": "El cortafuegos de Nexus decide qué paquetes ignora tu nodo: no los reenvía, no los entrega a la app y no los apunta en la lista de nodos. Todo está apagado por defecto. Los favoritos se saltan el cortafuegos (salvo que lo cambies con «Favoritos exentos»). Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {

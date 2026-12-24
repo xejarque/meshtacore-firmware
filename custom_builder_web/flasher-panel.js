@@ -60,7 +60,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
   const section = h(
     "section",
     { class: "flasher" },
-    h("h3", { class: "flasher-title" }, "⚡ Flashear por USB"),
+    h("h3", { class: "flasher-title" }, "Instalar por USB"),
     h(
       "div",
       {
@@ -102,7 +102,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
    * ready, the board must change mode, the flash is done) it pops up instead of hiding in the panel.
    * An action's `run` fires inside the click, so the browser still lets it open the port picker.
    */
-  function showStep({ icon, title, steps = [], note = "", extra, actions }) {
+  function showStep({ title, steps = [], note = "", extra, actions }) {
     const buttons = actions.map(({ label, primary = false, run }) =>
       h(
         "button",
@@ -118,7 +118,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       ),
     );
     modal.replaceChildren(
-      h("div", { class: "flasher-modal-icon", "aria-hidden": "true" }, icon),
       h("h3", {}, title),
       ...(steps.length
         ? [
@@ -224,7 +223,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
         class: "btn btn-primary btn-sm",
         onclick: () => flashBoard(button, erase.checked),
       },
-      "🔌 Conectar placa y flashear",
+      "Conectar placa y flashear",
     );
     ui.actions.replaceChildren(
       button,
@@ -242,7 +241,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       resolved.extraImages?.length ? "" : "error",
     );
     showStep({
-      icon: "🔌",
       title: "Firmware listo para flashear",
       steps: [
         "Conecta la placa al ordenador con un cable USB que transmita datos.",
@@ -258,7 +256,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       actions: [
         { label: "Más tarde" },
         {
-          label: "🔌 Conectar y flashear",
+          label: "Conectar y flashear",
           primary: true,
           run: () => flashBoard(button, erase.checked),
         },
@@ -319,7 +317,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
         withLoader ? "success" : "error",
       );
       showStep({
-        icon: withLoader ? "✅" : "⚠️",
         title: withLoader
           ? "¡Firmware instalado!"
           : "Firmware instalado, sin OTA Loader",
@@ -378,7 +375,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
 
     function showPortStep() {
       showStep({
-        icon: "🔌",
         title: "Ahora elige el puerto del bootloader",
         steps: [
           "Pulsa «Flashear». Se abrirá el selector de puertos del navegador.",
@@ -388,7 +384,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
         actions: [
           { label: "Más tarde" },
           {
-            label: "⚡ Flashear",
+            label: "Flashear",
             primary: true,
             run: () => flashNrfBoard(flash),
           },
@@ -397,7 +393,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
     }
 
     showStep({
-      icon: "🔄",
       title: "Pon la placa en modo bootloader",
       steps: [
         "Con la placa conectada por USB, pulsa «Reiniciar en modo bootloader» y elige su puerto actual.",
@@ -407,7 +402,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       actions: [
         { label: "Ya está en bootloader", run: showPortStep },
         {
-          label: "🔄 Reiniciar en modo bootloader",
+          label: "Reiniciar en modo bootloader",
           primary: true,
           run: () => rebootToBootloader(reboot, showPortStep),
         },
@@ -478,7 +473,6 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
         "success",
       );
       showStep({
-        icon: "✅",
         title: "¡Firmware instalado!",
         steps: [
           "La placa sale del bootloader y arranca sola con el firmware nuevo: puede tardar unos segundos.",

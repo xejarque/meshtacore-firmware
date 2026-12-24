@@ -9,18 +9,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Meshtacore - Descifrar firmware</title>
     <link rel="icon" type="image/svg+xml" href="logo.svg" />
-    <link rel="stylesheet" href="styles.css?v=7" />
+    <link rel="stylesheet" href="styles.css" />
     <script src="theme.js"></script>
     <style>
-      /* styles.css?v=7 has no status classes: define what this page needs. */
+      /* styles.css has no status classes: define what this page needs. */
       .dl-panel {
-        text-align: center;
-        padding: 2rem 1rem;
-      }
-      .dl-icon {
-        font-size: 3.5rem;
-        line-height: 1;
-        margin-bottom: 0.75rem;
+        padding: 1.5rem 0;
       }
       .dl-title {
         font-size: 1.4rem;
@@ -35,21 +29,21 @@
       .dl-steps {
         text-align: left;
         max-width: 28rem;
-        margin: 1rem auto;
+        margin: 1rem 0;
         padding-left: 1.4rem;
       }
       .dl-panel.is-success {
-        border-left: 6px solid var(--accent, #1a7f37);
+        border-top: 3px solid var(--accent);
       }
       .dl-panel.is-error {
-        border-left: 6px solid #cf222e;
+        border-top: 3px solid var(--bad);
       }
       .spinner {
         width: 3rem;
         height: 3rem;
-        margin: 0 auto 1rem;
-        border: 4px solid rgba(128, 128, 128, 0.25);
-        border-top-color: var(--accent, #1a7f37);
+        margin: 0 0 1rem;
+        border: 4px solid var(--raya);
+        border-top-color: var(--accent);
         border-radius: 50%;
         animation: spin 0.9s linear infinite;
       }
@@ -63,68 +57,39 @@
         font-weight: 600;
       }
       .inline-status.is-success {
-        color: var(--accent, #1a7f37);
+        color: var(--accent);
       }
       .inline-status.is-error {
-        color: #cf222e;
+        color: var(--bad);
       }
     </style>
   </head>
   <body>
-    <header class="site-nav">
-      <div class="nav-content">
-        <a href="index.html" class="brand-logo">
-          <img
-            src="logo.svg"
-            alt="Meshtacore Logo"
-            class="brand-logo-img"
-            width="28"
-            height="28"
-          />
-          <span>Meshtacore</span>
-        </a>
-        <nav>
-          <ul class="nav-links">
-            <li><a href="index.html">Inicio</a></li>
-            <li><a href="flasher.html">⚡ Instalar un archivo</a></li>
-            <li><a href="update.html">🔄 Instalar / Actualizar</a></li>
-            <li>
-              <a href="builder.html" class="nav-cta-btn"
-                >🚀 Crear mi firmware</a
-              >
-            </li>
-            <li class="nav-more">
-              <details>
-                <summary>Más</summary>
-                <ul class="nav-more-list">
-                  <li><a href="docs/index.html">Ayuda y manuales</a></li>
-                  <li><a href="admin.html">Administrar por Bluetooth</a></li>
-                  <li>
-                    <a
-                      href="https://github.com/xejarque/meshtacore-firmware"
-                      target="_blank"
-                      rel="noopener"
-                      >GitHub</a
-                    >
-                  </li>
-                </ul>
-              </details>
-            </li>
-            <li>
-              <button
-                class="theme-toggle-btn"
-                type="button"
-                aria-label="Cambiar tema de color"
-              >
-                🌙 Oscuro
-              </button>
-            </li>
-          </ul>
-        </nav>
-      </div>
+    <header class="cab ancho">
+      <a class="marca" href="index.html"
+        ><img src="logo.svg" alt="" width="36" height="36" />Meshtacore</a
+      >
+      <nav aria-label="Principal">
+        <a href="index.html#comparativa">Frente a Meshtastic</a
+        ><a href="update.html">Instalar</a
+        ><a href="builder.html" aria-current="page">Crear a medida</a
+        ><a href="admin.html">Administrar</a><a href="docs/index.html">Manual</a
+        ><a href="https://github.com/xejarque/meshtacore-firmware">Código</a>
+      </nav>
+      <button
+        class="theme-toggle-btn"
+        type="button"
+        aria-label="Cambiar tema de color"
+      >
+        Oscuro
+      </button>
     </header>
 
-    <main style="max-width: 640px; margin: 2rem auto; padding: 0 1rem">
+    <main class="ancho flasher-page">
+      <div class="cabecera">
+        <h1>Descifrar un firmware</h1>
+        <p>Abre el paquete cifrado que generó tu compilación a medida.</p>
+      </div>
       <!-- One-step mode (?f=...): a single, unmistakable status panel -->
       <div id="autoCard" class="card hidden" aria-live="polite">
         <div class="card-body dl-panel" id="autoPanel"></div>
@@ -132,7 +97,7 @@
 
       <!-- Manual mode: only shown without ?f= or when the automatic download failed -->
       <div id="manualCard" class="card">
-        <div class="card-header"><h2>🔓 Descifrar firmware</h2></div>
+        <div class="card-header"><h2>El archivo</h2></div>
         <div class="card-body">
           <p>
             Tu firmware lleva claves y contraseñas, por eso se publica
@@ -155,7 +120,7 @@
 
       <div class="card mt-3">
         <div class="card-header">
-          <h3>🔑 Copia de seguridad de la clave</h3>
+          <h2>Copia de seguridad de la clave</h2>
         </div>
         <div class="card-body">
           <p>
@@ -183,6 +148,21 @@
         </div>
       </div>
     </main>
+    <footer class="pie ancho">
+      <p>
+        <a href="index.html">Portada</a>, <a href="docs/index.html">manual</a>,
+        <a href="decrypt.html">descifrador de paquetes</a>,
+        <a href="https://github.com/xejarque/meshtacore-firmware/releases"
+          >versiones publicadas</a
+        >. Licencia GPL-3.0, con partes AGPL-3.0 y MIT detalladas en el
+        repositorio.
+      </p>
+      <p>
+        Meshtastic® is a registered trademark of Meshtastic LLC. Meshtacore es
+        un proyecto independiente: ni Meshtastic ni MeshCore lo avalan ni están
+        afiliados a él.
+      </p>
+    </footer>
 
     <script src="crypto.js"></script>
     <script>
@@ -249,15 +229,14 @@
       }
 
       function showSuccess(zipBytes, zipName) {
-        document.title = `✅ Firmware descargado`;
+        document.title = `Firmware descargado`;
         setPanel(
           "success",
-          `<div class="dl-icon">✅</div>
-           <p class="dl-title">¡Listo! Tu firmware se ha descargado</p>
+          `<p class="dl-title">¡Listo! Tu firmware se ha descargado</p>
            <code class="dl-file">${escapeHtml(zipName)}</code>
            <p>Búscalo en la carpeta de <strong>Descargas</strong> de tu navegador.</p>
            <ol class="dl-steps">
-             <li>Abre el <a href="flasher.html">Flasher</a> (Chrome o Edge de escritorio) y elige el <code>.zip</code> tal cual, sin descomprimirlo. También escribe el OTA Loader, necesario para actualizar por Bluetooth.</li>
+             <li>Abre el <a href="flasher.html">instalador de archivos</a> (Chrome o Edge de escritorio) y elige el <code>.zip</code> tal cual, sin descomprimirlo. También escribe el OTA Loader, necesario para actualizar por Bluetooth.</li>
              <li>Si tu placa es nRF52 puedes, en vez de eso, descomprimir y copiar el <code>.uf2</code> a la unidad que aparece al pulsar dos veces RESET.</li>
            </ol>
            <button id="btnAgain" type="button" class="btn btn-outline btn-sm">
@@ -270,11 +249,10 @@
       }
 
       function showFailure(message) {
-        document.title = `❌ ${BASE_TITLE}`;
+        document.title = `${BASE_TITLE}`;
         setPanel(
           "error",
-          `<div class="dl-icon">❌</div>
-           <p class="dl-title">No se pudo completar</p>
+          `<p class="dl-title">No se pudo completar</p>
            <p>${escapeHtml(message)}</p>
            <p>Puedes probar con el archivo descargado a mano, más abajo.</p>`,
         );
@@ -332,7 +310,7 @@
           inlineStatus(
             status,
             "success",
-            `✅ Listo: «${zipName}» descargado en tu carpeta de Descargas. Descomprímelo y flashea tu nodo.`,
+            `Listo: «${zipName}» descargado en tu carpeta de Descargas. Descomprímelo y flashea tu nodo.`,
           );
         } catch (err) {
           inlineStatus(status, "error", DECRYPT_ERROR);
@@ -350,7 +328,7 @@
         inlineStatus(
           byId("keyStatus"),
           "success",
-          "✅ Clave exportada (meshtacore-build-key.json). Guárdala en un lugar seguro.",
+          "Clave exportada (meshtacore-build-key.json). Guárdala en un lugar seguro.",
         );
       });
 
@@ -372,7 +350,7 @@
             return;
           }
           await BuildCrypto.importUserKeys(await e.target.files[0].text());
-          inlineStatus(status, "success", "✅ Clave importada.");
+          inlineStatus(status, "success", "Clave importada.");
         } catch (err) {
           inlineStatus(
             status,
