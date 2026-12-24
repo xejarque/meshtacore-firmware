@@ -20,7 +20,7 @@ def compiled_strings(prefs: dict) -> list:
     body = "".join(f"dump({key});" for key in prefs)
     source = (
         "#include <stdio.h>\n"
-        "static void dump(const char *s){for(;*s;s++)printf(\"%02x\",(unsigned char)*s);puts(\"\");}\n"
+        'static void dump(const char *s){for(;*s;s++)printf("%02x",(unsigned char)*s);puts("");}\n'
         f"int main(void){{{body}return 0;}}\n"
     )
     with tempfile.TemporaryDirectory() as tmp:
