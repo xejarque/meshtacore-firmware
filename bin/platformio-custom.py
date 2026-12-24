@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Dict
 
 from readprops import readProps
+from userprefs import header_name, is_raw, parse_jsonc, render_header
 
 Import("env")
 platform = env.PioPlatform()
@@ -367,9 +368,9 @@ except subprocess.CalledProcessError:
 # An env may point custom_userprefs_file at another jsonc (relative to the project), so the native tests do not
 # inherit the factory values of userPrefs.jsonc.
 jsonLoc = join(env["PROJECT_DIR"], env.GetProjectOption("custom_userprefs_file", "userPrefs.jsonc"))
-with open(jsonLoc) as f:
-    jsonStr = re.sub("//.*","", f.read(), flags=re.MULTILINE)
-    userPrefs = json.loads(jsonStr)
+with open(jsonLoc, encoding="utf-8") as f:
+    # The file the web page offers for download marks the keys to leave out with null.
+    userPrefs = {k: str(v) for k, v in parse_jsonc(f.read()).items() if v is not None}
 
 # Channels::initDefaultChannel() applies a configured index as a whole, so resolve per-field
 # optionality here: any field the vendor left out gets the value that function would have kept.
@@ -395,22 +396,21 @@ for i in range(MAX_NUM_CHANNELS):
         for field, default in CHANNEL_FIELD_DEFAULTS.items():
             userPrefs.setdefault(prefix + field, default)
 
-pref_flags = []
-# Pre-process the userPrefs
-for pref in userPrefs:
-    if userPrefs[pref].startswith("{"):
-        pref_flags.append("-D" + pref + "=" + userPrefs[pref])
-    elif userPrefs[pref].lstrip("-").replace(".", "").isdigit():
-        pref_flags.append("-D" + pref + "=" + userPrefs[pref])
-    elif re.fullmatch(r"0[xX][0-9a-fA-F]+", userPrefs[pref]):
-        pref_flags.append("-D" + pref + "=" + userPrefs[pref])
-    elif userPrefs[pref] == "true" or userPrefs[pref] == "false":
-        pref_flags.append("-D" + pref + "=" + userPrefs[pref])
-    elif userPrefs[pref].startswith("meshtastic_"):
-        pref_flags.append("-D" + pref + "=" + userPrefs[pref])
-    # If the value is a string, we need to wrap it in quotes
-    else:
-        pref_flags.append("-D" + pref + "=" + env.StringifyMacro(userPrefs[pref]) + "")
+# The values may come from a public build request: they go in a header, never on the command line (see userprefs.py).
+try:
+    prefs_header = render_header(userPrefs)
+except ValueError as e:
+    sys.exit(f"userPrefs.jsonc: {e}")
+prefs_header_path = join(env.subst("$BUILD_DIR"), header_name(prefs_header))
+os.makedirs(env.subst("$BUILD_DIR"), exist_ok=True)
+with open(prefs_header_path, "w", encoding="utf-8") as f:
+    f.write(prefs_header)
+
+# Only for the build id: the text these prefs had as -D flags, so the ids of earlier releases still match.
+pref_flags = [
+    f"-D{pref}={value if is_raw(pref, value) else env.StringifyMacro(value)}" for pref, value in userPrefs.items()
+]
+
 
 def build_fingerprint(pioenv, defines, prefs):
     """Short id of what was compiled in: the env, the project's -D flags and the userPrefs, without what changes
@@ -472,11 +472,15 @@ flags = [
         "-DAPP_REPO=" + repo_owner,
         "-DBUILD_EPOCH=" + str(build_epoch),
         "-DMTC_BUILD_ID=" + env.StringifyMacro(build_id),
-    ] + pref_flags
+        "-include",
+        prefs_header_path,
+    ]
 
 print("Using flags:")
 for flag in flags:
     print(flag)
+# Names only: these logs are public and the values hold passwords and coordinates.
+print("userPrefs: " + " ".join(userPrefs))
 
 projenv.Append(
     CCFLAGS=flags,

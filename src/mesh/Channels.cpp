@@ -201,6 +201,7 @@ void Channels::initDefaultChannel(ChannelIndex chIndex)
         memcpy(channelSettings.psk.bytes, userprefsPsk, sizeof(userprefsPsk));                                                   \
         channelSettings.psk.size = sizeof(userprefsPsk);                                                                         \
         strncpy(channelSettings.name, (const char *)USERPREFS_CHANNEL_##n##_NAME, sizeof(channelSettings.name) - 1);             \
+        sanitizeUtf8(channelSettings.name, sizeof(channelSettings.name));                                                        \
         channelSettings.module_settings.position_precision = USERPREFS_CHANNEL_##n##_PRECISION;                                  \
         channelSettings.module_settings.is_muted = USERPREFS_CHANNEL_##n##_IS_MUTED;                                             \
         channelSettings.uplink_enabled = USERPREFS_CHANNEL_##n##_UPLINK_ENABLED;                                                 \

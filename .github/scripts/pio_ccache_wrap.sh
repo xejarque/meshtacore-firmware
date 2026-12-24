@@ -109,6 +109,13 @@ for bin_dir in "${packages_dir}"/toolchain-*/bin; do
 if [ -n "\${MB_CCACHE_ACTIVE:-}" ]; then
   exec "${real_dir}/${name}" "\$@"
 fi
+# The caches of a public repo can be read from any pull request: a file built with somebody's userPrefs (channel keys,
+# passwords) must not be stored. Those are the ones that include the header bin/platformio-custom.py writes.
+if [ -n "\${MB_CCACHE_SKIP_USERPREFS:-}" ]; then
+  case "\$*" in
+    */userprefs_*.h*) exec "${real_dir}/${name}" "\$@" ;;
+  esac
+fi
 MB_CCACHE_ACTIVE=1 CCACHE_COMPILERCHECK='string:${id}' exec "${ccache_bin}" "${real_dir}/${name}" "\$@"
 EOF
     chmod 755 "${tmp}"

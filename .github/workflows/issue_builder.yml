@@ -4,10 +4,10 @@ on:
   issues:
     types: [opened, reopened, labeled]
 
+# Anyone can open an issue. The job that compiles the request has a read-only token; the ones that publish and comment
+# never run anything that comes from the request.
 permissions:
-  contents: write
-  issues: write
-  actions: read
+  contents: read
 
 # Un solo build por issue: etiquetar o reabrir mientras compila no lanza otra compilación encima.
 concurrency:
@@ -15,25 +15,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-from-issue:
-    name: Build Custom Firmware from Issue
+  accept:
+    name: Accept Request
     if: (contains(github.event.issue.title, '[Build Request]') || contains(github.event.issue.body, 'meshtacore-build-config')) && !contains(fromJSON('["build-completed","build-in-progress","build-failed","rate-limited"]'), github.event.label.name) && !contains(github.event.issue.labels.*.name, 'build-completed') && !contains(github.event.issue.labels.*.name, 'build-in-progress') && !contains(github.event.issue.labels.*.name, 'rate-limited')
     runs-on: ubuntu-24.04
+    permissions:
+      issues: write
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      limit_exceeded: ${{ steps.rate-limit.outputs.limit_exceeded }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Setup Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
       - name: Check Rate Limit (Max 6 builds/user per 24 hours)
         id: rate-limit
         env:
@@ -71,9 +63,35 @@ jobs:
 
           <sub>Seguimiento técnico (opcional): [Ver ejecución]($RUN_URL)</sub>"
 
+  build:
+    name: Build Custom Firmware from Issue
+    needs: accept
+    if: needs.accept.outputs.limit_exceeded == 'false'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      valid: ${{ steps.parse-step.outputs.valid }}
+      error_message: ${{ steps.parse-step.outputs.error_message }}
+      target: ${{ steps.parse-step.outputs.target }}
+      owner_long_name: ${{ steps.parse-step.outputs.owner_long_name }}
+      owner_short_name: ${{ steps.parse-step.outputs.owner_short_name }}
+      arch: ${{ steps.arch-step.outputs.arch }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
       - name: Parse Issue Configuration
         id: parse-step
-        if: steps.rate-limit.outputs.limit_exceeded != 'true'
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
           BUILD_PRIVATE_KEY: ${{ secrets.BUILD_PRIVATE_KEY }}
@@ -81,24 +99,8 @@ jobs:
           pip install --quiet cryptography
           python3 .github/scripts/parse_issue_build.py
 
-      - name: Handle Invalid Configuration
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid != 'true'
-        env:
-          MSG: ${{ steps.parse-step.outputs.error_message }}
-        run: |
-          ISSUE_NUM="${{ github.event.issue.number }}"
-          REPO="${{ github.repository }}"
-          gh issue comment "$ISSUE_NUM" --repo "$REPO" --body "❌ **No hemos podido preparar tu firmware.** Hay un dato de la solicitud que no es correcto:
-
-          > $MSG
-
-          Vuelve a la [página para crear tu firmware](https://xejarque.github.io/meshtacore-firmware/builder.html), revisa ese dato y envía la solicitud de nuevo."
-          gh issue edit "$ISSUE_NUM" --repo "$REPO" --add-label "build-failed" || true
-          gh issue close "$ISSUE_NUM" --repo "$REPO" --reason "not planned"
-          exit 1
-
       - name: Install PlatformIO and Dependencies
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           pip install -U "platformio==6.2.0"
           mkdir -p "$HOME/.platformio/packages"
@@ -112,7 +114,7 @@ jobs:
 
       - name: Resolve Architecture
         id: arch-step
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         env:
           TARGET: ${{ steps.parse-step.outputs.target }}
         run: |
@@ -126,8 +128,9 @@ jobs:
           echo "Target '$TARGET' pertenece a la arquitectura: $ARCH"
 
       - name: Cache PlatformIO packages
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
-        uses: actions/cache@v4
+        if: steps.parse-step.outputs.valid == 'true'
+        # Restore only: a build with somebody else's input never writes the packages other builds use.
+        uses: actions/cache/restore@v4
         with:
           path: ~/.platformio
           key: pio620-py312-${{ runner.os }}-${{ steps.arch-step.outputs.arch }}-${{ hashFiles('platformio.ini') }}
@@ -135,7 +138,7 @@ jobs:
             pio620-py312-${{ runner.os }}-${{ steps.arch-step.outputs.arch }}-
 
       - name: Guard against gutted tool-scons cache
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           TS="$HOME/.platformio/packages/tool-scons"
           if [ -d "$TS" ] && ! find "$TS" -name FortranCommon.py -print -quit | grep -q .; then
@@ -146,7 +149,7 @@ jobs:
           fi
 
       - name: Lock PlatformIO and ESP32 penv to 6.2.0
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           mkdir -p "$HOME/.platformio/packages"
           echo '{"last_version": "6.2.0", "last_check": {"platformio_upgrade": 2147483647, "prune_system": 2147483647}}' > "$HOME/.platformio/appstate.json"
@@ -166,7 +169,7 @@ jobs:
           fi
 
       - name: Generate tailored userPrefs.jsonc
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           python3 .github/scripts/generate_custom_userprefs.py \
             --file userPrefs.jsonc \
@@ -174,14 +177,13 @@ jobs:
             --custom-userprefs-json "$(cat requested_userprefs.json)"
 
       - name: Setup ccache
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         env:
           TARGET: ${{ steps.parse-step.outputs.target }}
         run: |
           # The toolchain compilers are replaced by a ccache wrapper (.github/scripts/pio_ccache_wrap.sh), which
           # works on ESP32 too (a CC/CXX prefix breaks ESP-IDF). The toolchain has to be on disk first.
-          # userPrefs -D flags only reach src/: direct mode misses those files and falls back to the preprocessor
-          # mode, so framework, libs and most of src/ still hit.
+          # MB_CCACHE_SKIP_USERPREFS keeps src/ (built with the requester's keys) out of the cache.
           command -v ccache >/dev/null || sudo apt-get install -y -qq ccache
           pio pkg install -e "$TARGET"
           bash .github/scripts/pio_ccache_wrap.sh
@@ -189,25 +191,26 @@ jobs:
             echo "CCACHE_DIR=$HOME/.ccache"
             echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
             echo "CCACHE_MAXSIZE=600M"
+            echo "MB_CCACHE_SKIP_USERPREFS=1"
           } >> "$GITHUB_ENV"
 
       - name: Restore ccache
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-${{ github.run_id }}
+          key: ccache2-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-${{ github.run_id }}
           restore-keys: |
-            ccache-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-
+            ccache2-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-
 
       - name: Reset ccache counters
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         # The restored cache carries the counters of every earlier run; zero them so "ccache stats" below
         # counts only this build and the save threshold means what it says.
         run: ccache -z
 
       - name: Compile Custom Firmware
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         env:
           PLATFORMIO_BUILD_FLAGS: "-DHAS_NEXUS=1 -DAPP_REPO=\\\"meshtacore-firmware\\\" ${{ steps.parse-step.outputs.extra_build_flags }}"
           PIP_BREAK_SYSTEM_PACKAGES: "1"
@@ -230,7 +233,7 @@ jobs:
 
       - name: ccache stats
         id: ccache-stats
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           ccache -s || true
           MISSES="$(ccache --print-stats 2>/dev/null | awk -F'\t' '$1=="cache_miss"{print $2}')"
@@ -243,14 +246,14 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-${{ github.run_id }}
+          key: ccache2-${{ steps.arch-step.outputs.arch }}-${{ steps.parse-step.outputs.target }}-${{ github.run_id }}
 
       - name: Add OTA Loader to the bundle
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: bash .github/scripts/fetch_ota_loader.sh "${{ steps.arch-step.outputs.arch }}"
 
       - name: Prepare Release Bundle
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         env:
           TARGET: ${{ steps.parse-step.outputs.target }}
           RAW_SHORT_NAME: ${{ steps.parse-step.outputs.owner_short_name }}
@@ -303,7 +306,7 @@ jobs:
           cd ..
 
       - name: Encrypt Bundle for the Requester
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         run: |
           # The firmware embeds PSKs/passwords and releases/artifacts are public: only the
           # browser that created the request holds the key able to open the bundle.
@@ -312,23 +315,45 @@ jobs:
           echo "ZIP_NAME=$ZIP_NAME.enc" >> "$GITHUB_ENV"
 
       - name: Upload Firmware to Artifacts
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
+        if: steps.parse-step.outputs.valid == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_NAME }}
           retention-days: 30
 
+  publish:
+    name: Publish and Notify
+    needs: build
+    if: needs.build.outputs.valid == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Download the encrypted bundle
+        uses: actions/download-artifact@v4
+        with:
+          path: bundle
+          merge-multiple: true
+
       - name: Publish to Releases and Notify in Issue
-        if: steps.rate-limit.outputs.limit_exceeded != 'true' && steps.parse-step.outputs.valid == 'true'
         env:
-          TARGET: ${{ steps.parse-step.outputs.target }}
-          LONG_NAME: ${{ steps.parse-step.outputs.owner_long_name }}
-          SHORT_NAME: ${{ steps.parse-step.outputs.owner_short_name }}
+          TARGET: ${{ needs.build.outputs.target || 'tu placa' }}
+          ARCH: ${{ needs.build.outputs.arch }}
+          LONG_NAME: ${{ needs.build.outputs.owner_long_name }}
+          SHORT_NAME: ${{ needs.build.outputs.owner_short_name }}
         run: |
           ISSUE_NUM="${{ github.event.issue.number }}"
           REPO="${{ github.repository }}"
-          ARCH="${{ steps.arch-step.outputs.arch }}"
+          # The name comes from the file: a job output that contains a masked value is dropped by the runner.
+          ZIP_NAME="$(basename "$(ls bundle/*.zip.enc | head -n 1)")"
+          cd bundle
+          # The names go in a public comment: no backticks to break out of the code span.
+          LONG_NAME="$(printf '%s' "$LONG_NAME" | tr -d '`')"
+          SHORT_NAME="$(printf '%s' "$SHORT_NAME" | tr -d '`')"
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
           # Create rolling custom-builds release if missing
@@ -406,8 +431,33 @@ jobs:
           gh issue edit "$ISSUE_NUM" --repo "$REPO" --remove-label "build-in-progress" --add-label "build-completed" || true
           gh issue close "$ISSUE_NUM" --repo "$REPO"
 
+  notify-failure:
+    name: Notify Failure
+    needs: [accept, build, publish]
+    if: always() && needs.accept.outputs.limit_exceeded == 'false' && needs.publish.result != 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Handle Invalid Configuration
+        if: needs.build.outputs.valid == 'false'
+        env:
+          MSG: ${{ needs.build.outputs.error_message }}
+        run: |
+          ISSUE_NUM="${{ github.event.issue.number }}"
+          REPO="${{ github.repository }}"
+          gh issue comment "$ISSUE_NUM" --repo "$REPO" --body "❌ **No hemos podido preparar tu firmware.** Hay un dato de la solicitud que no es correcto:
+
+          > $MSG
+
+          Vuelve a la [página para crear tu firmware](https://xejarque.github.io/meshtacore-firmware/builder.html), revisa ese dato y envía la solicitud de nuevo."
+          gh issue edit "$ISSUE_NUM" --repo "$REPO" --remove-label "build-in-progress" --add-label "build-failed" || true
+          gh issue close "$ISSUE_NUM" --repo "$REPO" --reason "not planned"
+
       - name: Notify Failure in Issue
-        if: failure() && steps.rate-limit.outputs.limit_exceeded != 'true'
+        if: needs.build.outputs.valid != 'false'
         run: |
           ISSUE_NUM="${{ github.event.issue.number }}"
           REPO="${{ github.repository }}"

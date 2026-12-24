@@ -2580,7 +2580,7 @@ void NodeDB::installDefaultDeviceState()
     // Set default owner name
     pickNewNodeNum(); // based on macaddr now
 #ifdef USERPREFS_CONFIG_OWNER_LONG_NAME
-    snprintf(owner.long_name, sizeof(owner.long_name), (const char *)USERPREFS_CONFIG_OWNER_LONG_NAME);
+    snprintf(owner.long_name, sizeof(owner.long_name), "%s", (const char *)USERPREFS_CONFIG_OWNER_LONG_NAME);
 #else
     snprintf(owner.long_name, sizeof(owner.long_name), "Meshtacore %04x", getNodeNum() & 0x0ffff);
 #endif
@@ -2588,7 +2588,8 @@ void NodeDB::installDefaultDeviceState()
     clampLongName(owner.long_name); // vendor userprefs may exceed the local cap
 
 #ifdef USERPREFS_CONFIG_OWNER_SHORT_NAME
-    snprintf(owner.short_name, sizeof(owner.short_name), (const char *)USERPREFS_CONFIG_OWNER_SHORT_NAME);
+    snprintf(owner.short_name, sizeof(owner.short_name), "%s", (const char *)USERPREFS_CONFIG_OWNER_SHORT_NAME);
+    sanitizeUtf8(owner.short_name, sizeof(owner.short_name)); // a cut character would make the protobuf fail to encode
 #else
     snprintf(owner.short_name, sizeof(owner.short_name), "%04x", getNodeNum() & 0x0ffff);
 #endif

@@ -9,17 +9,29 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+from userprefs import STRING_KEY, parse_jsonc, utf8_cut  # noqa: E402
+
 
 def load_userprefs(path: Path) -> dict:
     if not path.exists():
         return {}
     with open(path, "r", encoding="utf-8") as f:
-        clean = re.sub(r"//.*", "", f.read(), flags=re.MULTILINE)
-        return json.loads(clean)
+        return parse_jsonc(f.read())
 
 
-def b64_to_c_array(b64_str: str) -> str:
-    raw = base64.b64decode(b64_str.strip())
+def key32_to_c_array(text: str) -> str:
+    """C byte array for a 32-byte public key given as 64 hex digits or Base64. ValueError for anything else."""
+    text = text.strip()
+    if text[:2].lower() == "0x":
+        text = text[2:]
+    # 64 hex digits are also valid Base64 (48 junk bytes): hex wins.
+    if HEX_ONLY.fullmatch(text) and len(text) == 64:
+        raw = bytes.fromhex(text)
+    else:
+        raw = base64.b64decode(text, validate=True)
+    if len(raw) != 32:
+        raise ValueError(f"key is {len(raw)} bytes, expected 32")
     return "{ " + ", ".join(f"0x{b:02x}" for b in raw) + " }"
 
 
@@ -82,6 +94,7 @@ def sanitize_custom_prefs(extra: dict) -> list:
             del extra[key]
         elif (
             value is not None
+            and not STRING_KEY.fullmatch(str(key))
             and str(value).startswith("{")
             and not BYTE_ARRAY.fullmatch(str(value))
         ):
@@ -102,6 +115,12 @@ def router_role_warning(prefs: dict):
         )
     return None
 
+
+NAME_BYTE_LIMITS = {
+    "USERPREFS_CONFIG_OWNER_LONG_NAME": 24,
+    "USERPREFS_CONFIG_OWNER_SHORT_NAME": 4,
+    **{f"USERPREFS_CHANNEL_{i}_NAME": 11 for i in range(8)},
+}
 
 DEFAULT_MANIFEST = (
     Path(__file__).resolve().parents[2] / "custom_builder_web" / "options.manifest.json"
@@ -167,7 +186,9 @@ def drop_invalid_manifest_options(prefs: dict, manifest_path: Path) -> list:
             continue
         error = option_value_error(opt, str(prefs[key]))
         if error:
-            dropped.append(f"{key}={prefs[key]!r} dropped: {error}")
+            # The log is public: no value for keys.
+            shown = "" if opt["type"] == "key" else f"={prefs[key]!r}"
+            dropped.append(f"{key}{shown} dropped: {error}")
             del prefs[key]
         elif opt["type"] == "bool":
             # The firmware build needs the C++ literal: a JSON true arrives as "True".
@@ -311,12 +332,12 @@ def main():
     # If set to empty or containing *RANDOM*, leave unset so firmware uses its
     # native unique hardware MAC based name: "Meshtacore <hex>" and "<hex>"
     if args.owner_long_name and "*RANDOM*" not in args.owner_long_name.upper():
-        prefs["USERPREFS_CONFIG_OWNER_LONG_NAME"] = args.owner_long_name[:24]
+        prefs["USERPREFS_CONFIG_OWNER_LONG_NAME"] = utf8_cut(args.owner_long_name, 24)
     else:
         prefs.pop("USERPREFS_CONFIG_OWNER_LONG_NAME", None)
 
     if args.owner_short_name and "*RANDOM*" not in args.owner_short_name.upper():
-        prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"] = args.owner_short_name[:4]
+        prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"] = utf8_cut(args.owner_short_name, 4)
     else:
         prefs.pop("USERPREFS_CONFIG_OWNER_SHORT_NAME", None)
 
@@ -386,9 +407,9 @@ def main():
             )
         else:
             try:
-                prefs["NEXUS_MASTER_KEY_1"] = b64_to_c_array(args.nexus_master_key)
-            except Exception:
-                pass
+                prefs["NEXUS_MASTER_KEY_1"] = key32_to_c_array(args.nexus_master_key)
+            except ValueError as e:
+                sys.exit(f"::error::Invalid Nexus master key ({e})")
     else:
         prefs.pop("NEXUS_MASTER_KEY_1", None)
 
@@ -497,7 +518,7 @@ def main():
         count = min(len(active), 8)
         prefs["USERPREFS_CHANNELS_TO_WRITE"] = str(count)
         for i, ch in enumerate(active[:8]):
-            prefs[f"USERPREFS_CHANNEL_{i}_NAME"] = str(ch.get("name", ""))[:11]
+            prefs[f"USERPREFS_CHANNEL_{i}_NAME"] = utf8_cut(str(ch.get("name", "")), 11)
             try:
                 prefs[f"USERPREFS_CHANNEL_{i}_PSK"] = format_psk(
                     str(ch.get("psk", "AQ=="))
@@ -621,10 +642,10 @@ def main():
     # Admin Key
     if args.admin_key:
         try:
-            prefs["USERPREFS_USE_ADMIN_KEY_0"] = b64_to_c_array(args.admin_key)
+            prefs["USERPREFS_USE_ADMIN_KEY_0"] = key32_to_c_array(args.admin_key)
             prefs["USERPREFS_CONFIG_SECURITY_IS_MANAGED"] = "true"
-        except Exception as e:
-            print(f"Warning: could not parse admin_key as Base64: {e}", file=sys.stderr)
+        except ValueError as e:
+            sys.exit(f"::error::Invalid admin key ({e})")
 
     # Direct custom_userprefs_json merge
     if args.custom_userprefs_json:
@@ -638,10 +659,14 @@ def main():
                         prefs.pop(k, None)
                     else:
                         prefs[k] = str(v)
-        except Exception as e:
-            print(
-                f"Warning: could not merge custom_userprefs_json: {e}", file=sys.stderr
-            )
+        except json.JSONDecodeError as e:
+            # Building without the requested settings would hand over a firmware that is not the one asked for.
+            sys.exit(f"::error::custom_userprefs_json is not valid JSON ({e.msg})")
+
+    # The names the web page sends are cut here too: past the firmware's limits a character could end up split.
+    for key, limit in NAME_BYTE_LIMITS.items():
+        if key in prefs:
+            prefs[key] = utf8_cut(prefs[key], limit)
 
     for message in drop_invalid_manifest_options(prefs, Path(args.manifest)):
         print(f"::warning::{message}", file=sys.stderr)
