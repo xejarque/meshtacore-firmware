@@ -42,47 +42,58 @@
       </button>
     </header>
     <main>
-      <div class="ancho portada">
-        <div>
-          <h1>Dos mallas. La misma radio.</h1>
-          <p class="entrada">
-            Meshtacore es un firmware libre para radios LoRa. Tu nodo sigue
-            siendo Meshtastic® y, además, oye, escribe y repite en MeshCore.
-            También puedes darle órdenes por radio, aunque esté en lo alto de un
-            monte.
-          </p>
-          <p class="acciones">
-            <a class="boton" href="update.html">Instalar en mi placa</a
-            ><a href="builder.html">Crear una versión a medida</a
-            ><a href="flasher.html">Ya tengo un archivo</a>
-          </p>
-          <p class="version" id="heroVersion">
-            Base Meshtastic 2.8.3. Versión preliminar.
-          </p>
-        </div>
-        <figure>
-          <div class="oled">
-            <svg
-              viewBox="0 0 128 64"
-              role="img"
-              aria-label="Gato pixelado de la pantalla de arranque de Meshtacore"
-            >
-              <path
-                transform="translate(39 18)"
-                fill="#3fd8ff"
-                d="M11 2h1v1h-1zM21 2h1v1h-1zM10 3h3v1h-3zM20 3h3v1h-3zM10 4h4v1h-4zM19 4h4v1h-4zM10 5h14v1h-14zM9 6h16v1h-16zM9 7h4v1h-4zM14 7h6v1h-6zM21 7h4v1h-4zM9 8h16v1h-16zM9 9h8v1h-8zM18 9h7v1h-7zM10 10h14v1h-14zM10 11h17v1h-17zM41 11h1v1h-1zM10 12h20v1h-20zM41 12h2v1h-2zM10 13h23v1h-23zM42 13h2v1h-2zM10 14h25v1h-25zM42 14h2v1h-2zM10 15h26v1h-26zM41 15h2v1h-2zM10 16h27v1h-27zM40 16h2v1h-2zM10 17h27v1h-27zM39 17h2v1h-2zM10 18h27v1h-27zM38 18h2v1h-2zM10 19h29v1h-29zM11 20h27v1h-27zM13 21h2v1h-2zM18 21h2v1h-2zM29 21h2v1h-2zM33 21h2v1h-2zM13 22h2v1h-2zM18 22h2v1h-2zM29 22h2v1h-2zM33 22h2v1h-2zM13 23h2v1h-2zM18 23h2v1h-2zM29 23h2v1h-2zM33 23h2v1h-2zM12 24h4v1h-4zM17 24h4v1h-4zM28 24h8v1h-8z"
-              />
-            </svg>
+      <div class="heroe">
+        <div class="ancho">
+          <div class="lema">
+            <h1>Dos mallas.<br />La misma radio.</h1>
+            <p>
+              Meshtacore es un firmware libre para radios LoRa. Tu nodo sigue
+              siendo Meshtastic® y, además, oye, escribe y repite en MeshCore.
+            </p>
+            <p class="acciones">
+              <a class="boton" href="update.html">Instalar en mi placa</a
+              ><a class="boton claro" href="builder.html"
+                >Crear una versión a medida</a
+              >
+            </p>
           </div>
-          <figcaption>
-            El gato que saluda en la pantalla al arrancar.
-          </figcaption>
-        </figure>
+        </div>
       </div>
+
+      <section class="ancho sec sitios" id="sitios">
+        <h2>En la mochila, en la azotea o en la cumbre</h2>
+        <ul class="tres">
+          <li>
+            <span class="ilus companion" aria-hidden="true"></span>
+            <h3>Companion</h3>
+            <p>
+              El que llevas encima. Pantalla, GPS y Bluetooth para escribir
+              desde el móvil en las dos redes.
+            </p>
+          </li>
+          <li>
+            <span class="ilus base" aria-hidden="true"></span>
+            <h3>Base</h3>
+            <p>
+              Fijo en casa, en el balcón o en la azotea. Da prioridad a tus
+              nodos favoritos.
+            </p>
+          </li>
+          <li>
+            <span class="ilus router" aria-hidden="true"></span>
+            <h3>Router</h3>
+            <p>
+              En lo alto, con batería y placa solar. Repite para los demás y se
+              administra por radio, sin subir.
+            </p>
+          </li>
+        </ul>
+      </section>
+
       <div class="hoja">
-        <section class="sec ancho" id="que-es">
-          <h2>Qué es</h2>
+        <section class="ancho sec dos" id="que-es">
           <div>
+            <h2>Qué es</h2>
             <p>
               Una radio LoRa manda mensajes cortos a kilómetros sin Internet ni
               cobertura, y las demás los van pasando. En España conviven dos
@@ -99,28 +110,142 @@
               red conserva sus canales y sus claves.
             </p>
           </div>
+          <svg
+            class="malla"
+            viewBox="0 0 560 300"
+            role="img"
+            aria-label="Dos mallas de nodos, una de Meshtastic y otra de MeshCore, que solo comparten tu nodo"
+          >
+            <path
+              class="lv"
+              d="M70 70L150 38M70 70L60 165M70 70L150 130M150 38L150 130M60 165L150 130M60 165L118 232M150 130L118 232M150 130L222 196M118 232L222 196M150 38L276 120M150 130L276 120M222 196L276 120"
+            />
+            <path
+              class="ln"
+              d="M410 52L492 96M410 52L380 140M492 96L380 140M492 96L482 190M380 140L482 190M482 190L420 240M380 140L420 240M420 240L330 232M410 52L276 120M380 140L276 120M330 232L276 120"
+            />
+            <g class="nv">
+              <circle cx="70" cy="70" r="11" />
+              <circle cx="150" cy="38" r="11" />
+              <circle cx="60" cy="165" r="11" />
+              <circle cx="150" cy="130" r="11" />
+              <circle cx="118" cy="232" r="11" />
+              <circle cx="222" cy="196" r="11" />
+            </g>
+            <g class="nn">
+              <circle cx="410" cy="52" r="11" />
+              <circle cx="492" cy="96" r="11" />
+              <circle cx="380" cy="140" r="11" />
+              <circle cx="482" cy="190" r="11" />
+              <circle cx="420" cy="240" r="11" />
+              <circle cx="330" cy="232" r="11" />
+            </g>
+            <path class="yv" d="M276 94a26 26 0 0 0 0 52z" />
+            <path class="yn" d="M276 94a26 26 0 0 1 0 52z" />
+            <circle class="ya" cx="276" cy="120" r="32" />
+            <g class="t">
+              <text x="100" y="284">Red Meshtastic</text>
+              <text x="430" y="284">Red MeshCore</text>
+              <text x="276" y="72">Tu nodo</text>
+            </g>
+          </svg>
         </section>
-        <section class="sec ancho" id="como">
-          <h2>Cómo oye las dos</h2>
+      </div>
+
+      <section class="ancho sec" id="comparativa">
+        <h2>Frente al Meshtastic original</h2>
+        <div class="tabla">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col"></th>
+                <th scope="col">Meshtastic 2.8.3</th>
+                <th scope="col">Meshtacore</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Red Meshtastic, apps y cifrado</th>
+                <td>Sí</td>
+                <td>Sí, sin cambios</td>
+              </tr>
+              <tr>
+                <th scope="row">Oír y repetir MeshCore</th>
+                <td class="no">No</td>
+                <td>Sí, activado de fábrica</td>
+              </tr>
+              <tr>
+                <th scope="row">Canales y mensajes directos de MeshCore</th>
+                <td class="no">No</td>
+                <td>Sí, desde la app Meshtastic</td>
+              </tr>
+              <tr>
+                <th scope="row">Identidad y regiones de MeshCore</th>
+                <td class="no">No</td>
+                <td>Sí</td>
+              </tr>
+              <tr>
+                <th scope="row">Administrar por radio</th>
+                <td>Desde la app, nodo a nodo</td>
+                <td>
+                  También con texto, a un nodo, a un tipo de placa, a un grupo o
+                  a todos
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">Claves de administración</th>
+                <td>3</td>
+                <td>3, más 4 que puedes añadir y revocar</td>
+              </tr>
+              <tr>
+                <th scope="row">Tareas programadas y macros</th>
+                <td class="no">No</td>
+                <td>8 tareas y 4 macros</td>
+              </tr>
+              <tr>
+                <th scope="row">Reglas según el voltaje</th>
+                <td class="no">No</td>
+                <td>4 reglas</td>
+              </tr>
+              <tr>
+                <th scope="row">Química de la batería</th>
+                <td>Al compilar</td>
+                <td>Con una orden</td>
+              </tr>
+              <tr>
+                <th scope="row">Después de un reinicio de fábrica</th>
+                <td>Región sin definir</td>
+                <td>Recupera claves, canales, radio, rol y nombre</td>
+              </tr>
+              <tr>
+                <th scope="row">Cortafuegos y límites para MeshCore</th>
+                <td class="no">No</td>
+                <td>Sí, opcionales</td>
+              </tr>
+              <tr>
+                <th scope="row">Ajustes de fábrica</th>
+                <td>LongFast, sin región</td>
+                <td>SFNarrow, Europa 868</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          La gestión de tráfico, los juegos o las geovallas de las versiones
+          recientes son mérito de Meshtastic. Aquí también están.
+        </p>
+      </section>
+
+      <div class="hoja">
+        <section class="ancho sec dos" id="como">
           <div>
+            <h2>Cómo oye las dos</h2>
             <p>
               Cada red empieza sus tramas con una marca de dos cifras, la
               palabra de sincronización. El chip solo despierta cuando reconoce
               la suya. Meshtacore le da media marca de cada red.
             </p>
-            <div
-              class="palabra"
-              role="img"
-              aria-label="Meshtastic usa 24 B4, MeshCore usa 14 24. Meshtacore configura 14 B4."
-            >
-              <span>Meshtastic<small>marca 0x2B</small></span
-              ><b>24</b><b class="mt">B4</b>
-              <span>MeshCore<small>marca 0x12</small></span
-              ><b class="mc">14</b><b>24</b>
-              <span
-                >Meshtacore escucha con<small>registro del SX126x</small></span
-              ><b class="mc res">14</b><b class="mt res">B4</b>
-            </div>
+
             <p>
               Al transmitir usa la marca completa de cada red, así que los demás
               nodos no notan la diferencia. En los chips LR11x0 y LR2021 el
@@ -133,104 +258,60 @@
               sensibilidad, y todavía no está medido cuánta.
             </p>
           </div>
-        </section>
-        <section class="sec ancho" id="comparativa">
-          <h2>Frente al Meshtastic original</h2>
-          <div>
-            <div class="tabla">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col"></th>
-                    <th scope="col">Meshtastic 2.8.3</th>
-                    <th scope="col">Meshtacore</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">Red Meshtastic, apps y cifrado</th>
-                    <td>Sí</td>
-                    <td>Sí, sin cambios</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Oír y repetir MeshCore</th>
-                    <td>No</td>
-                    <td>Sí, activado de fábrica</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Canales y mensajes directos de MeshCore</th>
-                    <td>No</td>
-                    <td>Sí, desde la app Meshtastic</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Identidad y regiones de MeshCore</th>
-                    <td>No</td>
-                    <td>Sí</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Administrar por radio</th>
-                    <td>Desde la app, nodo a nodo</td>
-                    <td>
-                      También con texto, a un nodo, a un tipo de placa, a un
-                      grupo o a todos
-                    </td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Claves de administración</th>
-                    <td>3</td>
-                    <td>3, más 4 que puedes añadir y revocar</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Tareas programadas y macros</th>
-                    <td>No</td>
-                    <td>8 tareas y 4 macros</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Reglas según el voltaje</th>
-                    <td>No</td>
-                    <td>4 reglas</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Química de la batería</th>
-                    <td>Al compilar</td>
-                    <td>Con una orden</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Después de un reinicio de fábrica</th>
-                    <td>Región sin definir</td>
-                    <td>Recupera claves, canales, radio, rol y nombre</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Cortafuegos y límites para MeshCore</th>
-                    <td>No</td>
-                    <td>Sí, opcionales</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Ajustes de fábrica</th>
-                    <td>LongFast, sin región</td>
-                    <td>SFNarrow, Europa 868</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p>
-              La gestión de tráfico, los juegos o las geovallas de las versiones
-              recientes son mérito de Meshtastic. Aquí también están.
-            </p>
+          <div
+            class="palabra"
+            role="img"
+            aria-label="Meshtastic usa 24 B4, MeshCore usa 14 24. Meshtacore configura 14 B4."
+          >
+            <span>Meshtastic<small>marca 0x2B</small></span
+            ><b>24</b><b class="mt">B4</b>
+            <span>MeshCore<small>marca 0x12</small></span
+            ><b class="mc">14</b><b>24</b>
+            <span>Meshtacore escucha con<small>registro del SX126x</small></span
+            ><b class="mc res">14</b><b class="mt res">B4</b>
           </div>
         </section>
-        <section class="sec ancho" id="ordenes">
-          <h2>Órdenes por radio</h2>
+      </div>
+
+      <section class="ancho sec" id="administrar">
+        <div class="intro">
+          <h2>Tu nodo, a la vista</h2>
+          <p>
+            El panel se abre en el navegador y habla con el nodo por Bluetooth.
+            Muestra batería, tráfico y vecinos, y cambia los ajustes sin
+            escribir órdenes. <a href="admin.html">Abrir el panel</a>.
+          </p>
+        </div>
+        <figure class="captura">
+          <img
+            class="solo-claro"
+            src="img/panel-claro.webp"
+            alt="Panel de administración con las tarjetas de estado del nodo"
+            width="1240"
+            height="760"
+            loading="lazy"
+          /><img
+            class="solo-oscuro"
+            src="img/panel-oscuro.webp"
+            alt="Panel de administración con las tarjetas de estado del nodo"
+            width="1240"
+            height="760"
+            loading="lazy"
+          />
+          <figcaption>El panel con datos de ejemplo.</figcaption>
+        </figure>
+      </section>
+
+      <div class="hoja">
+        <section class="ancho sec dos" id="ordenes">
           <div>
+            <h2>Órdenes por radio</h2>
             <p>
               Escribes un mensaje en un canal privado y el nodo obedece. Sirve
               para un repetidor al que solo se llega andando. Hay más de cien
               órdenes.
             </p>
-            <pre>/mtc HEALTH          <i>batería, memoria y tiempo encendido</i>
-/mt-group 2 STATS    <i>solo a los nodos del grupo 2</i>
-/mc VECINOS          <i>qué repetidores MeshCore oye</i>
-/mtcl CHEM LIFEPO4   <i>por cable o Bluetooth, sin gastar radio</i></pre>
+
             <p>
               <code>/mt</code> trata de Meshtastic, <code>/mc</code> de MeshCore
               y <code>/mtc</code> de las dos. Con una <code>l</code> al final,
@@ -247,136 +328,130 @@
               lo explica paso a paso.
             </p>
           </div>
+          <pre>/mtc HEALTH          <i>batería, memoria y tiempo encendido</i>
+/mt-group 2 STATS    <i>solo a los nodos del grupo 2</i>
+/mc VECINOS          <i>qué repetidores MeshCore oye</i>
+/mtcl CHEM LIFEPO4   <i>por cable o Bluetooth, sin gastar radio</i></pre>
         </section>
-        <section class="sec ancho" id="funciones">
-          <h2>Todo lo que trae</h2>
+      </div>
+
+      <section class="ancho sec" id="funciones">
+        <h2>Todo lo que trae</h2>
+        <div class="grupo">
+          <h3>MeshCore</h3>
+          <dl>
+            <div>
+              <dt>Canales</dt>
+              <dd>
+                Públicos, de almohadilla y privados, dentro de la app
+                Meshtastic.
+              </dd>
+            </div>
+            <div>
+              <dt>Mensajes directos</dt>
+              <dd>Con confirmación y hasta tres intentos.</dd>
+            </div>
+            <div>
+              <dt>Identidad propia</dt>
+              <dd>
+                Se guarda en el nodo y se anuncia cada 12 horas. El intervalo se
+                puede cambiar.
+              </dd>
+            </div>
+            <div>
+              <dt>Repetidor</dt>
+              <dd>
+                Mira si el canal está libre antes de transmitir y ajusta la
+                espera al tráfico.
+              </dd>
+            </div>
+            <div>
+              <dt>Diagnóstico</dt>
+              <dd>Vecinos, rutas y descubrimiento de repetidores.</dd>
+            </div>
+          </dl>
+        </div>
+        <div class="grupo">
+          <h3>Nodos en sitios difíciles</h3>
+          <dl>
+            <div>
+              <dt>Copia de rescate</dt>
+              <dd>
+                Tras un reinicio de fábrica, el nodo vuelve a su red sin que
+                vayas a buscarlo.
+              </dd>
+            </div>
+            <div>
+              <dt>Vault</dt>
+              <dd>
+                Guarda una configuración, compárala con la actual y recupérala.
+              </dd>
+            </div>
+            <div>
+              <dt>Energía</dt>
+              <dd>
+                Baterías LiPo, NiMH, de sodio y LiFePO4. Reglas por voltaje y
+                modo tormenta, que duerme el nodo hasta 24 horas.
+              </dd>
+            </div>
+            <div>
+              <dt>Vigilante</dt>
+              <dd>
+                Reinicia si falta memoria o si pasa 12 horas sin oír nada.
+                Detecta reinicios en bucle.
+              </dd>
+            </div>
+            <div>
+              <dt>Cron y macros</dt>
+              <dd>Órdenes a una hora o agrupadas con un nombre.</dd>
+            </div>
+          </dl>
+        </div>
+        <div class="grupo">
+          <h3>Entender la zona</h3>
+          <dl>
+            <div>
+              <dt>FREQSCAN</dt>
+              <dd>Busca ruido alrededor de tu frecuencia.</dd>
+            </div>
+            <div>
+              <dt>NETSCAN</dt>
+              <dd>Mira qué otras redes hay.</dd>
+            </div>
+            <div>
+              <dt>Estadísticas</dt>
+              <dd>Tráfico, ruido y ocupación por red.</dd>
+            </div>
+            <div>
+              <dt>Cortafuegos</dt>
+              <dd>
+                Descarta tráfico por nodo o por tipo, y limita a quien habla
+                demasiado.
+              </dd>
+            </div>
+            <div>
+              <dt>Zero-Hop</dt>
+              <dd>Pasa mensajes entre repetidores fijos sin gastar saltos.</dd>
+            </div>
+          </dl>
+        </div>
+        <div class="grupo">
+          <h3>En pruebas</h3>
           <div>
-            <h3>MeshCore</h3>
-            <ul class="datos">
-              <li>
-                <b>Canales</b
-                ><span
-                  >Públicos, de almohadilla y privados, dentro de la app
-                  Meshtastic.</span
-                >
-              </li>
-              <li>
-                <b>Mensajes directos</b
-                ><span>Con confirmación y hasta tres intentos.</span>
-              </li>
-              <li>
-                <b>Identidad propia</b
-                ><span
-                  >Se guarda en el nodo y se anuncia cada 12 horas. El intervalo
-                  se puede cambiar.</span
-                >
-              </li>
-              <li>
-                <b>Repetidor</b
-                ><span
-                  >Mira si el canal está libre antes de transmitir y ajusta la
-                  espera al tráfico.</span
-                >
-              </li>
-              <li>
-                <b>Diagnóstico</b
-                ><span>Vecinos, rutas y descubrimiento de repetidores.</span>
-              </li>
-            </ul>
-            <h3>Nodos en sitios difíciles</h3>
-            <ul class="datos">
-              <li>
-                <b>Copia de rescate</b
-                ><span
-                  >Tras un reinicio de fábrica, el nodo vuelve a su red sin que
-                  vayas a buscarlo.</span
-                >
-              </li>
-              <li>
-                <b>Vault</b
-                ><span
-                  >Guarda una configuración, compárala con la actual y
-                  recupérala.</span
-                >
-              </li>
-              <li>
-                <b>Energía</b
-                ><span
-                  >Baterías LiPo, NiMH, de sodio y LiFePO4. Reglas por voltaje y
-                  modo tormenta, que duerme el nodo hasta 24 horas.</span
-                >
-              </li>
-              <li>
-                <b>Vigilante</b
-                ><span
-                  >Reinicia si falta memoria o si pasa 12 horas sin oír nada.
-                  Detecta reinicios en bucle.</span
-                >
-              </li>
-              <li>
-                <b>Cron y macros</b
-                ><span>Órdenes a una hora o agrupadas con un nombre.</span>
-              </li>
-            </ul>
-            <h3>Entender la zona</h3>
-            <ul class="datos">
-              <li>
-                <b>FREQSCAN</b
-                ><span>Busca ruido alrededor de tu frecuencia.</span>
-              </li>
-              <li><b>NETSCAN</b><span>Mira qué otras redes hay.</span></li>
-              <li>
-                <b>Estadísticas</b
-                ><span>Tráfico, ruido y ocupación por red.</span>
-              </li>
-              <li>
-                <b>Cortafuegos</b
-                ><span
-                  >Descarta tráfico por nodo o por tipo, y limita a quien habla
-                  demasiado.</span
-                >
-              </li>
-              <li>
-                <b>Zero-Hop</b
-                ><span
-                  >Pasa mensajes entre repetidores fijos sin gastar
-                  saltos.</span
-                >
-              </li>
-            </ul>
-            <h3>En pruebas</h3>
             <p>
               Los modos FSK y FLRC están programados, pero nadie los ha probado
               en antena. La doble escucha en LR11x0 y LR2021 tampoco tiene
               todavía una prueba registrada en placa.
             </p>
           </div>
-        </section>
-        <section class="sec ancho" id="fabrica">
-          <h2>Ajustes de fábrica</h2>
+        </div>
+      </section>
+
+      <div class="hoja">
+        <section class="ancho sec dos" id="fabrica">
           <div>
-            <dl class="datos">
-              <div>
-                <dt>Frecuencia</dt>
-                <dd>869,618 MHz (EU_868)</dd>
-              </div>
-              <div>
-                <dt>Modulación</dt>
-                <dd>62,5 kHz, SF7, CR 4/6</dd>
-              </div>
-              <div>
-                <dt>Potencia y saltos</dt>
-                <dd>22 dBm, 7 saltos</dd>
-              </div>
-              <div>
-                <dt>Canales Meshtastic</dt>
-                <dd>SFNarrow, Test, Bots, Catalunya, Barcelona</dd>
-              </div>
-              <div>
-                <dt>Canales MeshCore</dt>
-                <dd>Public, #test, #bot</dd>
-              </div>
-            </dl>
+            <h2>Ajustes de fábrica</h2>
+
             <p>
               Están pensados para la comunidad española. Con el
               <a href="builder.html">creador de versiones</a> eliges los tuyos y
@@ -384,125 +459,166 @@
               tarda entre 5 y 20 minutos.
             </p>
           </div>
-        </section>
-        <section class="sec ancho" id="placas">
-          <h2>Placas</h2>
-          <div>
-            <p>
-              Se publican 77 versiones, 23 para nRF52 y 54 para ESP32. Estas son
-              las familias.
-            </p>
-            <br />
-            <ul class="placas">
-              <li>Heltec V3, V4, T114, HT62</li>
-              <li>Heltec Wireless Tracker y Paper</li>
-              <li>Heltec Vision Master</li>
-              <li>SenseCAP T1000-E y Solar Node</li>
-              <li>Seeed Wio Tracker L1 y L2</li>
-              <li>Seeed XIAO nRF52840 y S3</li>
-              <li>SenseCAP Indicator</li>
-              <li>RAK4631 y WisMesh</li>
-              <li>LilyGO T-Echo</li>
-              <li>LilyGO T-Deck y T-Lora Pager</li>
-              <li>LilyGO T-Beam S3 y T3-S3</li>
-              <li>LilyGO T-Watch S3</li>
-              <li>Elecrow ThinkNode M1, M2, M5, M9</li>
-              <li>Elecrow CrowPanel Advance</li>
-              <li>GAT562 Mesh Trial Tracker</li>
-              <li>ProMicro nRF52840</li>
-              <li>Station G2 y G3</li>
-              <li>M5Stack Unit C6L</li>
-            </ul>
-            <br />
-            <p>
-              Probado a mano en ThinkNode M1, GAT562, T1000-E y Heltec V3.
-              MeshCore no está disponible en placas con radio SX127x o SX128x.
-              La
-              <a
-                href="https://github.com/xejarque/meshtacore-firmware/blob/main/nexus-targets.txt"
-                >lista completa</a
-              >
-              tiene los nombres exactos.
-            </p>
-          </div>
-        </section>
-        <section class="sec ancho" id="instalar">
-          <h2>Instalar</h2>
-          <div>
-            <ol>
-              <li>Guarda una copia de tu configuración desde la app.</li>
-              <li>
-                Conecta la placa por USB a un ordenador con Chrome o Edge.
-              </li>
-              <li>
-                Abre <a href="update.html">Instalar o actualizar</a> y elige tu
-                placa. En ESP32 se instala desde el navegador. En nRF52 descarga
-                el archivo y te lleva al instalador.
-              </li>
-              <li>
-                Empareja el nodo con la app Meshtastic y comprueba la región y
-                los canales.
-              </li>
-            </ol>
-            <p>
-              Es una versión preliminar. Antes de subirla a un repetidor del que
-              dependa gente, pruébala unos días en casa.
-            </p>
-          </div>
-        </section>
-        <section class="sec ancho" id="familia">
-          <h2>Con qué se usa</h2>
-          <div>
-            <p>
-              La app Meshtastic oficial funciona. Estos proyectos aprovechan lo
-              que el firmware añade o completan la familia.
-            </p>
-            <br />
-            <ul class="datos">
-              <li>
-                <a href="https://xejarque.github.io/ZephtaCore/">ZephtaCore</a
-                ><span
-                  >Firmware. Parte de ZephCore, compatible con MeshCore, y le
-                  añade Meshtastic. Puede alojar una BBS dentro del
-                  repetidor.</span
-                >
-              </li>
-              <li>
-                <a href="https://xejarque.github.io/nexus-android/"
-                  >MeshtaCore para Android</a
-                ><span
-                  >App de móvil. Mensajes, nodos y mapa de las dos redes, con
-                  diagnóstico de radio y administración de repetidores.</span
-                >
-              </li>
-              <li>
-                <a
-                  href="https://xejarque.github.io/Remote-Terminal-for-MeshCore/"
-                  >RemoteTerm</a
-                ><span
-                  >Servidor web. Deja la radio en casa y úsala desde el
-                  navegador. Este fork entiende los dos firmwares.</span
-                >
-              </li>
-              <li>
-                <a href="https://xejarque.github.io/zephbbs-app/">ZephBBS</a
-                ><span
-                  >App gráfica para entrar en la BBS por radio: tablones, correo
-                  y partidas. Tiene demo en el navegador.</span
-                >
-              </li>
-              <li>
-                <a href="https://xejarque.github.io/zephbbs-cli/">zbbs</a
-                ><span>La misma BBS desde una ventana de terminal.</span>
-              </li>
-            </ul>
-            <p>
-              ¿Meshtacore o ZephtaCore? Los dos hablan las dos redes. Meshtacore
-              se maneja con la app Meshtastic y ZephtaCore con la de MeshCore.
-            </p>
-          </div>
+          <dl class="datos">
+            <div>
+              <dt>Frecuencia</dt>
+              <dd>869,618 MHz (EU_868)</dd>
+            </div>
+            <div>
+              <dt>Modulación</dt>
+              <dd>62,5 kHz, SF7, CR 4/6</dd>
+            </div>
+            <div>
+              <dt>Potencia y saltos</dt>
+              <dd>22 dBm, 7 saltos</dd>
+            </div>
+            <div>
+              <dt>Canales Meshtastic</dt>
+              <dd>SFNarrow, Test, Bots, Catalunya, Barcelona</dd>
+            </div>
+            <div>
+              <dt>Canales MeshCore</dt>
+              <dd>Public, #test, #bot</dd>
+            </div>
+          </dl>
         </section>
       </div>
+
+      <section class="ancho sec" id="placas">
+        <div class="intro">
+          <h2>Placas</h2>
+          <p>Se publican 77 versiones, 23 para nRF52 y 54 para ESP32.</p>
+        </div>
+        <dl class="marcas">
+          <div>
+            <dt>Heltec</dt>
+            <dd>
+              V3, V4, T114, HT62, Wireless Tracker, Wireless Paper y Vision
+              Master
+            </dd>
+          </div>
+          <div>
+            <dt>Seeed</dt>
+            <dd>
+              SenseCAP T1000-E, Solar Node, Indicator, Wio Tracker L1 y L2, XIAO
+              nRF52840 y S3
+            </dd>
+          </div>
+          <div>
+            <dt>LilyGO</dt>
+            <dd>T-Echo, T-Deck, T-Lora Pager, T-Beam S3, T3-S3 y T-Watch S3</dd>
+          </div>
+          <div>
+            <dt>Elecrow</dt>
+            <dd>ThinkNode M1, M2, M5 y M9, CrowPanel Advance</dd>
+          </div>
+          <div>
+            <dt>RAK</dt>
+            <dd>RAK4631 y WisMesh</dd>
+          </div>
+          <div>
+            <dt>Y también</dt>
+            <dd>
+              GAT562 Mesh Trial Tracker, ProMicro nRF52840, Station G2 y G3,
+              M5Stack Unit C6L
+            </dd>
+          </div>
+        </dl>
+        <p>
+          Probado a mano en ThinkNode M1, GAT562, T1000-E y Heltec V3. MeshCore
+          no está disponible en placas con radio SX127x o SX128x. La
+          <a
+            href="https://github.com/xejarque/meshtacore-firmware/blob/main/nexus-targets.txt"
+            >lista completa</a
+          >
+          tiene los nombres exactos.
+        </p>
+      </section>
+
+      <div class="hoja">
+        <section class="ancho sec" id="instalar">
+          <h2>Instalar</h2>
+          <ol class="instala">
+            <li>Guarda una copia de tu configuración desde la app.</li>
+            <li>Conecta la placa por USB a un ordenador con Chrome o Edge.</li>
+            <li>
+              Abre <a href="update.html">Instalar o actualizar</a> y elige tu
+              placa. En ESP32 se instala desde el navegador. En nRF52 descarga
+              el archivo y te lleva al instalador.
+            </li>
+            <li>
+              Empareja el nodo con la app Meshtastic y comprueba la región y los
+              canales.
+            </li>
+          </ol>
+          <p class="nota">
+            <span id="heroVersion"
+              >Base Meshtastic 2.8.3. Versión preliminar.</span
+            >
+            Antes de subirla a un repetidor del que dependa gente, pruébala unos
+            días en casa.
+          </p>
+          <p class="acciones">
+            <a class="boton" href="update.html">Instalar en mi placa</a
+            ><a class="boton claro" href="flasher.html">Ya tengo un archivo</a>
+          </p>
+        </section>
+      </div>
+
+      <section class="ancho sec" id="familia">
+        <div class="intro">
+          <h2>Con qué se usa</h2>
+          <p>
+            La app Meshtastic oficial funciona. Estos proyectos aprovechan lo
+            que el firmware añade o completan la familia.
+          </p>
+        </div>
+        <ul class="familia">
+          <li>
+            <a href="https://xejarque.github.io/ZephtaCore/">ZephtaCore</a>
+            <p>
+              Firmware. Parte de ZephCore, compatible con MeshCore, y le añade
+              Meshtastic. Puede alojar una BBS dentro del repetidor.
+            </p>
+          </li>
+          <li>
+            <a href="https://xejarque.github.io/nexus-android/"
+              >MeshtaCore para Android</a
+            >
+            <p>
+              App de móvil. Mensajes, nodos y mapa de las dos redes, con
+              diagnóstico de radio y administración de repetidores.
+            </p>
+          </li>
+          <li>
+            <a href="https://xejarque.github.io/Remote-Terminal-for-MeshCore/"
+              >RemoteTerm</a
+            >
+            <p>
+              Servidor web. Deja la radio en casa y úsala desde el navegador.
+              Este fork entiende los dos firmwares.
+            </p>
+          </li>
+          <li>
+            <a href="https://xejarque.github.io/zephbbs-app/">ZephBBS</a>
+            <p>
+              App gráfica para entrar en la BBS por radio: tablones, correo y
+              partidas. Tiene demo en el navegador.
+            </p>
+          </li>
+          <li>
+            <a href="https://xejarque.github.io/zephbbs-cli/">zbbs</a>
+            <p>La misma BBS desde una ventana de terminal.</p>
+          </li>
+          <li class="duda">
+            <strong>¿Meshtacore o ZephtaCore?</strong>
+            <p>
+              Los dos hablan las dos redes. Meshtacore se maneja con la app
+              Meshtastic y ZephtaCore con la de MeshCore.
+            </p>
+          </li>
+        </ul>
+      </section>
     </main>
     <footer class="pie ancho">
       <p>

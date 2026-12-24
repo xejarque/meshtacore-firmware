@@ -11,8 +11,7 @@
 }
 
 .tutorial h1 {
-  font-size: clamp(2.1rem, 4.5vw, 3.4rem);
-  line-height: 1;
+  font-size: clamp(2.1rem, 4.4vw, 3.1rem);
 }
 
 .tutorial h2 {
@@ -229,4 +228,18 @@
 }
 .tutorial code {
   overflow-wrap: anywhere;
+}
+
+.steps > li,
+.glossary > div,
+.diagram,
+.diagram figcaption a {
+  border-radius: var(--r2);
+}
+.steps > li::before {
+  border-radius: 50%;
+}
+.badge {
+  border: 0;
+  border-radius: 6px;
 }

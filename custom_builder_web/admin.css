@@ -24,7 +24,7 @@
 .admin input[type="search"],
 .admin .row input {
   width: 100%;
-  padding: 0.5rem;
+
   box-sizing: border-box;
   font-family: var(--font-mono);
 }
@@ -35,7 +35,7 @@
 }
 .admin .cat {
   margin: 0.8rem 0 0.2rem;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   opacity: 0.6;
 }
 .admin .cmd-item {
@@ -68,7 +68,7 @@
   height: 180px;
   overflow-y: auto;
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   border: 1px solid var(--card-border);
   padding: 0.5rem;
 }
@@ -128,10 +128,8 @@ body.connected .admin .capture-bar {
   gap: 1rem;
 }
 .admin .card {
-  display: block;
-  border: 1px solid var(--card-border);
-  padding: 1rem;
-  background: var(--hoja);
+  margin: 0;
+  padding: 1.25rem;
 }
 .admin .card h3 {
   margin: 0 0 0.75rem;
@@ -183,7 +181,7 @@ body.connected .admin .capture-bar {
   fill: currentColor;
 }
 .admin .gauge-label {
-  font-size: 0.75rem;
+  font-size: 0.9rem;
   opacity: 0.7;
 }
 .admin .sparks {
@@ -191,7 +189,7 @@ body.connected .admin .capture-bar {
   gap: 1rem;
   flex-wrap: wrap;
   margin-top: 0.75rem;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
 }
 .admin .spark {
   width: 160px;
@@ -251,7 +249,7 @@ body.connected .admin .capture-bar {
   grid-template-columns: 8.5rem 1fr 2.5rem;
   gap: 0.5rem;
   align-items: center;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   margin: 0.25rem 0;
 }
 .admin .meter {
@@ -343,7 +341,7 @@ body.connected .admin .capture-bar {
   display: flex;
   gap: 1rem;
   flex-wrap: wrap;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   margin: 0.5rem 0 1rem;
 }
 .admin .legend i {
@@ -355,7 +353,7 @@ body.connected .admin .capture-bar {
 }
 .admin .plist h4 {
   margin: 0.75rem 0 0.25rem;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
   opacity: 0.7;
 }
 .admin .chips {
@@ -370,7 +368,7 @@ body.connected .admin .capture-bar {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
 }
 .admin .chip.on {
   background: var(--bad);
@@ -385,7 +383,7 @@ body.connected .admin .capture-bar {
   border: 1px solid var(--card-border);
   padding: 1rem;
   position: sticky;
-  top: 1rem;
+  top: 5.5rem;
 }
 .admin .pdetail h3 {
   margin: 0;
@@ -398,12 +396,12 @@ body.connected .admin .capture-bar {
   background: var(--amber-soft);
   border: 1px solid var(--warn);
   padding: 0.5rem 0.75rem;
-  font-size: 0.85rem;
+  font-size: 0.92rem;
 }
 .admin .ack {
   display: block;
   margin: 0.75rem 0;
-  font-size: 0.85rem;
+  font-size: 0.92rem;
 }
 .admin .pdetail button.run {
   display: inline-block;
@@ -443,11 +441,10 @@ body.connected .admin .capture-bar {
   flex-direction: column;
   gap: 0.25rem;
   position: sticky;
-  top: 1rem;
+  top: 5.5rem;
 }
 .admin .sx-nav input {
   width: 100%;
-  padding: 0.5rem;
   box-sizing: border-box;
   margin-bottom: 0.5rem;
 }
@@ -498,7 +495,7 @@ body.connected .admin .capture-bar {
 }
 .admin .sx-badge {
   margin-left: 0.5rem;
-  font-size: 0.65rem;
+  font-size: 0.92rem;
   padding: 0.1rem 0.45rem;
   background: var(--bad);
   color: var(--on-accent);
@@ -506,7 +503,7 @@ body.connected .admin .capture-bar {
 }
 .admin .sx-group {
   margin: 1rem 0 0.25rem;
-  font-size: 0.75rem;
+  font-size: 0.9rem;
   opacity: 0.6;
 }
 .admin .sx-flags {
@@ -542,7 +539,7 @@ body.connected .admin .capture-bar {
   line-height: 1.3;
 }
 .admin .sx-flag-text code {
-  font-size: 0.7rem;
+  font-size: 0.92rem;
   opacity: 0.6;
 }
 .admin .sx-switch {
@@ -599,7 +596,7 @@ body.connected .admin .capture-bar {
   padding: 0.2rem 0.35rem 0.2rem 0.7rem;
   border: 1px solid var(--card-border);
   font-family: var(--font-mono);
-  font-size: 0.8rem;
+  font-size: 0.92rem;
 }
 .admin .sx-x {
   border: 0;
@@ -620,7 +617,6 @@ body.connected .admin .capture-bar {
 .admin .sx-addrow input {
   flex: 1;
   min-width: 200px;
-  padding: 0.45rem;
   font-family: var(--font-mono);
 }
 .admin .sx-add,
@@ -643,7 +639,7 @@ body.connected .admin .capture-bar {
   border-color: var(--bad);
 }
 .admin .sx-note {
-  font-size: 0.85rem;
+  font-size: 0.92rem;
   margin: 0.6rem 0 0;
   white-space: pre-wrap;
 }
@@ -677,7 +673,6 @@ body.connected .admin .capture-bar {
 .admin .sx-enum select {
   flex: 1;
   min-width: 220px;
-  padding: 0.45rem;
   font: inherit;
 }
 .admin .sx-enum-help {
@@ -759,7 +754,6 @@ body.connected .admin .capture-bar {
 .admin #remote input[type="text"],
 .admin #remote input[type="search"] {
   flex: 1;
-  padding: 0.45rem;
   margin: 0.3rem 0;
   font: inherit;
 }
@@ -772,7 +766,7 @@ body.connected .admin .capture-bar {
 }
 .admin .kx-table th {
   text-align: left;
-  font-size: 0.75rem;
+  font-size: 0.9rem;
   opacity: 0.7;
   padding: 0.3rem 0.5rem;
 }
@@ -794,7 +788,7 @@ body.connected .admin .capture-bar {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 0.85rem;
+  font-size: 0.92rem;
 }
 .admin .kx-rowbtns .sx-clear {
   color: var(--bad);
@@ -837,7 +831,6 @@ body.connected .admin .capture-bar {
 .admin .kx-key {
   flex: 1;
   min-width: 240px;
-  padding: 0.45rem;
   font-family: var(--font-mono);
 }
 .admin .kx-hint {
@@ -862,7 +855,7 @@ body.connected .admin .capture-bar {
 }
 .admin .kx-copy code {
   word-break: break-all;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
 }
 .kx-dialog {
   max-width: min(560px, 92vw);
@@ -878,7 +871,6 @@ body.connected .admin .capture-bar {
 .kx-dialog select {
   width: 100%;
   box-sizing: border-box;
-  padding: 0.45rem;
   margin: 0.3rem 0;
   font: inherit;
 }
@@ -894,7 +886,7 @@ body.connected .admin .capture-bar {
 }
 .kx-dialog .kx-copy code {
   word-break: break-all;
-  font-size: 0.8rem;
+  font-size: 0.92rem;
 }
 .kx-warn {
   background: var(--hoja);
@@ -907,7 +899,7 @@ body.connected .admin .capture-bar {
   display: flex;
   justify-content: flex-end;
   gap: 0.6rem;
-  margin-top: 1rem;
+  margin-top: 5.5rem;
 }
 .kx-actions button,
 .kx-dialog .kx-keyrow button {
@@ -954,7 +946,7 @@ body.connected .admin .capture-bar {
   align-items: center;
   justify-content: space-between;
   position: sticky;
-  top: 0;
+  top: 4.75rem;
   z-index: 5;
   margin-bottom: 1rem;
   padding: 0.7rem 1rem;
@@ -969,15 +961,6 @@ body.connected .admin .capture-bar {
   font-weight: 600;
 }
 
-.admin input,
-.admin select,
-.kx-dialog input[type="text"],
-.kx-dialog select {
-  background: var(--hoja);
-  color: var(--tinta);
-  border: 1px solid var(--gris);
-  font-size: 1rem;
-}
 .admin button {
   font: inherit;
 }
@@ -991,10 +974,6 @@ body.connected .admin .capture-bar {
 .admin .tabs {
   flex-wrap: wrap;
   border-bottom: 1px solid var(--raya);
-}
-.admin .tabs button {
-  padding-inline: 0;
-  margin-right: 1.2rem;
 }
 .admin .tabs button[aria-selected="true"] {
   font-weight: 700;
@@ -1017,4 +996,155 @@ body.connected .admin .capture-bar {
   .admin .kx-rowbtns {
     white-space: nowrap;
   }
+}
+
+/* Formas y tamaños comunes de los controles del panel. */
+.admin .usage,
+.admin .log,
+.admin .pdetail,
+.admin .warn,
+.admin .sx-card,
+.admin .rx-route,
+.admin .rx-node,
+.admin .rx-banner,
+.admin .pchart,
+.admin .sx-save.show,
+.kx-dialog,
+.kx-warn {
+  border-radius: var(--r2);
+}
+.admin .sx-card,
+.kx-dialog {
+  border-radius: var(--r);
+}
+.admin .cmd-item,
+.admin .sx-nav button,
+.admin .sx-flag {
+  border-radius: var(--r2);
+}
+.admin .meter,
+.admin .sx-badge {
+  border-radius: 6px;
+}
+.admin .chip,
+.admin .sx-chip {
+  border-radius: 999px;
+}
+.admin .bar button,
+.admin .capture-bar button,
+.admin .pdetail button.run,
+.admin .sx-add,
+.admin .sx-clear,
+.admin .sx-save button,
+.admin .kx-keyrow button,
+.admin .kx-copy button,
+.admin .kx-rowbtns button,
+.admin .sx-addrow > button:not([class]),
+.kx-actions button,
+.kx-dialog .kx-keyrow button {
+  min-height: 46px;
+  padding: 0.5rem 1.1rem;
+  border-radius: var(--r2);
+  border-color: var(--borde);
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+.admin .kx-rowbtns button {
+  min-height: 38px;
+  padding: 0.3rem 0.8rem;
+}
+.admin .bar button.run,
+.admin .sx-add,
+.kx-actions .sx-add {
+  border-color: transparent;
+}
+.admin .bar button.run:hover,
+.admin .sx-add:hover {
+  background: var(--verde-fuerte);
+  border-color: transparent;
+  color: var(--boton);
+}
+.admin .sx-clear,
+.admin .kx-rowbtns .sx-clear,
+.kx-actions .sx-clear {
+  border-color: var(--bad);
+}
+.admin .bar {
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--raya);
+  border-radius: var(--r);
+  background: var(--hoja);
+}
+.admin .tabs {
+  gap: 0.25rem;
+  margin: 1.5rem 0;
+}
+.admin .tabs button {
+  padding: 0.75rem 1rem;
+  font-weight: 600;
+  color: var(--gris);
+}
+.admin .tabs button[aria-selected="true"] {
+  color: var(--tinta);
+}
+.admin .tabs .pause {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.admin .sx-nav button {
+  font-weight: 600;
+}
+.admin .sx-nav button.on {
+  background: var(--verde-suave);
+  color: var(--verde-fuerte);
+}
+.admin .rx-route {
+  gap: 0.9rem;
+  padding: 1rem 1.1rem;
+}
+.admin .rx-route ul {
+  padding-left: 0.2rem;
+  font-weight: 500;
+}
+.admin .rx-route.on {
+  background: var(--verde-suave);
+}
+.admin .rx-banner,
+.admin .sx-save.show,
+.admin .warn,
+.kx-warn {
+  border: 1px solid var(--ambar);
+  background: var(--ambar-suave);
+}
+.kx-dialog {
+  background: var(--hoja);
+}
+@media (max-width: 760px) {
+  .admin .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .admin .tabs button,
+  .admin .tabs .pause {
+    white-space: nowrap;
+  }
+}
+
+.admin small {
+  font-size: 0.93rem;
+}
+.admin input[type="search"] {
+  font-family: inherit;
+}
+.admin .sx-card h3,
+.admin h3:has(+ .log) {
+  margin-bottom: 0.7rem;
+}
+.admin .sx-addrow {
+  align-items: center;
+}
+.admin #remote .sx-addrow input {
+  margin: 0;
 }
