@@ -1,4 +1,7 @@
-"""Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'"""
+"""Tests of bin/userprefs.py.
+
+Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+"""
 
 import json
 import subprocess
@@ -13,8 +16,8 @@ import userprefs as up  # noqa: E402
 
 
 def compiled_strings(prefs: dict) -> list:
-    """What a C compiler makes of the string prefs, one per line in hex."""
-    body = "".join(f'dump({key});' for key in prefs)
+    """Return what a C compiler makes of the string prefs."""
+    body = "".join(f"dump({key});" for key in prefs)
     source = (
         "#include <stdio.h>\n"
         "static void dump(const char *s){for(;*s;s++)printf(\"%02x\",(unsigned char)*s);puts(\"\");}\n"
@@ -60,7 +63,8 @@ class Header(unittest.TestCase):
     def test_numbers_enums_and_arrays_are_not_quoted(self):
         for value in ("-5", "869.618", "0x1F", "true", "{ 0x01, 0x02 }", "{}"):
             self.assertIn(
-                f"#define USERPREFS_X {value}\n", up.render_header({"USERPREFS_X": value})
+                f"#define USERPREFS_X {value}\n",
+                up.render_header({"USERPREFS_X": value}),
             )
         self.assertIn(
             '#define USERPREFS_X "1.2.3"\n', up.render_header({"USERPREFS_X": "1.2.3"})

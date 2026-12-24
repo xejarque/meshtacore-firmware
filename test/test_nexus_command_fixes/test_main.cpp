@@ -321,7 +321,7 @@ void test_addch_creates_nothing_from_a_bad_name_or_key()
 {
     const int before = channelsInUse();
     assertReplyHas("name too long", module->run("ADDCH twelve_bytes AQ=="));
-    assertReplyHas("Invalid PSK", module->run("ADDCH Mountain QUJD"));                 // three bytes
+    assertReplyHas("Invalid PSK", module->run("ADDCH Mountain QUJD"));                     // three bytes
     assertReplyHas("Invalid PSK", module->run("ADDCH Mountain 1PG7*iKywqP7u0sF5Iv2Rw==")); // a mistyped character
     TEST_ASSERT_EQUAL_INT(before, channelsInUse());
 

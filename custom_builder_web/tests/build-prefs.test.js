@@ -128,14 +128,24 @@ test("master key: a predefined name, a byte array, hex or base64; anything else 
 });
 
 test("a standard preset removes the fixed SFNarrow radio settings", () => {
-  const radio = ["BANDWIDTH", "SPREAD_FACTOR", "CODING_RATE", "OVERRIDE_FREQUENCY"];
+  const radio = [
+    "BANDWIDTH",
+    "SPREAD_FACTOR",
+    "CODING_RATE",
+    "OVERRIDE_FREQUENCY",
+  ];
   const values = (mode) => {
     const prefs = buildUserPrefs(form({ lora_preset_mode: mode }), ctx());
     return radio.map((k) => prefs[`USERPREFS_LORACONFIG_${k}`]);
   };
   // null is what makes the generator delete the key; undefined would leave 869.618 MHz in place.
   assert.deepEqual(values("modem_preset_long_fast"), [null, null, null, null]);
-  assert.deepEqual(values("custom_sfnarrow_default"), ["62", "7", "6", "869.618"]);
+  assert.deepEqual(values("custom_sfnarrow_default"), [
+    "62",
+    "7",
+    "6",
+    "869.618",
+  ]);
 });
 
 test("names are cut by bytes without splitting a character", () => {

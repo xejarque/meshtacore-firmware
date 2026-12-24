@@ -78,7 +78,10 @@ if [[ "${restore}" -eq 1 ]]; then
   exit 0
 fi
 
-command -v ccache >/dev/null 2>&1 || { echo "ccache not found, building without it"; exit 0; }
+command -v ccache >/dev/null 2>&1 || {
+  echo "ccache not found, building without it"
+  exit 0
+}
 ccache_bin="$(command -v ccache)"
 
 wrapped=0

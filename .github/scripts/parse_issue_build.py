@@ -14,12 +14,14 @@ from userprefs import utf8_cut  # noqa: E402
 
 
 def is_board_env(target: str) -> bool:
-    """True when some platformio.ini defines [env:<target>]; most boards live under variants/."""
+    """Look for [env:<target>] in every platformio.ini; most boards live under variants/."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
         return False
     header = re.compile(rf"^\[env:{re.escape(target)}\]", re.MULTILINE)
     inis = [Path("platformio.ini"), *Path("variants").rglob("platformio.ini")]
-    return any(i.exists() and header.search(i.read_text(encoding="utf-8")) for i in inis)
+    return any(
+        i.exists() and header.search(i.read_text(encoding="utf-8")) for i in inis
+    )
 
 
 def load_valid_targets() -> set:
