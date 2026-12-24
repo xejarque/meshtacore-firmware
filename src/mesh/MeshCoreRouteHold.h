@@ -131,6 +131,13 @@ class MeshCoreTextRepeats
         return Copy::New;
     }
 
+    /// Undoes the last note() that returned New: that text was not delivered, so its next copy is new again.
+    void forgetLast()
+    {
+        next = (uint8_t)((next + SLOTS - 1) % SLOTS);
+        slots[next].state = FREE;
+    }
+
   private:
     enum : uint8_t { FREE = 0, SEEN, REPEATED };
     struct Slot {

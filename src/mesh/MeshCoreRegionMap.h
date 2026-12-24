@@ -82,7 +82,7 @@ class MeshCoreRegionMap
     bool processDef(const char *defString, char *reply, size_t replyCap);
 
     // Serialization
-    static constexpr size_t SERIALIZED_MAX_LEN = 12 + (MAX_REGION_ENTRIES * (4 + 31 + 1));
+    static constexpr size_t SERIALIZED_MAX_LEN = 14 + 4 /* CRC */ + (MAX_REGION_ENTRIES * (4 + 31 + 1));
     size_t encode(uint8_t *out, size_t cap) const;
     bool decode(const uint8_t *in, size_t len);
 };

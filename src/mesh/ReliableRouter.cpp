@@ -22,6 +22,10 @@ void ReliableRouter::rememberOwnTransmission(const meshtastic_MeshPacket *p)
         return;
     if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag && p->decoded.portnum == meshtastic_PortNum_ROUTING_APP)
         return; // never track an ack/nak of our own
+    // Nobody is shown which relays repeated our telemetry or position: tracking them would push texts out of the few slots.
+    if (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag && !p->want_ack &&
+        p->decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP)
+        return;
 
     const uint32_t now = Time::getMillis();
     OwnTransmission *slot = findOwnTransmission(p->id);

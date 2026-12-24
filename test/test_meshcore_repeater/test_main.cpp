@@ -179,12 +179,13 @@ void test_flood_frame_parses_with_expected_fields()
 void test_transport_flood_frame_accounts_for_transport_codes()
 {
     uint8_t buf[64];
-    size_t len = makeTransportFloodFrame(buf, kAdvert, 1);
+    constexpr uint8_t kAck = 0x03; // four bytes of payload, as a real one
+    size_t len = makeTransportFloodFrame(buf, kAck, 1);
 
     MeshCoreRepeater::FrameInfo info;
     TEST_ASSERT_TRUE(MeshCoreRepeater::looksLikeMeshCoreFrame(buf, len, kOurNodeNum, &info));
     TEST_ASSERT_EQUAL_UINT8(0x00, info.route_type);
-    TEST_ASSERT_EQUAL_UINT8(kAdvert, info.payload_type);
+    TEST_ASSERT_EQUAL_UINT8(kAck, info.payload_type);
     TEST_ASSERT_EQUAL_UINT8(7, info.header_len); // header + 4 transport code bytes + path_len + 1 path byte
     TEST_ASSERT_EQUAL_UINT8(4, info.payload_len);
 }
@@ -262,7 +263,7 @@ void test_meshtastic_unicast_from_us_is_not_swallowed()
 void test_short_meshcore_frame_survives_veto()
 {
     uint8_t buf[64];
-    size_t len = makeFloodFrame(buf, kAdvert, 2, 1, 0xAA, 0xAA); // 12 bytes < 16
+    size_t len = makeFloodFrame(buf, 0x03, 2, 1, 0xAA, 0xAA); // an ACK, 12 bytes < 16
     TEST_ASSERT_LESS_THAN_UINT32(16, (uint32_t)len);
     // Construct the collision: raw[0..3] == ourNodeNum.
     uint32_t collision = buf[0] | (buf[1] << 8) | (buf[2] << 16) | ((uint32_t)buf[3] << 24);
@@ -1635,6 +1636,34 @@ void test_identity_with_reserved_hash_is_rejected()
     TEST_ASSERT_TRUE(sawReserved && sawValid);
 }
 
+// The types without encrypted blocks are recognised by the sizes and routes MeshCore gives them. Regression guard: any shape
+// was accepted, so about one in 25 Meshtastic unicasts was taken for MeshCore and never reached the router.
+void test_unencrypted_types_need_the_shape_meshcore_gives_them()
+{
+    struct Case {
+        uint8_t type, route, len, first;
+        bool accepted;
+    };
+    const uint8_t flood = 0x01, direct = 0x02;
+    // clang-format off
+    const Case cases[] = {
+        {0x03, flood, 4, 0, true},    {0x03, flood, 8, 0, true},     {0x03, flood, 3, 0, false},   {0x03, flood, 9, 0, false},
+        {0x04, flood, 100, 0, true},  {0x04, flood, 132, 0, true},   {0x04, flood, 99, 0, false},  {0x04, flood, 133, 0, false},
+        {0x09, direct, 9, 0, true},   {0x09, direct, 8, 0, false},   {0x09, flood, 9, 0, false},   {0x0A, direct, 5, 0x13, true},
+        {0x0A, direct, 5, 0x12, false}, {0x0A, direct, 40, 0x13, false}, {0x0B, direct, 6, 0x80, true}, {0x0B, flood, 6, 0x80, false},
+        {0x0F, direct, 6, 0, true},   {0x0F, flood, 6, 0, false},
+    };
+    // clang-format on
+    for (const Case &c : cases) {
+        uint8_t buf[160] = {};
+        buf[0] = (uint8_t)((c.type << 2) | c.route); // no path
+        buf[2] = c.first;
+        char what[64];
+        snprintf(what, sizeof(what), "type %u route %u len %u", c.type, c.route, c.len);
+        TEST_ASSERT_EQUAL_MESSAGE(c.accepted, MeshCoreRepeater::looksLikeMeshCoreFrame(buf, 2 + c.len, 0, nullptr), what);
+    }
+}
+
 // Types MeshCore never floods, or truncated packets, are not relayed.
 void test_only_meshcore_routed_types_are_flooded()
 {
@@ -2361,6 +2390,7 @@ void setup()
     RUN_TEST(test_meshtastic_unicast_from_us_is_not_swallowed);
     RUN_TEST(test_short_meshcore_frame_survives_veto);
     RUN_TEST(test_encrypted_payload_needs_mac_and_whole_cipher_blocks);
+    RUN_TEST(test_unencrypted_types_need_the_shape_meshcore_gives_them);
     RUN_TEST(test_meshtastic_unicast_between_others_is_not_misread);
     RUN_TEST(test_flood_is_queued_for_relay_once_and_deduped);
     RUN_TEST(test_dedupe_is_path_independent);

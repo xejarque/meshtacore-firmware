@@ -2144,6 +2144,28 @@ void test_channel_text_under_a_contacts_former_name_is_not_theirs(void)
     TEST_ASSERT_EQUAL_HEX32(strangerNum, s.c.learnContact(namesake, "Pepe")->nodeNum);
 }
 
+// The wait for a repeater's echo starts when the text goes on air. Regression guard: it started when the text was queued, so on
+// a busy channel the client was told it had failed before it was sent.
+void test_a_channel_text_waits_for_its_echo_from_the_moment_it_is_on_air(void)
+{
+    GroupSetup s;
+    Time::setTestMillis(1000);
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN], echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    const size_t len =
+        MeshCoreCompanion::encodeGroupText(kPublicKey, sizeof(kPublicKey), "Alice", 1700000000, "hola", frame, sizeof(frame));
+    s.c.noteTransmitted(frame, len);
+    TEST_ASSERT_TRUE(s.c.trackGroupText(frame, len, 0x00ABC779, 0));
+
+    Time::setTestMillis(1000 + MeshCoreRepeater::OWN_EXPIRY_MS - 1);
+    s.c.noteOnAir(frame, len);
+    Time::setTestMillis(Time::getMillis() + MeshCoreCompanion::ACK_TIMEOUT_MS - 1);
+    s.c.service();
+    TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+
+    hear(s.c, echo, repeaterEcho(frame, len, echo), 0, 0);
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received.back()));
+}
+
 // The delivery report of a channel text carries what the radio measured on the repeater's echo. Regression guard: it went
 // out with no signal and no hops, so clients showed "0,0 dB · 0 hops".
 void test_channel_echo_delivery_report_carries_the_echo_signal(void)
@@ -3884,6 +3906,7 @@ void setup()
     RUN_TEST(test_group_text_marks_replies_and_known_mentions);
     RUN_TEST(test_direct_relay_echo_reports_relayed_then_delivered);
     RUN_TEST(test_channel_echo_delivery_report_carries_the_echo_signal);
+    RUN_TEST(test_a_channel_text_waits_for_its_echo_from_the_moment_it_is_on_air);
     RUN_TEST(test_relayed_channel_text_carries_the_signal_it_was_heard_with);
     RUN_TEST(test_relayed_direct_message_times_out_silently);
     RUN_TEST(test_unrelayed_direct_message_times_out_as_failed);
