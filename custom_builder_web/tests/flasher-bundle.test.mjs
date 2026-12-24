@@ -125,6 +125,14 @@ test("bundle: an encrypted nRF52 artifact opens down to the application image an
   );
 });
 
+test("bundle: the DFU zip of a release is accepted as it is, without a bundle around it", async () => {
+  const name = "firmware-gat562_mesh_trial_tracker-2.8.303.zip";
+  const result = await resolveBundle(name, dfuZip(), { decrypt });
+  assert.equal(result.kind, "nrf52");
+  assert.equal(result.image.name, name);
+  assert.deepEqual([...result.dfu.bin], [1, 2, 3, 4]);
+});
+
 test("bundle: a corrupt or bootloader-carrying DFU zip is refused with a clear message", async () => {
   const corrupt = nrfBundleZip(text("this is not a zip"));
   await assert.rejects(resolveBundle("b.zip", corrupt, { decrypt }), /dañado/);

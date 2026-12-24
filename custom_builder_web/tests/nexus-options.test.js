@@ -58,12 +58,13 @@ test("bitmasks: 64-bit hex, decimal channel mask, default skipped", () => {
   assert.equal(emitOption(byId("drop_mask"), []), null);
 });
 
-test("keys: C array passes through, base64 is converted", () => {
-  assert.equal(
-    emitOption(byId("master_key_2"), "{ 0x01, 0x02 }"),
-    "{ 0x01, 0x02 }",
-  );
-  assert.equal(emitOption(byId("master_key_2"), "AQI="), "{ 0x01, 0x02 }");
+test("keys: a 32-byte C array, hex or base64 is accepted, another length is not", () => {
+  const array = `{ ${Array(32).fill("0xab").join(", ")} }`;
+  const emit = (v) => emitOption(byId("master_key_2"), v);
+  assert.equal(emit(array), array);
+  assert.equal(emit("ab".repeat(32)), array);
+  assert.equal(emit(Buffer.alloc(32, 0xab).toString("base64")), array);
+  assert.equal(emit("AQI="), null);
   assert.equal(emitOption(byId("master_key_2"), ""), null);
 });
 
