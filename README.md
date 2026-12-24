@@ -12,7 +12,7 @@ Meshtastic® firmware that also hears, writes and relays [MeshCore](https://gith
 
 </div>
 
-Based on Meshtastic firmware 2.8.3 and Jentastic/Nexus. Every release so far is a pre-release: try it at home before you put it on a repeater people depend on.
+Based on Meshtastic firmware 2.8.3 and Jentastic/Nexus. Releases are tested on only a few boards: read the notes of each one, and try it at home before you put it on a repeater people depend on.
 
 ## Why Meshtacore
 
