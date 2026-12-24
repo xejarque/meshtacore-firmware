@@ -61,7 +61,7 @@ On GitHub Actions Ubuntu runners, `actions/setup-python@v7` with `python-version
 
 ### Why Magnemite's Previous Pre-Check Failed
 
-Magnemite added a check before the build to remove `tool-scons` if `FortranCommon.py` was missing. On a cold cache, `tool-scons` is absent before the build starts. The wipe does not happen before the build — it happens **mid-build** when `penv/bin/pio` launches stage 2!
+Magnemite added a check before the build to remove `tool-scons` if `FortranCommon.py` was missing. On a cold cache, `tool-scons` is absent before the build starts. The wipe does not happen before the build - it happens **mid-build** when `penv/bin/pio` launches stage 2!
 
 ---
 
