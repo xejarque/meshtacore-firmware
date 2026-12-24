@@ -475,9 +475,9 @@ A relay built without the companion keeps its direct neighbours in the same comp
 
 - **Misclassification**: a Meshtastic unicast between two other nodes that happens to parse as MeshCore can be sniffed or relayed. Broadcasts and frames to or from this node are excluded by the Meshtastic veto and the trial decrypt.
 - **Hybrid sync loss**: the register value is measured, not characterised. Sensitivity and packet loss versus a normal build are unknown.
-- **SX126x only**: the hybrid receive is a register feature of that family. Other radios can run the code, but will not hear MeshCore with a Meshtastic sync word.
-- **No region scoping**: MeshCore repeaters can enforce region scoping through transport codes. This relay has no region map and forwards scoped floods like any other.
-- **No runtime configuration**: identity, advert intervals and relay on/off are build flags. The MeshCore side has no admin or config surface in the client yet.
+- **SX126x, LR11x0 and LR2021 only**: SX127x and SX128x cannot hear MeshCore with this firmware. The LR families alternate both sync words during the preamble when the profile allows it, and fall back to a static hybrid word otherwise.
+- **Regions are up to you**: scoped floods follow the regions configured with `/mc REGION`.
+- **No screens in the app**: relay mode, ADVERT period, flood limits, regions and the firewall are set with `/mc` commands and kept by `SAVE`. The official Meshtastic app has no form for them.
 - **Wall-clock time required**: group text, direct messages and ADVERTs are postponed until a valid time is available.
 - **A clock set back**: MeshCore uses Meshtastic's clock as it is. When a better time source corrects a clock that ran ahead, MeshCore nodes ignore our ADVERTs (and repeater logins) as replays for as long as the clock had been ahead, then take them again. ZephCore slews its clock instead; that was left out on purpose so both protocols share one clock.
 - **Filesystem required for continuity**: without `FSCom`, the identity is regenerated at boot and contacts are not persisted.

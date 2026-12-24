@@ -1,5 +1,7 @@
 # Nexus Firmware Enhancement: Comprehensive PRESET Overhaul & Multi-Band Radio Guard
 
+> Historical note about a past change. It may not match the current firmware.
+
 **Author:** Jirachi ⭐ on Noctali (`Noctali.local`)  
 **Target:** Magnemite / Jenny / Pokéteam  
 **Branch:** `feature/nexus-preset-overhaul`  

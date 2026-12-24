@@ -11,20 +11,20 @@ firmware that carries your own keys. For the command reference itself see
 
 Nexus commands travel over a normal mesh channel. It must be one of the trusted channels. You send a text message that starts with a dispatch prefix:
 
-| Prefix | Scope | Description |
-| --- | --- | --- |
-| `/mt <cmd>` | Broadcast, Meshtastic | Sent over the primary/first configured trusted channel. Runs every command except the MESHCORE family (refused: use `/mc`). Broadcast commands carry a **5-second rate limit** (per node). |
-| `/mc <cmd>` | Broadcast, MeshCore | Same as `/mtc MESHCORE <cmd>`: the MeshCore and region commands. |
-| `/mtc <cmd>` | Broadcast, both | Runs any command, MeshCore or Meshtastic. |
-| `/mtl <cmd>` | Local, Meshtastic | Executed on the sending node only; never leaves the radio. Works on any channel, MeshCore (`MC:`) included, and answers on the channel it was typed in. |
-| `/mcl <cmd>` | Local, MeshCore | `/mc` run locally. |
-| `/mtcl <cmd>` | Local, both | `/mtc` run locally. |
-| `/mt-device`, `/mc-device`, `/mtc-device !<hex8> <cmd>` | Targeted | Sent to one node by its hex node ID (e.g. `/mtc-device !defc895b INFO`). Bypasses the broadcast rate limit. |
-| `/mt-node`, `/mc-node`, `/mtc-node <short4> <cmd>` | Targeted | Sent to one node by its 4-char short name. Bypasses the rate limit. |
-| `/mt-mac`, `/mc-mac`, `/mtc-mac <hex4> <cmd>` | Targeted | Sent by the **last 2 bytes** of the MAC address as a hex suffix (e.g. `/mtc-mac 1a2b INFO`). |
-| `/mt-group`, `/mc-group`, `/mtc-group <grp> <cmd>` | Group | Sent to all nodes in group `<grp>`. |
+| Prefix                                                  | Scope                 | Description                                                                                                                                                                                |
+| ------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/mt <cmd>`                                             | Broadcast, Meshtastic | Sent over the primary/first configured trusted channel. Runs every command except the MESHCORE family (refused: use `/mc`). Broadcast commands carry a **5-second rate limit** (per node). |
+| `/mc <cmd>`                                             | Broadcast, MeshCore   | Same as `/mtc MESHCORE <cmd>`: the MeshCore and region commands.                                                                                                                           |
+| `/mtc <cmd>`                                            | Broadcast, both       | Runs any command, MeshCore or Meshtastic.                                                                                                                                                  |
+| `/mtl <cmd>`                                            | Local, Meshtastic     | Executed on the sending node only; never leaves the radio. Works on any channel, MeshCore (`MC:`) included, and answers on the channel it was typed in.                                    |
+| `/mcl <cmd>`                                            | Local, MeshCore       | `/mc` run locally.                                                                                                                                                                         |
+| `/mtcl <cmd>`                                           | Local, both           | `/mtc` run locally.                                                                                                                                                                        |
+| `/mt-device`, `/mc-device`, `/mtc-device !<hex8> <cmd>` | Targeted              | Sent to one node by its hex node ID (e.g. `/mtc-device !defc895b INFO`). Bypasses the broadcast rate limit.                                                                                |
+| `/mt-node`, `/mc-node`, `/mtc-node <short4> <cmd>`      | Targeted              | Sent to one node by its 4-char short name. Bypasses the rate limit.                                                                                                                        |
+| `/mt-mac`, `/mc-mac`, `/mtc-mac <hex4> <cmd>`           | Targeted              | Sent by the **last 2 bytes** of the MAC address as a hex suffix (e.g. `/mtc-mac 1a2b INFO`).                                                                                               |
+| `/mt-group`, `/mc-group`, `/mtc-group <grp> <cmd>`      | Group                 | Sent to all nodes in group `<grp>`.                                                                                                                                                        |
 
-The local roots (`/mtl`, `/mcl`, `/mtcl`) take no `-device`/`-node`/`-mac`/`-group` suffix and are refused when they arrive over the mesh. The old `/nexus*`, `/mcore*`, `/nl` and `/ml` roots no longer exist.
+The local roots (`/mtl`, `/mcl`, `/mtcl`) take no `-device`/`-node`/`-mac`/`-group` suffix and are refused when they arrive over the mesh. The old `/mcore*`, `/nl` and `/ml` roots no longer exist. `/nexus` and `/jt` still work and run like `/mtc`.
 
 Replies are queued back over the same channel the command arrived on.
 Broadcast commands are routed on the node's **trusted channel** (see §3)
@@ -40,11 +40,11 @@ A node decides whether an incoming packet is "an operator talking" by
 checking the sender's public key against **three independent lists**
 (`NexusModule::isAuthorizedAdmin`):
 
-| #   | Source                                             | Where it lives                                                                         | Mutable at runtime?                                          |
-| --- | -------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| 1   | **Admin keys** - `config.security.admin_key[0..2]` | Node config, baked via `USERPREFS_USE_ADMIN_KEY_0/1/2` build flags or set from the app | Yes, via normal Meshtastic config                            |
+| #   | Source                                             | Where it lives                                                                         | Mutable at runtime?                                        |
+| --- | -------------------------------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 1   | **Admin keys** - `config.security.admin_key[0..2]` | Node config, baked via `USERPREFS_USE_ADMIN_KEY_0/1/2` build flags or set from the app | Yes, via normal Meshtastic config                          |
 | 2   | **Secondary keys** - `nexus_secondary_keys[0..3]`  | Vault (on-flash, RAM-loaded)                                                           | **Yes** - `/mtc SKEY [1..4] <key\|OFF>` sets or wipes them |
-| 3   | **Master keys** - `NEXUS_MASTER_KEY_1..4`          | Compiled into the firmware binary                                                      | **No - irrevocable** (see §4)                                |
+| 3   | **Master keys** - `NEXUS_MASTER_KEY_1..4`          | Compiled into the firmware binary                                                      | **No - irrevocable** (see §4)                              |
 
 The same three lists are used by signature verification
 (`verifyTrustedSignature`): an XEdDSA-signed packet is matched against

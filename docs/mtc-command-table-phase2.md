@@ -1,5 +1,7 @@
 # Command table (phase 2, not implemented)
 
+> Design note, kept for history. `/nexus` and `/jt` were later brought back as aliases of `/mtc`. For the current commands see [mtc-commands.md](mtc-commands.md).
+
 Phase 1 replaced the `/nexus`, `/mcore`, `/nl` and `/ml` roots with `/mt`, `/mc`, `/mtc` and the local `/mtl`, `/mcl`,
 `/mtcl`. The roots live in `cmdRoots()` and `applyCommandScope()` (`src/modules/NexusCommandParse.h`). `/mc` prepends
 `MCORE`, `/mt` refuses the `MESHCORE`/`MCORE` family, `/mtc` runs everything. That is a minimal filter: no command carries

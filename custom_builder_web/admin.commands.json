@@ -102,6 +102,38 @@
       ]
     },
     {
+      "name": "OXIBACKUP",
+      "aliases": [],
+      "category": "11 Vault & Persistence",
+      "summary": "Identity and settings in their own flash page (nRF52840)",
+      "usage": [
+        {
+          "syntax": "OXIBACKUP",
+          "description": "nRF52840: shows the Oxi Backup, a copy of the node number, keys, owner, role, LoRa, channels and this firmware's vault in its own 4 KB flash page (`0xEC000`) outside LittleFS. Same format as Jentastic and OxiMesh. A factory reset does not erase the page (same as Jentastic): the private key, admin keys and channels stay in flash, so do not rely on it to wipe a node before handing it over."
+        },
+        {
+          "syntax": "OXIBACKUP NOW",
+          "description": "Writes the backup from the live settings and `/nexus.bin`. Only this command writes it, never automatically. Refused while `FREEZE` is on or encrypted storage is active."
+        },
+        {
+          "syntax": "OXIBACKUP RESTORE [CONFIRM]",
+          "description": "Without `CONFIRM`, says what would be restored. With it, puts everything back and reboots. The vault comes back only when it is ours: a Jentastic or OxiMesh vault is skipped. At boot, each settings file that is missing or does not decode takes its part of the backup on its own."
+        }
+      ]
+    },
+    {
+      "name": "RESCUE",
+      "aliases": [],
+      "category": "11 Vault & Persistence",
+      "summary": "Copy restored after a reset",
+      "usage": [
+        {
+          "syntax": "RESCUE [SHOW|SAVE|CLEAR]",
+          "description": "The copy put back after a factory reset: admin keys, channels, LoRa, role and name. `SAVE` writes it now and `CLEAR` removes it."
+        }
+      ]
+    },
+    {
       "name": "SAVE",
       "aliases": [],
       "category": "11 Vault & Persistence",
@@ -369,6 +401,18 @@
       ]
     },
     {
+      "name": "CHEM",
+      "aliases": [],
+      "category": "13 Hardware & Sensors",
+      "summary": "Battery chemistry",
+      "usage": [
+        {
+          "syntax": "CHEM [VARIANT|LIPO|NIMH|SODIUM|LIFEPO4]",
+          "description": "Battery chemistry: discharge curve and low-voltage cutoff. `VARIANT` goes back to the board default. Persist with `SAVE`."
+        }
+      ]
+    },
+    {
       "name": "ENV",
       "aliases": [],
       "category": "13 Hardware & Sensors",
@@ -515,6 +559,18 @@
       ]
     },
     {
+      "name": "STORM",
+      "aliases": [],
+      "category": "13 Hardware & Sensors",
+      "summary": "Timed deep sleep",
+      "usage": [
+        {
+          "syntax": "STORM <1-1440>",
+          "description": "Radio off and deep sleep of the whole node for that many minutes, then a reboot. Saves battery in bad weather."
+        }
+      ]
+    },
+    {
       "name": "TA",
       "aliases": [],
       "category": "13 Hardware & Sensors",
@@ -578,7 +634,19 @@
       "usage": [
         {
           "syntax": "HEALTH",
-          "description": "Comprehensive system health report: uptime, reboot reason & count, battery voltage/pct, heap, die temperature, channel and TX utilization, and noise floor."
+          "description": "Comprehensive system health report: uptime, reboot reason & count, battery voltage/pct, heap, die temperature, channel and TX utilization, noise floor and, on nRF52, the last six boots (`Resets:`)."
+        }
+      ]
+    },
+    {
+      "name": "POWERBANK",
+      "aliases": ["PBANK"],
+      "category": "13 Hardware, Sensors & Telemetry",
+      "summary": "",
+      "usage": [
+        {
+          "syntax": "POWERBANK",
+          "description": "Power bank status and cell temperature, on boards with one (Heltec Mesh Pocket V2)."
         }
       ]
     },
@@ -910,7 +978,7 @@
       "usage": [
         {
           "syntax": "FS",
-          "description": "Displays filesystem storage capacity: total, used, and free bytes (platform specific)."
+          "description": "Displays filesystem storage capacity: total, used, and free bytes (platform specific); on nRF52840 also the Oxi Backup page."
         }
       ]
     },
@@ -963,6 +1031,18 @@
         {
           "syntax": "TIME <epoch_sec>",
           "description": "Manually set system RTC clock time from Unix epoch timestamp (values below 1700000000 are rejected)."
+        }
+      ]
+    },
+    {
+      "name": "BUILD",
+      "aliases": [],
+      "category": "2 Help & Build Info",
+      "summary": "",
+      "usage": [
+        {
+          "syntax": "BUILD",
+          "description": "Build fingerprint: 8-digit hash of target, project `-D` flags and userPrefs (so of the excluded modules); ignores version and date. Same id = same options. Also stored in the image as `MTCBUILD:<id>`. Paged; names only, never values."
         }
       ]
     },
@@ -1742,6 +1822,18 @@
       "usage": []
     },
     {
+      "name": "CONVOLUTIONAL",
+      "aliases": ["CONV"],
+      "category": "7 Radio Configuration & RF Control",
+      "summary": "",
+      "usage": [
+        {
+          "syntax": "CONVOLUTIONAL [ON [8|9]|OFF]",
+          "description": "LR2021 only, off by default and not saved: every LoRa packet goes out with long-interleaved convolutional coding (`ON` = 4/6, `ON 9` = 4/8). **Only LR2021 nodes can hear it.** Other Meshtastic and MeshCore nodes stop receiving you, relayed packets included; you still receive them."
+        }
+      ]
+    },
+    {
       "name": "IGNORMQTT",
       "aliases": ["IGNOREMQTT"],
       "category": "7 Radio Configuration & RF Control",
@@ -2364,7 +2456,7 @@
       "name": "USERPREFS_NEXUS_FEATURES_MASK",
       "aliases": [],
       "category": "`/mtc FEATURES <NAME> ON`",
-      "summary": "bitmask (64 bits, hex): 0=Reenviar cifrados al móvil, 1=Reenviar PKI ajeno al móvil, 2=Desactivar reset de AGC, 3=CLIENT_BASE con tiempos de ROUTER_LATE",
+      "summary": "bitmask (64 bits, hex): 0=Reenviar cifrados al móvil, 1=Reenviar PKI ajeno al móvil, 2=Desactivar reset de AGC, 3=CLIENT_BASE con tiempos de ROUTER_LATE, 4=Túnel crudo MeshCore al móvil",
       "usage": []
     },
     {

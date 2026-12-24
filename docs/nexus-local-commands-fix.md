@@ -1,5 +1,7 @@
 # Nexus Firmware Fix: `/mtl` and `/jt-local` Ingress, Routing & Paging
 
+> Historical note about a past change. It may not match the current firmware.
+
 **Author:** Jirachi ⭐ on Noctali (`Noctali.local`)  
 **Target:** Magnemite / Pokéteam  
 **Branch:** `fix/nexus-local-commands`  

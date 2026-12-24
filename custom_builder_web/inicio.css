@@ -1,0 +1,379 @@
+/* Portada de Meshtacore: hoja de datos. Las demás páginas usan landing.css y styles.css. */
+@font-face {
+  font-family: Archivo;
+  src: url(fonts/archivo.woff2) format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+:root {
+  --papel: #eef1ea;
+  --hoja: #fafbf7;
+  --tinta: #14201a;
+  --gris: #4a5a50;
+  --raya: #b9c4ba;
+  --verde: #1a7f37;
+  --ambar: #9a6500;
+  --azul: #0a5fbf;
+  --boton: #fff;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --papel: #0f1512;
+  --hoja: #161e19;
+  --tinta: #e6ede7;
+  --gris: #a5b3a9;
+  --raya: #35423a;
+  --verde: #4cc26a;
+  --ambar: #e0a93a;
+  --azul: #6db0ff;
+  --boton: #08130c;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--papel);
+  scroll-padding-top: 1rem;
+}
+body {
+  margin: 0;
+  background: var(--papel);
+  color: var(--tinta);
+  font:
+    400 1.0625rem/1.55 Archivo,
+    system-ui,
+    sans-serif;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+a {
+  color: var(--verde);
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  color: var(--tinta);
+}
+:focus-visible {
+  outline: 3px solid var(--ambar);
+  outline-offset: 3px;
+}
+code {
+  font:
+    0.88em ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+}
+.ancho {
+  width: min(1240px, 100% - 2.5rem);
+  margin-inline: auto;
+}
+.cab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.6rem;
+  padding-block: 1rem;
+  border-bottom: 3px solid var(--tinta);
+}
+.cab nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.4rem;
+}
+.cab nav a {
+  color: var(--tinta);
+  text-decoration: none;
+}
+.cab nav a:hover {
+  text-decoration: underline;
+}
+.marca {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin-right: auto;
+  color: var(--tinta);
+  text-decoration: none;
+  font-weight: 750;
+  font-stretch: 112%;
+  font-size: 1.2rem;
+}
+.theme-toggle-btn {
+  font: inherit;
+  color: var(--gris);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.theme-icon {
+  display: none;
+}
+.portada {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: clamp(2rem, 6vw, 6rem);
+  padding-block: clamp(2.5rem, 6vw, 5rem);
+  align-items: center;
+}
+h1 {
+  font-size: clamp(2.6rem, 6.3vw, 5.4rem);
+  line-height: 0.97;
+  font-weight: 800;
+  font-stretch: 84%;
+  letter-spacing: -0.02em;
+}
+.entrada {
+  font-size: 1.25rem;
+  line-height: 1.5;
+  margin: 1.6rem 0 1.8rem;
+  max-width: 35em;
+}
+.acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.6rem;
+  align-items: center;
+}
+.boton {
+  background: var(--verde);
+  color: var(--boton);
+  text-decoration: none;
+  font-weight: 650;
+  padding: 0.8rem 1.5rem;
+}
+.boton:hover {
+  background: var(--tinta);
+  color: var(--papel);
+}
+.version {
+  color: var(--gris);
+  margin-top: 1.2rem;
+}
+.oled {
+  background: #1b211e;
+  padding: 1.5rem 1.5rem 2.4rem;
+  border-radius: 8px;
+}
+.oled svg {
+  background: #000;
+  width: 100%;
+  height: auto;
+  shape-rendering: crispEdges;
+}
+.portada figcaption {
+  color: var(--gris);
+  font-size: 0.95rem;
+  margin-top: 0.7rem;
+}
+.hoja {
+  background: var(--hoja);
+  border-top: 1px solid var(--raya);
+}
+.sec {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  gap: 1rem clamp(2rem, 5vw, 5rem);
+  padding-block: clamp(2.5rem, 5vw, 4rem);
+}
+.sec + .sec {
+  border-top: 1px solid var(--raya);
+}
+.sec h2 {
+  font-size: 1.7rem;
+  line-height: 1.1;
+  font-weight: 750;
+  font-stretch: 90%;
+}
+.sec h3 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  margin: 2.2rem 0 0.5rem;
+  color: var(--verde);
+}
+.sec h3:first-child {
+  margin-top: 0;
+}
+.sec > div > p {
+  max-width: 43em;
+}
+.sec > div > p + p,
+.sec > div > .datos + p,
+.sec > div > .tabla + p,
+.sec > div > ol + p {
+  margin-top: 1em;
+}
+.palabra {
+  margin: 2rem 0;
+  display: grid;
+  grid-template-columns: max-content repeat(2, minmax(0, 8.5rem));
+  gap: 0.5rem;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.palabra span {
+  padding-right: 1.5rem;
+}
+.palabra small {
+  display: block;
+  color: var(--gris);
+  font-size: 0.92rem;
+}
+.palabra b {
+  font-size: clamp(1.4rem, 3.5vw, 2.1rem);
+  line-height: 1;
+  text-align: center;
+  padding: 0.75rem 0;
+  border: 2px solid var(--raya);
+  color: var(--gris);
+  font-weight: 500;
+}
+.palabra .mt {
+  border-color: var(--verde);
+  color: var(--verde);
+  font-weight: 750;
+}
+.palabra .mc {
+  border-color: var(--ambar);
+  color: var(--ambar);
+  font-weight: 750;
+}
+.palabra .mt.res {
+  background: var(--verde);
+  color: var(--boton);
+}
+.palabra .mc.res {
+  background: var(--ambar);
+  color: var(--boton);
+}
+.datos {
+  list-style: none;
+  padding: 0;
+}
+.datos > li,
+.datos > div {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: 0.15rem 1.5rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--raya);
+}
+.datos dt,
+.datos b {
+  font-weight: 650;
+}
+.tabla {
+  overflow-x: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 39rem;
+  text-align: left;
+}
+th,
+td {
+  padding: 0.65rem 1.2rem 0.65rem 0;
+  border-top: 1px solid var(--raya);
+  vertical-align: top;
+  font-weight: 400;
+}
+thead th {
+  border-top: 0;
+  border-bottom: 2px solid var(--tinta);
+  font-weight: 700;
+}
+tbody th {
+  width: 38%;
+}
+td:nth-child(2) {
+  color: var(--gris);
+  width: 26%;
+}
+td:last-child {
+  font-weight: 550;
+}
+pre {
+  margin: 1.2rem 0;
+  padding: 1.1rem 1.3rem;
+  overflow-x: auto;
+  background: #0b110e;
+  color: #8fe3a5;
+  font:
+    0.92rem/1.75 ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+}
+pre i {
+  color: #a9b8ae;
+  font-style: normal;
+}
+ol {
+  padding-left: 1.2em;
+  max-width: 43em;
+}
+ol li {
+  margin-bottom: 0.6rem;
+  padding-left: 0.3em;
+}
+ol li::marker {
+  font-weight: 750;
+  color: var(--verde);
+}
+.placas {
+  columns: 13rem;
+  column-gap: 2rem;
+  list-style: none;
+  padding: 0;
+}
+.placas li {
+  padding: 0.12rem 0;
+  break-inside: avoid;
+}
+.pie {
+  border-top: 3px solid var(--tinta);
+  padding-block: 1.6rem 3.5rem;
+  color: var(--gris);
+  font-size: 0.95rem;
+}
+.pie p {
+  max-width: 62em;
+}
+.pie p + p {
+  margin-top: 0.6rem;
+}
+@media (max-width: 860px) {
+  .portada,
+  .sec {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .datos > li,
+  .datos > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .palabra {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .palabra span {
+    grid-column: 1/-1;
+    padding-top: 0.6rem;
+  }
+}
