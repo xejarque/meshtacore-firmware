@@ -3,7 +3,7 @@
 
 /* Main Layout: Sidebar + Content */
 .docs-layout {
-  width: min(1240px, 100% - 2.5rem);
+  width: min(1200px, 100% - 3rem);
   margin: 0 auto;
   display: flex;
   gap: clamp(2rem, 5vw, 5rem);
@@ -16,8 +16,8 @@
   flex-shrink: 0;
   padding: 2rem 0.5rem 3rem 0;
   position: sticky;
-  top: 0;
-  max-height: 100vh;
+  top: 4.25rem;
+  max-height: calc(100vh - 4.25rem);
   overflow-y: auto;
 }
 
@@ -72,7 +72,7 @@
 }
 
 .docs-section h1 {
-  font-size: clamp(2.1rem, 4.5vw, 3.4rem);
+  font-size: clamp(2.1rem, 4.4vw, 3.1rem);
   font-weight: 800;
   margin-bottom: 0.65rem;
   color: var(--text-main);
@@ -113,11 +113,11 @@
   padding: 1rem 1.25rem;
   margin: 1.5rem 0;
   border: 1px solid;
-  font-size: 0.9rem;
+  font-size: 0.98rem;
 }
 
 .callout-info {
-  background: var(--amber-soft);
+  background: var(--hoja);
   border-color: var(--accent-blue);
   color: var(--text-main);
 }
@@ -231,7 +231,7 @@ code {
 
 .cmd-desc {
   color: var(--text-muted);
-  font-size: 0.88rem;
+  font-size: 0.97rem;
 }
 
 /* Search Input */
@@ -241,18 +241,6 @@ code {
 
 .docs-search-input {
   width: 100%;
-  background: var(--input-bg);
-  border: 1px solid var(--input-border);
-  color: var(--text-main);
-  padding: 0.55rem 0.7rem;
-  font-size: 1rem;
-  font-family: inherit;
-  outline: none;
-  transition: border-color 0.15s ease;
-}
-
-.docs-search-input:focus {
-  border-color: var(--input-focus);
 }
 
 /* Responsive */
@@ -283,4 +271,46 @@ code {
 }
 .docs-main li + li {
   margin-top: 0.35rem;
+}
+
+.callout,
+.code-block,
+.cmd-card {
+  border-radius: var(--r2);
+}
+.callout {
+  border-color: var(--raya);
+}
+code,
+.cmd-badge {
+  border: 0;
+  border-radius: 5px;
+}
+.code-block code {
+  padding: 0;
+  background: none;
+}
+.sidebar-menu a {
+  padding: 0.35rem 0.7rem;
+  border-radius: var(--r2);
+}
+.sidebar-menu a:hover {
+  text-decoration: none;
+}
+.sidebar-menu a.active {
+  background: var(--verde-suave);
+  color: var(--verde-fuerte);
+}
+.docs-table-wrapper {
+  border: 1px solid var(--raya);
+  border-radius: var(--r2);
+  background: var(--hoja);
+}
+.docs-section h3 {
+  color: var(--tinta);
+  font-weight: 700;
+}
+
+.sidebar-cat-title {
+  padding-left: 0.7rem;
 }

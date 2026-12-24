@@ -26,7 +26,6 @@
 .flasher-field {
   display: block;
   width: 100%;
-  box-sizing: border-box;
 }
 
 .flasher-title {
@@ -278,4 +277,48 @@
   margin-top: 0.6rem;
   font-weight: 600;
   cursor: pointer;
+}
+
+.flasher {
+  padding: 1.25rem 1.5rem;
+  margin-top: 1.5rem;
+  border-radius: var(--r);
+}
+.flasher-bar {
+  border-radius: 999px;
+}
+.flasher-image,
+.flasher-log,
+.flasher-modal-option,
+.update-warning {
+  border-radius: var(--r2);
+}
+.flasher-modal {
+  border-radius: var(--r);
+}
+.flasher-modal-steps li::before {
+  border-radius: 50%;
+}
+.update-tabs {
+  margin: 1.75rem 0 1.25rem;
+}
+.update-tab {
+  padding: 0.75rem 1rem;
+  border-bottom-width: 3px;
+  font-weight: 600;
+}
+.update-tab[aria-selected="true"] {
+  font-weight: 700;
+}
+.update-warning {
+  margin: 1.25rem 0;
+  padding: 1rem 1.15rem;
+  font-size: 0.97rem;
+}
+.update-confirm {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin-top: 0.8rem;
+  font-size: 0.97rem;
 }

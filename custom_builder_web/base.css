@@ -1,33 +1,55 @@
-/* Base común de toda la web: fuente, colores, cabecera y pie. */
+/* Base común de toda la web: fuentes, colores, cabecera, pie, botones y campos. */
 @font-face {
-  font-family: Archivo;
-  src: url(fonts/archivo.woff2) format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
+  font-family: Manrope;
+  src: url(fonts/manrope.woff2) format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url(fonts/jetbrains-mono.woff2) format("woff2");
+  font-weight: 100 800;
   font-display: swap;
 }
 :root {
-  --papel: #eef1ea;
-  --hoja: #fafbf7;
-  --tinta: #14201a;
-  --gris: #4a5a50;
-  --raya: #b9c4ba;
-  --verde: #1a7f37;
-  --ambar: #9a6500;
-  --azul: #0a5fbf;
+  --papel: #f3f7f5;
+  --hoja: #fff;
+  --tinta: #12261f;
+  --gris: #50635a;
+  --raya: #d3dfd8;
+  --borde: #a9bcb2;
+  --verde: #0a7549;
+  --verde-fuerte: #075936;
+  --verde-suave: #e3f3ea;
+  --ambar: #b84708;
+  --ambar-suave: #fdf0e5;
+  --azul: #1f5fae;
   --boton: #fff;
+  --cielo: #a9d5df;
+  --sombra: 0 1px 2px rgb(18 38 31 / 6%), 0 6px 20px rgb(18 38 31 / 6%);
+  --r: 12px;
+  --r2: 8px;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --flecha: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 6 4.5 4.5L12.5 6' fill='none' stroke='%2350635a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --papel: #0f1512;
-  --hoja: #161e19;
-  --tinta: #e6ede7;
-  --gris: #a5b3a9;
-  --raya: #35423a;
-  --verde: #4cc26a;
-  --ambar: #e0a93a;
-  --azul: #6db0ff;
-  --boton: #08130c;
+  --papel: #0a1715;
+  --hoja: #11221f;
+  --tinta: #e7f1ec;
+  --gris: #a3b8ae;
+  --raya: #263d37;
+  --borde: #4a665d;
+  --verde: #45d392;
+  --verde-fuerte: #7ce6b5;
+  --verde-suave: #12332a;
+  --ambar: #ff9d5c;
+  --ambar-suave: #35241a;
+  --azul: #84b8f5;
+  --boton: #05170f;
+  --cielo: #06151d;
+  --sombra: none;
+  --flecha: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 6 4.5 4.5L12.5 6' fill='none' stroke='%23a3b8ae' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 * {
@@ -35,16 +57,19 @@
 }
 html {
   background: var(--papel);
-  scroll-padding-top: 1rem;
+  scroll-padding-top: 6rem;
+  -webkit-text-size-adjust: 100%;
 }
 body {
   margin: 0;
   background: var(--papel);
   color: var(--tinta);
   font:
-    400 1.0625rem/1.55 Archivo,
+    450 1.0625rem/1.6 Manrope,
     system-ui,
     sans-serif;
+  font-variant-ligatures: no-contextual;
+  -webkit-font-smoothing: antialiased;
 }
 h1,
 h2,
@@ -57,6 +82,18 @@ dd,
 figure {
   margin: 0;
 }
+h1,
+h2,
+h3 {
+  font-weight: 750;
+  letter-spacing: -0.022em;
+  line-height: 1.18;
+  text-wrap: balance;
+}
+strong,
+b {
+  font-weight: 700;
+}
 img,
 svg {
   display: block;
@@ -65,70 +102,107 @@ svg {
 a {
   color: var(--verde);
   text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
 }
 a:hover {
-  color: var(--tinta);
+  text-decoration-thickness: 2px;
 }
 :focus-visible {
-  outline: 3px solid var(--ambar);
-  outline-offset: 3px;
+  outline: 3px solid var(--azul);
+  outline-offset: 2px;
 }
 code {
-  font:
-    0.88em ui-monospace,
-    Menlo,
-    Consolas,
-    monospace;
+  font-family: var(--mono);
+  font-size: 0.88em;
 }
 .ancho {
-  width: min(1240px, 100% - 2.5rem);
+  width: min(1200px, 100% - 3rem);
   margin-inline: auto;
 }
+
+/* Cabecera: el color llega a los bordes aunque el contenido vaya centrado. */
 .cab {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 1.6rem;
-  padding-block: 1rem;
-  border-bottom: 3px solid var(--tinta);
+  gap: 1.75rem;
+  min-height: 4.25rem;
+  background: var(--papel);
+  box-shadow:
+    0 0 0 100vmax var(--papel),
+    0 1px 0 100vmax var(--raya);
+  clip-path: inset(0 -100vmax -1px);
 }
 .cab nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem 1.4rem;
+  gap: 0.25rem;
 }
 .cab nav a {
+  padding: 0.45rem 0.8rem;
+  border-radius: var(--r2);
   color: var(--tinta);
+  font-size: 0.98rem;
+  font-weight: 600;
   text-decoration: none;
-}
-.cab nav a[aria-current] {
-  font-weight: 700;
+  white-space: nowrap;
 }
 .cab nav a:hover {
-  text-decoration: underline;
+  background: color-mix(in srgb, var(--tinta) 7%, transparent);
+}
+.cab nav a[aria-current] {
+  background: var(--verde-suave);
+  color: var(--verde-fuerte);
 }
 .marca {
   display: flex;
-  gap: 0.6rem;
+  gap: 0.65rem;
   align-items: center;
   margin-right: auto;
   color: var(--tinta);
   text-decoration: none;
-  font-weight: 750;
-  font-stretch: 112%;
-  font-size: 1.2rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-size: 1.25rem;
 }
 .theme-toggle-btn {
-  font: inherit;
-  color: var(--gris);
+  min-width: 5.2rem;
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--r2);
   background: none;
-  border: 0;
-  padding: 0;
+  color: var(--tinta);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
   cursor: pointer;
 }
+.theme-toggle-btn:hover {
+  border-color: var(--tinta);
+}
+@media (min-width: 1000px) {
+  .cab {
+    position: sticky;
+    top: 0;
+    z-index: 1000;
+  }
+}
+@media (max-width: 999px) {
+  .cab {
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    padding-block: 0.75rem 0.5rem;
+  }
+  .cab nav {
+    order: 3;
+    width: calc(100% + 3rem);
+    margin-inline: -1.5rem;
+    padding-inline: 0.7rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
 .pie {
-  border-top: 3px solid var(--tinta);
-  padding-block: 1.6rem 3.5rem;
+  border-top: 1px solid var(--raya);
+  padding-block: 2rem 3.5rem;
   color: var(--gris);
   font-size: 0.95rem;
 }
@@ -137,4 +211,148 @@ code {
 }
 .pie p + p {
   margin-top: 0.6rem;
+}
+
+/* Botones y campos: una sola forma en toda la web. */
+.btn,
+.boton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  padding: 0.6rem 1.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.boton,
+.btn-primary {
+  background: var(--verde);
+  color: var(--boton);
+}
+.boton:hover,
+.btn-primary:hover {
+  background: var(--verde-fuerte);
+  color: var(--boton);
+}
+.boton.claro,
+.btn-secondary,
+.btn-outline {
+  background: var(--hoja);
+  border-color: var(--borde);
+  color: var(--tinta);
+}
+.boton.claro:hover,
+.btn-secondary:hover,
+.btn-outline:hover {
+  border-color: var(--verde);
+  color: var(--verde);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-sm {
+  min-height: 40px;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.94rem;
+}
+.btn-lg {
+  min-height: 54px;
+  padding: 0.8rem 1.6rem;
+  font-size: 1.1rem;
+}
+input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]),
+select,
+textarea {
+  min-height: 46px;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--r2);
+  background-color: var(--hoja);
+  color: var(--tinta);
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+select {
+  appearance: none;
+  padding-right: 2.7rem;
+  background-image: var(--flecha);
+  background-repeat: no-repeat;
+  background-position: right 0.9rem center;
+  background-size: 1rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+input::placeholder {
+  color: var(--gris);
+  opacity: 0.8;
+}
+input:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--gris);
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--verde) 35%, transparent);
+  outline-offset: 0;
+  border-color: var(--verde);
+}
+input:disabled,
+select:disabled {
+  background-color: color-mix(in srgb, var(--tinta) 5%, var(--hoja));
+  color: var(--gris);
+  cursor: not-allowed;
+}
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  margin: 0;
+  accent-color: var(--verde);
+  cursor: pointer;
+}
+progress {
+  accent-color: var(--verde);
+}
+
+/* Ilustraciones de los tres sitios donde puede vivir un nodo. */
+.ilus {
+  display: block;
+  aspect-ratio: 48/25;
+  background: center/cover no-repeat;
+}
+.ilus.companion {
+  background-image: url(img/companion-dia.svg);
+}
+.ilus.base {
+  background-image: url(img/base-dia.svg);
+}
+.ilus.router {
+  background-image: url(img/router-dia.svg);
+}
+[data-theme="dark"] .ilus.companion {
+  background-image: url(img/companion-noche.svg);
+}
+[data-theme="dark"] .ilus.base {
+  background-image: url(img/base-noche.svg);
+}
+[data-theme="dark"] .ilus.router {
+  background-image: url(img/router-noche.svg);
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
 }
