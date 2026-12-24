@@ -1,7 +1,6 @@
 {
   "id": "04",
   "title": "Zero-Hop",
-  "icon": "🎯",
   "intro": "Zero-Hop evita que tu nodo repita (reenvíe) paquetes que ya han llegado directamente a los repetidores que tienes cerca, así no se repite lo que ya se ha oído. Meshtacore lleva su propia lista de repetidores (una máscara de 256 posibles) y, cuando Zero-Hop está activado, esa lista sustituye a la de Meshtastic basada en favoritos. Si está apagado, funciona la de Meshtastic. Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {

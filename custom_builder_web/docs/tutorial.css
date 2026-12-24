@@ -11,8 +11,8 @@
 }
 
 .tutorial h1 {
-  font-size: 2.4rem;
-  line-height: 1.2;
+  font-size: clamp(2.1rem, 4.5vw, 3.4rem);
+  line-height: 1;
 }
 
 .tutorial h2 {
@@ -49,7 +49,6 @@
 .tutorial .callout {
   font-size: 1.15rem;
   padding: 1.2rem 1.5rem;
-  border-left-width: 8px;
 }
 
 .tutorial .callout strong {
@@ -57,7 +56,7 @@
 }
 
 .callout-warning {
-  background: rgba(154, 103, 0, 0.12);
+  background: var(--amber-soft);
   border-color: var(--accent-amber);
   color: var(--text-main);
 }
@@ -74,11 +73,9 @@
   counter-increment: paso;
   position: relative;
   background: var(--card-bg);
-  border: 2px solid var(--card-border);
-  border-radius: 12px;
+  border: 1px solid var(--card-border);
   padding: 1.3rem 1.4rem 1.3rem 5rem;
   margin-bottom: 1.2rem;
-  box-shadow: var(--card-shadow);
 }
 
 .steps > li::before {
@@ -88,9 +85,8 @@
   top: 1.1rem;
   width: 3rem;
   height: 3rem;
-  border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 1.6rem;
   font-weight: 800;
   display: flex;
@@ -111,8 +107,7 @@
 /* Diagramas incrustados */
 .diagram {
   margin: 1.8rem 0;
-  border: 2px solid var(--card-border);
-  border-radius: 12px;
+  border: 1px solid var(--card-border);
   overflow: hidden;
   background: var(--card-bg);
 }
@@ -138,9 +133,8 @@
   width: fit-content;
   margin-top: 0.8rem;
   padding: 0.7rem 1.4rem;
-  border-radius: 10px;
   background: var(--accent-blue);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 1.2rem;
   font-weight: 700;
   text-decoration: none;
@@ -160,7 +154,6 @@
 .glossary > div {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: 10px;
   padding: 0.9rem 1.2rem;
 }
 
@@ -192,7 +185,6 @@
 .badge {
   display: inline-block;
   padding: 0.15rem 0.7rem;
-  border-radius: 999px;
   font-size: 0.95rem;
   font-weight: 700;
   border: 2px solid;
@@ -208,7 +200,7 @@
 .badge-adv {
   color: var(--accent-amber);
   border-color: var(--accent-amber);
-  background: rgba(154, 103, 0, 0.12);
+  background: var(--amber-soft);
 }
 
 .tutorial a:focus-visible,
@@ -227,4 +219,14 @@
   .diagram iframe {
     height: 520px;
   }
+}
+
+.tutorial .docs-main p + p {
+  margin-top: 1em;
+}
+.tutorial .steps {
+  padding: 0;
+}
+.tutorial code {
+  overflow-wrap: anywhere;
 }

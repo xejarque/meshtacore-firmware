@@ -7,9 +7,9 @@ const WORKFLOW_FILE = "custom_builder.yml";
 
 /** Perfil de nodo tal como se muestra en el cuerpo del issue de compilación. */
 const PRESET_ISSUE_LABELS = {
-  companion: "📱 Companion (llevar encima o interiores, no repite)",
-  client_base: "🏙️ Client Base (nodo fijo exterior: ciudad, azotea, balcón)",
-  solar_repeater: "🏔️ Router (montañas, gran cobertura o nodos troncales)",
+  companion: "Companion (llevar encima o interiores, no repite)",
+  client_base: "Client Base (nodo fijo exterior: ciudad, azotea, balcón)",
+  solar_repeater: "Router (montañas, gran cobertura o nodos troncales)",
 };
 
 /** Ids of the dispatch runs that already exist, so the flasher never mistakes one of them for the new build. */
@@ -251,7 +251,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function setTimezone(val, label, isManual = false) {
     if (timezoneString) timezoneString.value = val;
     if (tzBadge) {
-      tzBadge.textContent = isManual ? `🔧 Manual: ${label}` : `🌍 ${label}`;
+      tzBadge.textContent = isManual ? `Manual: ${label}` : label;
     }
     if (tzHelper) {
       tzHelper.textContent = isManual
@@ -783,7 +783,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function setCoordsFromMap(lat, lon) {
     fixedLat.value = lat.toFixed(6);
     fixedLon.value = lon.toFixed(6);
-    mapStatus.innerHTML = `📍 Coordenadas seleccionadas: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>`;
+    mapStatus.innerHTML = `Coordenadas seleccionadas: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>`;
     syncTimezoneWithCoords(lat, lon);
     if (typeof updateLivePreview === "function") updateLivePreview();
   }
@@ -797,7 +797,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       marker.setLatLng([lat, lon]);
       map.setView([lat, lon], 14);
-      mapStatus.innerHTML = `📍 Coordenadas seleccionadas: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>`;
+      mapStatus.innerHTML = `Coordenadas seleccionadas: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>`;
       syncTimezoneWithCoords(lat, lon);
       if (typeof updateLivePreview === "function") updateLivePreview();
     }
@@ -807,7 +807,7 @@ document.addEventListener("DOMContentLoaded", () => {
   fixedLon.addEventListener("input", syncMapFromInputs);
 
   async function fetchIpLocation() {
-    mapStatus.innerHTML = "🌐 Consultando ubicación aproximada por red/IP...";
+    mapStatus.innerHTML = "Consultando ubicación aproximada por red/IP...";
     try {
       const res = await fetch("https://ipwho.is/");
       const data = await res.json();
@@ -822,7 +822,7 @@ document.addEventListener("DOMContentLoaded", () => {
           map.setView([lat, lon], 13);
         }
         const cityStr = [data.city, data.region].filter(Boolean).join(", ");
-        mapStatus.innerHTML = `📍 Ubicación detectada por red (${escapeAttr(cityStr || "Aproximada")}): <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>.<br><small style="color: var(--accent-blue);">El navegador o el sistema denegó el GPS exacto. Puedes afinar la posición haciendo clic o arrastrando el marcador en el mapa.</small>`;
+        mapStatus.innerHTML = `Ubicación detectada por red (${escapeAttr(cityStr || "Aproximada")}): <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>.<br><small style="color: var(--accent-blue);">El navegador o el sistema denegó el GPS exacto. Puedes afinar la posición haciendo clic o arrastrando el marcador en el mapa.</small>`;
         syncTimezoneWithCoords(lat, lon);
         if (
           data.timezone &&
@@ -839,7 +839,7 @@ document.addEventListener("DOMContentLoaded", () => {
         throw new Error(data.message || "Sin respuesta");
       }
     } catch (err) {
-      mapStatus.innerHTML = `⚠️ No se pudo obtener la ubicación automática (${escapeAttr(err.message)}). Puedes hacer clic directamente en cualquier punto del mapa para fijar tu posición.`;
+      mapStatus.innerHTML = `No se pudo obtener la ubicación automática (${escapeAttr(err.message)}). Puedes hacer clic directamente en cualquier punto del mapa para fijar tu posición.`;
     }
   }
 
@@ -869,7 +869,7 @@ document.addEventListener("DOMContentLoaded", () => {
           marker.setLatLng([lat, lon]);
           map.setView([lat, lon], 15);
         }
-        mapStatus.innerHTML = `✅ Ubicación detectada vía GPS/WiFi: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>${alt ? ` (Alt: ${alt}m)` : ""}`;
+        mapStatus.innerHTML = `Ubicación detectada vía GPS/WiFi: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong>${alt ? ` (Alt: ${alt}m)` : ""}`;
         syncTimezoneWithCoords(lat, lon);
         if (typeof updateLivePreview === "function") updateLivePreview();
       },
@@ -1139,7 +1139,7 @@ ${encryptedConfig}
         issueStatus.className = "status-msg status-success";
         issueStatus.classList.remove("hidden");
         issueStatus.innerHTML = `
-          <strong>🚀 Se ha abierto una pestaña de GitHub.</strong><br>
+          <strong>Se ha abierto una pestaña de GitHub.</strong><br>
           Ve a esa pestaña y pulsa el botón verde <strong>«Submit new issue»</strong>. Si GitHub te pide entrar, usa tu cuenta (o crea una gratis). Después tarda entre 5 y 20 minutos y GitHub te avisará por correo.<br>
           Si no se ha abierto la pestaña, pulsa el enlace de abajo.<br>
           <a href="${url}" target="_blank" style="color: var(--accent-blue); font-weight: 600; text-decoration: underline; margin-top: 6px; display: inline-block;">
@@ -1235,7 +1235,7 @@ ${encryptedConfig}
         dispatchStatus.className = "status-msg status-success";
         const runUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/actions/workflows/${WORKFLOW_FILE}`;
         dispatchStatus.innerHTML = `
-          <strong>🚀 ¡Compilación iniciada con éxito!</strong><br>
+          <strong>¡Compilación iniciada con éxito!</strong><br>
           GitHub Actions está compilando tu firmware para la placa <strong>${data.target}</strong>.<br>
           <a href="${runUrl}" target="_blank" style="color: var(--accent-blue); font-weight: 600; text-decoration: underline; margin-top: 6px; display: inline-block;">
             Ver progreso de compilación en GitHub Actions ↗

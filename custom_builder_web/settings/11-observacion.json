@@ -1,7 +1,6 @@
 {
   "id": "11",
   "title": "Observación",
-  "icon": "📡",
   "intro": "Estadísticas de lo que oye tu nodo y la lista de nodos vigilados. Casi todo es solo lectura y no cambia nada. Los escaneos de red y de clientes hacen que el nodo transmita, así que se piden con confirmación. Las estadísticas y la lista de vigilancia viven en la memoria del nodo: se pierden al reiniciar.",
   "entries": [
     {

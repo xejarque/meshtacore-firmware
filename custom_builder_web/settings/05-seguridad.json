@@ -1,7 +1,6 @@
 {
   "id": "05",
   "title": "Seguridad y funciones",
-  "icon": "🔐",
   "intro": "Aquí decides quién puede darle órdenes /mtc a tu nodo y cómo se trata a los que no están autorizados, y activas funciones especiales de comportamiento. Todo viene apagado por defecto. Cuidado: «Exigir firma» y «Aceptar por DM» determinan el acceso remoto a tu nodo. Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {
@@ -56,7 +55,11 @@
       "title": "Favorito automático en un canal propio",
       "help": "Como el favorito automático en canal Nexus, pero en el canal ordinario que tú elijas (0 a 7). Cualquier paquete descodificado de otro nodo en ese canal lo marca como favorito.",
       "risk": "write",
-      "read": { "cmd": "SECURITY", "pattern": "FAV_XT:\\S+\\s+ch(\\d)", "state": "FAV_XT:(on|off)" },
+      "read": {
+        "cmd": "SECURITY",
+        "pattern": "FAV_XT:\\S+\\s+ch(\\d)",
+        "state": "FAV_XT:(on|off)"
+      },
       "fields": [{ "key": "ch", "title": "Canal", "min": 0, "max": 7 }],
       "write": { "set": "SECURITY AFX {ch}", "off": "SECURITY AFX OFF" }
     },

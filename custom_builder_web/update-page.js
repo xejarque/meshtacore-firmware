@@ -68,7 +68,7 @@ function log(line) {
   ui.log.scrollTop = ui.log.scrollHeight;
 }
 
-function showDialog({ icon, title, steps, actions }) {
+function showDialog({ title, steps, actions }) {
   const buttons = actions.map(({ label, primary }) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -84,24 +84,19 @@ function showDialog({ icon, title, steps, actions }) {
     item.textContent = step;
     list.append(item);
   }
-  const iconEl = document.createElement("div");
-  iconEl.className = "flasher-modal-icon";
-  iconEl.setAttribute("aria-hidden", "true");
-  iconEl.textContent = icon;
   const heading = document.createElement("h3");
   heading.textContent = title;
   const actionsEl = document.createElement("div");
   actionsEl.className = "flasher-modal-actions";
   actionsEl.append(...buttons);
-  ui.modal.replaceChildren(iconEl, heading, list, actionsEl);
+  ui.modal.replaceChildren(heading, list, actionsEl);
   ui.modal.showModal();
 }
 
 /** A yes/no question in the modal; resolves true only for the confirming button. */
-function askToContinue({ icon, title, steps, confirmLabel }) {
+function askToContinue({ title, steps, confirmLabel }) {
   return new Promise((resolve) => {
     showDialog({
-      icon,
       title,
       steps,
       actions: [{ label: "Cancelar" }],
@@ -137,10 +132,11 @@ async function confirmReleaseMatchesNode(session, image) {
     log(`No se pudo leer la build instalada: ${errorText(error)}`);
   }
   const verdict = compareBuilds(nodeId, releaseId);
-  log(`Build de la placa: ${nodeId ?? "?"} · de la release: ${releaseId ?? "?"}`);
+  log(
+    `Build de la placa: ${nodeId ?? "?"} · de la release: ${releaseId ?? "?"}`,
+  );
   if (verdict === "same") return true;
   return askToContinue({
-    icon: "⚠️",
     title:
       verdict === "different"
         ? "La placa no tiene la build estándar de esta release"
@@ -178,7 +174,6 @@ async function installFromScratch(session, image, loader, reason) {
   const factory = await image.getFactory?.();
   if (!factory) throw new Error(reason);
   const ok = await askToContinue({
-    icon: "⚠️",
     title: "Instalación completa: se borrará la placa",
     steps: [
       "La placa no tiene firmware de Meshtastic con el reparto de memoria de esta release.",
@@ -248,7 +243,6 @@ async function updateBoard(image, buttons) {
       "success",
     );
     showDialog({
-      icon: "✅",
       title: installed ? "¡Placa instalada!" : "¡Placa actualizada!",
       steps: [
         "La placa se ha reiniciado sola con el firmware nuevo.",
@@ -276,7 +270,6 @@ async function updateBoard(image, buttons) {
 function confirmThenUpdate(image, buttons) {
   ui.bar.classList.remove("is-error");
   showDialog({
-    icon: "🔌",
     title: "Conecta la placa por USB",
     steps: [
       "Usa un cable USB que transmita datos y conecta la placa.",
@@ -289,7 +282,7 @@ function confirmThenUpdate(image, buttons) {
   const go = document.createElement("button");
   go.type = "button";
   go.className = "btn btn-sm btn-primary";
-  go.textContent = "🔌 Actualizar";
+  go.textContent = "Actualizar";
   go.addEventListener("click", () => {
     ui.modal.close();
     updateBoard(image, buttons);

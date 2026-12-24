@@ -1,7 +1,6 @@
 {
   "id": "12",
   "title": "Mensajería",
-  "icon": "💬",
   "intro": "Respuesta automática a pings públicos, reenvío de mensajes directos, MQTT y envíos puntuales. Para escribir mensajes sueltos (TEXT, DM) usa la consola. Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {

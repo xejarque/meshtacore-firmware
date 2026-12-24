@@ -1,0 +1,140 @@
+/* Base común de toda la web: fuente, colores, cabecera y pie. */
+@font-face {
+  font-family: Archivo;
+  src: url(fonts/archivo.woff2) format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+:root {
+  --papel: #eef1ea;
+  --hoja: #fafbf7;
+  --tinta: #14201a;
+  --gris: #4a5a50;
+  --raya: #b9c4ba;
+  --verde: #1a7f37;
+  --ambar: #9a6500;
+  --azul: #0a5fbf;
+  --boton: #fff;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --papel: #0f1512;
+  --hoja: #161e19;
+  --tinta: #e6ede7;
+  --gris: #a5b3a9;
+  --raya: #35423a;
+  --verde: #4cc26a;
+  --ambar: #e0a93a;
+  --azul: #6db0ff;
+  --boton: #08130c;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  background: var(--papel);
+  scroll-padding-top: 1rem;
+}
+body {
+  margin: 0;
+  background: var(--papel);
+  color: var(--tinta);
+  font:
+    400 1.0625rem/1.55 Archivo,
+    system-ui,
+    sans-serif;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+figure {
+  margin: 0;
+}
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+a {
+  color: var(--verde);
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  color: var(--tinta);
+}
+:focus-visible {
+  outline: 3px solid var(--ambar);
+  outline-offset: 3px;
+}
+code {
+  font:
+    0.88em ui-monospace,
+    Menlo,
+    Consolas,
+    monospace;
+}
+.ancho {
+  width: min(1240px, 100% - 2.5rem);
+  margin-inline: auto;
+}
+.cab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.6rem;
+  padding-block: 1rem;
+  border-bottom: 3px solid var(--tinta);
+}
+.cab nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.4rem;
+}
+.cab nav a {
+  color: var(--tinta);
+  text-decoration: none;
+}
+.cab nav a[aria-current] {
+  font-weight: 700;
+}
+.cab nav a:hover {
+  text-decoration: underline;
+}
+.marca {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin-right: auto;
+  color: var(--tinta);
+  text-decoration: none;
+  font-weight: 750;
+  font-stretch: 112%;
+  font-size: 1.2rem;
+}
+.theme-toggle-btn {
+  font: inherit;
+  color: var(--gris);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.pie {
+  border-top: 3px solid var(--tinta);
+  padding-block: 1.6rem 3.5rem;
+  color: var(--gris);
+  font-size: 0.95rem;
+}
+.pie p {
+  max-width: 62em;
+}
+.pie p + p {
+  margin-top: 0.6rem;
+}

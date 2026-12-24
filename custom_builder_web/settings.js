@@ -503,7 +503,7 @@ export class SettingsPanel {
           className: c.id === this.section ? "on" : "",
           onclick: () => ((this.section = c.id), this.render()),
         },
-        `${c.icon || "•"} ${c.title}`,
+        c.title,
       );
       nav.append(b);
     }
@@ -524,7 +524,7 @@ export class SettingsPanel {
     const sec = this.current;
     if (!sec) return;
     this.main.replaceChildren(
-      h("h2", {}, `${sec.icon || ""} ${sec.title}`),
+      h("h2", {}, sec.title),
       h("p", { className: "sx-intro" }, sec.intro),
       ...sec.entries.filter((e) => this.matches(e)).map((e) => this.card(e)),
     );

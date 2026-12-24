@@ -1,7 +1,6 @@
 {
   "id": "07",
   "title": "Radio y rol",
-  "icon": "📡",
   "intro": "Cómo se comporta la radio de tu nodo: su rol en la malla, qué retransmite y con cuánta potencia. Aquí no hay presets a propósito: en España todos usan el mismo y está en el nodo desde fábrica. Cambiar el rol, el preámbulo o la potencia puede dejarte aislado de la malla o saltarte la normativa local, así que esas opciones piden confirmación. Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {
@@ -12,16 +11,56 @@
       "risk": "danger",
       "read": { "cmd": "ROLE", "pattern": "ROLE:\\s*\\S+\\s*\\((\\d+)\\)" },
       "options": [
-        { "value": "0", "title": "CLIENT", "help": "Nodo normal con app. Repite lo que oye según las reglas habituales. Es la opción recomendada para el uso personal." },
-        { "value": "1", "title": "CLIENT_MUTE", "help": "Como CLIENT pero no retransmite nada de otros. Solo habla por sí mismo." },
-        { "value": "2", "title": "ROUTER", "help": "Repetidor fijo, siempre encendido y en un sitio alto. Retransmite todo con prioridad. No lo uses en un nodo móvil." },
-        { "value": "11", "title": "ROUTER_LATE", "help": "Repetidor que espera un poco antes de retransmitir, para cubrir huecos que otros routers no han cubierto." },
-        { "value": "12", "title": "CLIENT_BASE", "help": "Nodo base fijo (por ejemplo en un tejado) que da servicio a tus propios clientes cercanos." },
-        { "value": "6", "title": "SENSOR", "help": "Nodo que solo envía telemetría de sensores y duerme el resto del tiempo." },
-        { "value": "8", "title": "CLIENT_HIDDEN", "help": "Nodo que apenas emite avisos de su presencia. Para quien quiere pasar desapercibido." },
-        { "value": "9", "title": "LOST_AND_FOUND", "help": "Para un nodo que se puede perder: emite su posición de forma periódica para localizarlo." },
-        { "value": "7", "title": "TAK", "help": "Modo para integrarse con ATAK/TAK." },
-        { "value": "10", "title": "TAK_TRACKER", "help": "Variante de TAK que además informa de posición." }
+        {
+          "value": "0",
+          "title": "CLIENT",
+          "help": "Nodo normal con app. Repite lo que oye según las reglas habituales. Es la opción recomendada para el uso personal."
+        },
+        {
+          "value": "1",
+          "title": "CLIENT_MUTE",
+          "help": "Como CLIENT pero no retransmite nada de otros. Solo habla por sí mismo."
+        },
+        {
+          "value": "2",
+          "title": "ROUTER",
+          "help": "Repetidor fijo, siempre encendido y en un sitio alto. Retransmite todo con prioridad. No lo uses en un nodo móvil."
+        },
+        {
+          "value": "11",
+          "title": "ROUTER_LATE",
+          "help": "Repetidor que espera un poco antes de retransmitir, para cubrir huecos que otros routers no han cubierto."
+        },
+        {
+          "value": "12",
+          "title": "CLIENT_BASE",
+          "help": "Nodo base fijo (por ejemplo en un tejado) que da servicio a tus propios clientes cercanos."
+        },
+        {
+          "value": "6",
+          "title": "SENSOR",
+          "help": "Nodo que solo envía telemetría de sensores y duerme el resto del tiempo."
+        },
+        {
+          "value": "8",
+          "title": "CLIENT_HIDDEN",
+          "help": "Nodo que apenas emite avisos de su presencia. Para quien quiere pasar desapercibido."
+        },
+        {
+          "value": "9",
+          "title": "LOST_AND_FOUND",
+          "help": "Para un nodo que se puede perder: emite su posición de forma periódica para localizarlo."
+        },
+        {
+          "value": "7",
+          "title": "TAK",
+          "help": "Modo para integrarse con ATAK/TAK."
+        },
+        {
+          "value": "10",
+          "title": "TAK_TRACKER",
+          "help": "Variante de TAK que además informa de posición."
+        }
       ],
       "write": { "set": "ROLE {value}" }
     },
@@ -31,14 +70,48 @@
       "title": "Qué retransmite el nodo",
       "help": "Filtra qué paquetes de otros nodos repite el tuyo. Con «Todo» ayuda a la malla; con las opciones más restrictivas ahorras aire y batería pero ayudas menos.",
       "risk": "write",
-      "read": { "cmd": "REBROADCAST", "pattern": "Rebroadcast Mode is \\S+\\s*\\((\\d)\\)" },
+      "read": {
+        "cmd": "REBROADCAST",
+        "pattern": "Rebroadcast Mode is \\S+\\s*\\((\\d)\\)"
+      },
       "options": [
-        { "value": "ALL", "read": "0", "title": "Todo", "help": "Retransmite todo lo que oye, incluso de canales que no puede descifrar." },
-        { "value": "ALL_SKIP", "read": "1", "title": "Todo, sin decodificar", "help": "Retransmite todo sin mirar el contenido: más rápido y consume menos." },
-        { "value": "LOCAL_ONLY", "read": "2", "title": "Solo canales locales", "help": "Solo repite paquetes de los canales que tú tienes configurados." },
-        { "value": "KNOWN_ONLY", "read": "3", "title": "Solo nodos conocidos", "help": "Solo repite paquetes de nodos que ya están en tu lista de nodos." },
-        { "value": "NONE", "read": "4", "title": "Nada", "help": "No retransmite nada: tu nodo solo habla y escucha para sí mismo.", "risk": "danger" },
-        { "value": "CORE", "read": "5", "title": "Solo servicios básicos", "help": "Solo repite los servicios esenciales de Meshtastic (posición, nodeinfo, telemetría…) y no los mensajes de texto." }
+        {
+          "value": "ALL",
+          "read": "0",
+          "title": "Todo",
+          "help": "Retransmite todo lo que oye, incluso de canales que no puede descifrar."
+        },
+        {
+          "value": "ALL_SKIP",
+          "read": "1",
+          "title": "Todo, sin decodificar",
+          "help": "Retransmite todo sin mirar el contenido: más rápido y consume menos."
+        },
+        {
+          "value": "LOCAL_ONLY",
+          "read": "2",
+          "title": "Solo canales locales",
+          "help": "Solo repite paquetes de los canales que tú tienes configurados."
+        },
+        {
+          "value": "KNOWN_ONLY",
+          "read": "3",
+          "title": "Solo nodos conocidos",
+          "help": "Solo repite paquetes de nodos que ya están en tu lista de nodos."
+        },
+        {
+          "value": "NONE",
+          "read": "4",
+          "title": "Nada",
+          "help": "No retransmite nada: tu nodo solo habla y escucha para sí mismo.",
+          "risk": "danger"
+        },
+        {
+          "value": "CORE",
+          "read": "5",
+          "title": "Solo servicios básicos",
+          "help": "Solo repite los servicios esenciales de Meshtastic (posición, nodeinfo, telemetría…) y no los mensajes de texto."
+        }
       ],
       "write": { "set": "REBROADCAST {value}" }
     },
@@ -100,7 +173,9 @@
       "help": "Potencia de salida en dBm (de -9 a 31). Subirla no siempre alcanza más lejos y puede incumplir la normativa o dañar la etapa de potencia de tu placa. Comprueba el límite de tu hardware y de tu país.",
       "risk": "danger",
       "read": { "cmd": "GETTXPOWER", "pattern": "Active:\\s*(-?\\d+)\\s*dBm" },
-      "fields": [{ "key": "dbm", "title": "Potencia (dBm)", "min": -9, "max": 31 }],
+      "fields": [
+        { "key": "dbm", "title": "Potencia (dBm)", "min": -9, "max": 31 }
+      ],
       "write": { "set": "TXPOWER {dbm}" }
     },
     {
@@ -120,8 +195,17 @@
       "help": "Apaga o enciende por completo la transmisión por radio. Con TX apagado el nodo escucha pero no emite nada, ni siquiera tus mensajes.",
       "risk": "write",
       "actions": [
-        { "title": "Apagar transmisión (TX OFF)", "cmd": "TX OFF", "risk": "danger", "help": "Deja de emitir por radio. Para volver a hablar tendrás que pulsar «Encender transmisión»." },
-        { "title": "Encender transmisión (TX ON)", "cmd": "TX ON", "help": "Vuelve a permitir las emisiones por radio." }
+        {
+          "title": "Apagar transmisión (TX OFF)",
+          "cmd": "TX OFF",
+          "risk": "danger",
+          "help": "Deja de emitir por radio. Para volver a hablar tendrás que pulsar «Encender transmisión»."
+        },
+        {
+          "title": "Encender transmisión (TX ON)",
+          "cmd": "TX ON",
+          "help": "Vuelve a permitir las emisiones por radio."
+        }
       ]
     }
   ]

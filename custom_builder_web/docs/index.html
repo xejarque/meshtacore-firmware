@@ -22,68 +22,41 @@
   </head>
   <body>
     <!-- Top Navigation Bar -->
-    <header class="site-nav docs-nav">
-      <div class="nav-content docs-nav-content">
-        <a href="../index.html" class="brand-logo">
-          <img
-            src="../logo.svg"
-            alt="Meshtacore Logo"
-            class="brand-logo-img"
-            width="28"
-            height="28"
-          />
-          <span>Meshtacore</span>
-          <span class="brand-badge">Docs Hub</span>
-        </a>
-
-        <!-- Live Instant Search -->
-        <div class="docs-search-bar">
-          <span class="search-icon-hint">🔍</span>
-          <input
-            type="text"
-            id="docsSearchInput"
-            class="docs-search-input"
-            placeholder="Buscar comando, parámetro o tag (ej. VECINOS, DROP, ZH, SKEY, LiFePO4)..."
-            autocomplete="off"
-          />
-        </div>
-
-        <nav>
-          <ul class="nav-links">
-            <li><a href="../index.html">Inicio</a></li>
-            <li><a href="index.html" class="active">Documentación</a></li>
-            <li><a href="../admin.html">Admin Bluetooth</a></li>
-            <li><a href="../flasher.html">⚡ Flasher</a></li>
-            <li><a href="../update.html">🔄 Instalar / Actualizar</a></li>
-            <li>
-              <a href="../builder.html" class="nav-cta-btn">🚀 Web Builder</a>
-            </li>
-            <li>
-              <a
-                href="https://github.com/xejarque/meshtacore-firmware"
-                target="_blank"
-                rel="noopener"
-                >GitHub</a
-              >
-            </li>
-            <li>
-              <button
-                class="theme-toggle-btn"
-                type="button"
-                aria-label="Cambiar tema de color"
-              >
-                🌙 Oscuro
-              </button>
-            </li>
-          </ul>
-        </nav>
-      </div>
+    <header class="cab ancho">
+      <a class="marca" href="../index.html"
+        ><img src="../logo.svg" alt="" width="36" height="36" />Meshtacore</a
+      >
+      <nav aria-label="Principal">
+        <a href="../index.html#comparativa">Frente a Meshtastic</a
+        ><a href="../update.html">Instalar</a
+        ><a href="../builder.html">Crear a medida</a
+        ><a href="../admin.html">Administrar</a
+        ><a href="../docs/index.html" aria-current="page">Manual</a
+        ><a href="https://github.com/xejarque/meshtacore-firmware">Código</a>
+      </nav>
+      <button
+        class="theme-toggle-btn"
+        type="button"
+        aria-label="Cambiar tema de color"
+      >
+        Oscuro
+      </button>
     </header>
 
     <!-- Docs Layout -->
     <div class="docs-layout">
       <!-- Sidebar Navigation -->
       <aside class="docs-sidebar">
+        <div class="docs-search-bar">
+          <input
+            type="text"
+            id="docsSearchInput"
+            class="docs-search-input"
+            placeholder="Buscar: VECINOS, DROP, SKEY…"
+            aria-label="Buscar en el manual"
+            autocomplete="off"
+          />
+        </div>
         <div class="sidebar-category">
           <div class="sidebar-cat-title">Introducción & MeshCore</div>
           <ul class="sidebar-menu">
@@ -142,23 +115,19 @@
       <main class="docs-main">
         <!-- Section: Introducción -->
         <section class="docs-section" id="introduccion">
-          <h1>Manual Oficial y Referencia de Comandos</h1>
+          <h1>Manual y referencia de comandos</h1>
           <p class="docs-lead">
-            Meshtacore es una bifurcación optimizada de Meshtastic 2.8.3 y
-            Jentastic/Nexus diseñada para la resiliencia en nodos de montaña,
-            repetidores solares y redes de emergencia. Incorpora la tecnología
-            <strong>Dual-Mesh</strong> para escuchar simultáneamente Meshtastic
-            y MeshCore en el mismo chip SX126x y el motor de consola remota
-            <strong>Nexus / MESHTACORE</strong>
-            con más de 100 comandos ejecutables por radio.
+            Meshtacore parte de Meshtastic 2.8.3 y de Jentastic/Nexus. Escucha
+            las redes Meshtastic y MeshCore con la misma radio y acepta más de
+            100 órdenes, por Bluetooth o por radio. Aquí están todas.
           </p>
 
           <div class="callout callout-info">
-            <strong>💡 Buscador Rápido</strong>
-            Utiliza la barra de búsqueda en la parte superior para localizar
-            cualquier comando por su nombre (ej. <code>VECINOS</code>,
-            <code>DROP</code>, <code>ZERO-HOP</code>, <code>BATTERY</code>,
-            <code>SKEY</code>, <code>FREQSCAN</code>) o por su función.
+            <strong>Buscador rápido</strong>
+            Usa el buscador del índice para localizar cualquier comando por su
+            nombre (ej. <code>VECINOS</code>, <code>DROP</code>,
+            <code>ZERO-HOP</code>, <code>BATTERY</code>, <code>SKEY</code>,
+            <code>FREQSCAN</code>) o por su función.
           </div>
         </section>
 
@@ -202,7 +171,7 @@
             <a
               href="../builder.html"
               style="color: var(--accent-cyan); font-weight: 600"
-              >Web Builder Online</a
+              >creador de versiones a medida</a
             >
             para tener tus canales, coordenadas y claves sellados en la
             partición de fábrica. Después se instala así:
@@ -216,22 +185,23 @@
           >
             <li>
               <strong>ESP32 / ESP32-S3 con la release estándar:</strong> abre
-              <a href="../update.html">Instalar / Actualizar</a> (Chrome o Edge
-              de escritorio), elige tu placa y pulsa el botón. Si la placa ya
-              tiene Meshtastic solo se reescribe la aplicación y se conserva tu
+              <a href="../update.html">Instalar</a> (Chrome o Edge de
+              escritorio), elige tu placa y pulsa el botón. Si la placa ya tiene
+              Meshtastic solo se reescribe la aplicación y se conserva tu
               configuración; si está en blanco se instala desde cero (te avisa
               antes de borrar). En los dos casos deja puesto el OTA Loader.
             </li>
             <li>
-              <strong>Un firmware del Web Builder:</strong> carga el
+              <strong>Un firmware hecho a medida:</strong> carga el
               <code>.zip</code> o <code>.zip.enc</code> tal cual en el
-              <a href="../flasher.html">Flasher</a>; también escribe el OTA
-              Loader.
+              <a href="../flasher.html">instalador de archivos</a>; también
+              escribe el OTA Loader.
             </li>
             <li>
               <strong>nRF52 (RAK4631, T114, T-Echo):</strong> doble clic en
               reset y arrastrar el archivo <code>.uf2</code> a la unidad USB, o
-              el <code>.zip</code> en el <a href="../flasher.html">Flasher</a>.
+              el <code>.zip</code> en el
+              <a href="../flasher.html">instalador de archivos</a>.
             </li>
             <li>
               <strong>ESP32 sin navegador:</strong> descarga de la release el
@@ -2698,5 +2668,21 @@
         });
       });
     </script>
+    <footer class="pie ancho">
+      <p>
+        <a href="../index.html">Portada</a>,
+        <a href="../docs/index.html">manual</a>,
+        <a href="../decrypt.html">descifrador de paquetes</a>,
+        <a href="https://github.com/xejarque/meshtacore-firmware/releases"
+          >versiones publicadas</a
+        >. Licencia GPL-3.0, con partes AGPL-3.0 y MIT detalladas en el
+        repositorio.
+      </p>
+      <p>
+        Meshtastic® is a registered trademark of Meshtastic LLC. Meshtacore es
+        un proyecto independiente: ni Meshtastic ni MeshCore lo avalan ni están
+        afiliados a él.
+      </p>
+    </footer>
   </body>
 </html>

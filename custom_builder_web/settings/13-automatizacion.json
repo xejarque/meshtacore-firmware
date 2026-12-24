@@ -1,7 +1,6 @@
 {
   "id": "13",
   "title": "Automatización",
-  "icon": "⏱️",
   "intro": "Alias de nodos, macros, nombres de grupo y tareas programadas. Aquí puedes ver lo que hay guardado y quitarlo. Crear macros y tareas programadas requiere el carácter «;» y la sintaxis exacta, así que se hace desde la consola. Se guarda con Guardar.",
   "entries": [
     {

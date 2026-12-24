@@ -1,7 +1,6 @@
 {
   "id": "08",
   "title": "Emisiones periódicas",
-  "icon": "⏱️",
   "intro": "Cada cuánto anuncia tu nodo quién es, dónde está y cómo está de batería. Intervalos más cortos hacen que te vean antes pero gastan batería y tiempo de aire de todos: en una malla grande conviene ser moderado. El valor 2147483 es el «nunca» interno del nodo. Es posible que el nodo se reinicie tras aplicar un cambio y haya que reconectar el Bluetooth. Los cambios viven en la memoria del nodo hasta que pulses Guardar.",
   "entries": [
     {
@@ -11,7 +10,9 @@
       "help": "Cada cuántos segundos emite tu nodo su nombre, modelo y clave pública. 43200 son 12 horas.",
       "risk": "write",
       "read": { "cmd": "CONFIG", "pattern": "\\bNI:(\\d+)s" },
-      "fields": [{ "key": "secs", "title": "Segundos", "min": 3600, "max": 86400 }],
+      "fields": [
+        { "key": "secs", "title": "Segundos", "min": 3600, "max": 86400 }
+      ],
       "write": { "set": "CONFIG NI {secs}" }
     },
     {
@@ -21,7 +22,9 @@
       "help": "Cada cuántos segundos emite tu nodo su posición. Si el nodo no tiene GPS ni posición fija no envía nada aunque pongas un valor.",
       "risk": "write",
       "read": { "cmd": "CONFIG", "pattern": "\\bPOS:(\\d+)s" },
-      "fields": [{ "key": "secs", "title": "Segundos", "min": 30, "max": 86400 }],
+      "fields": [
+        { "key": "secs", "title": "Segundos", "min": 30, "max": 86400 }
+      ],
       "write": { "set": "CONFIG POS {secs}" }
     },
     {
@@ -31,7 +34,9 @@
       "help": "Batería, tensión, uso del canal y tiempo encendido. 900 son 15 minutos.",
       "risk": "write",
       "read": { "cmd": "CONFIG", "pattern": "TEL:\\s*D:(\\d+)s" },
-      "fields": [{ "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }],
+      "fields": [
+        { "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }
+      ],
       "write": { "set": "CONFIG TEL_D {secs}" }
     },
     {
@@ -41,7 +46,9 @@
       "help": "Temperatura, humedad y presión, si tu nodo tiene sensores.",
       "risk": "write",
       "read": { "cmd": "CONFIG", "pattern": "\\bE:(\\d+)s" },
-      "fields": [{ "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }],
+      "fields": [
+        { "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }
+      ],
       "write": { "set": "CONFIG TEL_E {secs}" }
     },
     {
@@ -51,7 +58,9 @@
       "help": "Corriente, tensión y potencia medidas por un sensor INA219 o INA226, si lo tiene.",
       "risk": "write",
       "read": { "cmd": "CONFIG", "pattern": "\\bP:(\\d+)s" },
-      "fields": [{ "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }],
+      "fields": [
+        { "key": "secs", "title": "Segundos", "min": 900, "max": 86400 }
+      ],
       "write": { "set": "CONFIG TEL_P {secs}" }
     },
     {
