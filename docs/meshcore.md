@@ -135,6 +135,7 @@ Only payload types MeshCore itself floods are relayed: ACK, REQ, RESPONSE, TXT_M
 Additional bounds:
 
 - a flood is dropped once its path holds `flood_max` hops (64 by default), an unscoped flood (no region) once it holds `flood_max_unscoped` (64), and an ADVERT once it holds `flood_max_advert` (8); `/mtc MESHCORE FLOODMAX` changes the three;
+- a flood scoped to a region is relayed only when its transport code matches a region of ours that allows floods: with no regions configured, none is;
 - any flood whose next path would exceed 64 bytes is dropped;
 - our own ADVERT coming back is dropped;
 - forwarding is disabled for a `CLIENT_MUTE` role or `rebroadcast_mode = NONE`, the same policy as Meshtastic's own relay.
@@ -199,7 +200,7 @@ A direct frame is forwarded only when we are its next hop: the first path hash e
 
 ### TRACE
 
-A direct TRACE carries the list of hashes to visit in its payload and collects one SNR byte per hop in its path field. When the next hash in the list is ours, the relay appends its own receive SNR, quantised as `snr x 4` in a signed byte, and forwards the frame unchanged otherwise. The path length byte grows by one.
+A direct TRACE carries the list of hashes to visit in its payload and collects one SNR byte per hop in its path field. When the next hash in the list is ours, the relay appends its own receive SNR, quantised as `snr x 4` in a signed byte, and forwards the frame unchanged otherwise. The path length byte grows by one. A trace this node sent is not forwarded again when it comes back with only our own hash left to visit.
 
 ### MULTIPART ACK
 
@@ -249,7 +250,7 @@ A dedicated thread runs the advert and housekeeping service:
 - identity is loaded about 5 seconds after boot;
 - the first ADVERT is a flood 3 minutes after boot, then every 12 hours;
 - every ADVERT is a flood: it reaches the direct neighbours too, and it is the only kind worth the airtime;
-- when a relay alias is in use, its ADVERT is queued on the next tick, once the main one is on air; it bypasses the 12-hour deadline while pending, and gives up after three failed queue attempts until the next slot;
+- when a relay alias is in use, its ADVERT is queued on the next tick, once the main one is on air; it bypasses the 12-hour deadline while pending, and gives up after three failed queue attempts, a minute apart, until the next slot;
 - an ADVERT is postponed while there is no valid wall-clock time, because MeshCore clients order adverts by timestamp;
 - the name is the Meshtastic owner long name, with a `Meshtastic-xxxx` fallback when the owner is empty.
 
@@ -361,9 +362,9 @@ flags (1)                text type in bits 2-7, send attempt in bits 0-1
 text
 ```
 
-The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags || text || sender public key)`. A MeshCore peer answers a flood with a `PATH` frame that carries the route back and the ACK, and a direct message with a plain `ACK` frame. MeshCore's ACK is 6 bytes (the hash, an attempt byte and a random byte); any ACK of at least 4 bytes is read.
+The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags || text || sender public key)`. A MeshCore peer answers a flood with a `PATH` frame that carries the route back and the ACK, and a direct message with a plain `ACK` frame. MeshCore's ACK is 6 bytes (the hash, an attempt byte and a random byte); any ACK of at least 4 bytes is read. The hash covers the text as sent: broken UTF-8 is repaired only in what the client is given.
 
-**Attempts.** In MeshCore the app sends a message again; the Meshtastic app does not, so the companion does it the way the MeshCore app does (`MeshCoreDmRetry`): up to 3 attempts with the same timestamp and the attempt number in the flags. While a route is known, the first two go over it and the last floods, after the route is forgotten. With no route, all three flood. Each attempt waits, counted from when its frame goes on air, `500 + 24 x airtime` ms for a flood (ZephCore 1.19.0; MeshCore waits 16 airtimes) or `500 + (6 x airtime + 250) x (hops + 1)` ms over a route. An ACK of any attempt reports `Routing` success. A message a repeater was heard relaying stops quietly after the last attempt; any other reports `MAX_RETRANSMIT`. Giving up ends the retries, not the wait: the message is kept for 10 minutes (`LATE_ACK_WINDOW_MS`), and an ACK arriving in that time still reports success, over a failure or a relay report already sent. If the pending table is full, a message given up on makes room first; failing that, the oldest one still waiting is resolved the same way.
+**Attempts.** In MeshCore the app sends a message again; the Meshtastic app does not, so the companion does it the way the MeshCore app does (`MeshCoreDmRetry`): up to 3 attempts with the same timestamp and the attempt number in the flags. While a route is known, the first two go over it and the last floods, after the route is forgotten. With no route, all three flood. Each attempt waits, counted from when its frame goes on air, `500 + 24 x airtime` ms for a flood (ZephCore 1.19.0; MeshCore waits 16 airtimes) or `500 + (6 x airtime + 250) x (hops + 1)` ms over a route. An attempt the radio will not queue (duty cycle, full queue) does not count: it is offered again every 5 s, and the message fails after 12 refusals in a row. An ACK of any attempt reports `Routing` success. A message a repeater was heard relaying stops quietly after the last attempt; any other reports `MAX_RETRANSMIT`. Giving up ends the retries, not the wait: the message is kept for 10 minutes (`LATE_ACK_WINDOW_MS`), and an ACK arriving in that time still reports success, over a failure or a relay report already sent. If the pending table is full, a message given up on makes room first; failing that, the oldest one still waiting is resolved the same way.
 
 **Routes.** A path return from a contact teaches the route to it (`outPath`, saved with the contact). As in ZephCore 1.19.0, a route that carried an acknowledged message is kept when a later path return brings another one (`MeshCoreRouteHold`, 8 contacts). It lets the route go after two direct messages in a row get no ACK, when the last attempt forgets it, or when the contact sends a text again because it missed our ACK. A path return carries a RESPONSE, an ACK or the 0xFF filler; anything else is refused. There is no manual reset: the route is released only by the rules above.
 
@@ -371,7 +372,7 @@ The ACK hash is the first 4 bytes (little-endian) of `SHA-256(timestamp || flags
 
 ### Inbound
 
-An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. On success the text is injected into the router as a direct text from that contact (once: further attempts at it are only acknowledged again), its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
+An incoming `TXT_MSG` is ours when its destination hash equals the first byte of our public key. The source hash is only 1 byte, so several contacts can share it; the MAC decides which shared secret decrypts the frame. After 4 datagrams that no contact with that source hash can read, one is tried only every 10 s or so until the 5-minute window ends (`MeshCoreMacFailThrottle`). On success the text is injected into the router as a direct text from that contact (once: further attempts at it are only acknowledged again), its LRU stamp is refreshed, and it is acknowledged as `BaseChatMesh::onPeerDataRecv` does:
 
 - a flooded text gets a flooded path return carrying the route the text took and the ACK, so the sender learns the route back;
 - the first repeat of a text already received (same sender, timestamp and text: the sender missed our ACK) gets a flooded ACK, and our route to the sender is no longer held (`MeshCoreTextRepeats`);
@@ -379,7 +380,7 @@ An incoming `TXT_MSG` is ours when its destination hash equals the first byte of
 
 Text with a non-plain type is ignored.
 
-The hop count shown comes from a flood. A routed text arrives with its path used up, so the distance measured before is kept. What the node writes in a contact's name (delivery reports, `.path` and `..trace` replies) carries that same distance.
+The hop count shown comes from a flood. A routed text arrives with its path used up, so the distance measured before is kept, and `.path` and the ping reply say `por ruta` / `via route` instead of direct. What the node writes in a contact's name (delivery reports, `.path` and `..trace` replies) carries that same distance.
 
 ## Client bridge: route reports
 
@@ -392,7 +393,7 @@ With `MESHTASTIC_MESHCORE_PATH_COMMAND` built in, each route a text is heard by 
 | Packet id  | 4                | id the client knows the text by, LE      |
 | Route type | 1                | MeshCore route type                      |
 | Hash size  | 1                | bytes per path hash                      |
-| Hop count  | 1                | repeaters crossed                        |
+| Hop count  | 1                | repeaters crossed; 0 on a routed text    |
 | SNR        | 1                | signed, in quarter dB                    |
 | RSSI       | 2                | signed, dBm, LE                          |
 | Path       | hops x hash size | one hash per repeater, in crossing order |
@@ -476,7 +477,7 @@ A relay built without the companion keeps its direct neighbours in the same comp
 - **Misclassification**: a Meshtastic unicast between two other nodes that happens to parse as MeshCore can be sniffed or relayed. Broadcasts and frames to or from this node are excluded by the Meshtastic veto and the trial decrypt.
 - **Hybrid sync loss**: the register value is measured, not characterised. Sensitivity and packet loss versus a normal build are unknown.
 - **SX126x, LR11x0 and LR2021 only**: SX127x and SX128x cannot hear MeshCore with this firmware. The LR families alternate both sync words during the preamble when the profile allows it, and fall back to a static hybrid word otherwise.
-- **Regions are up to you**: scoped floods follow the regions configured with `/mc REGION`.
+- **Regions are up to you**: scoped floods follow the regions configured with `/mc REGION`; with none configured they are not relayed. A definition (`REGION DEF`, or the one baked into a build) stops at the first entry that does not fit (32 regions, names of up to 30 bytes) and says so, in the reply or in the boot log.
 - **No screens in the app**: relay mode, ADVERT period, flood limits, regions and the firewall are set with `/mc` commands and kept by `SAVE`. The official Meshtastic app has no form for them.
 - **Wall-clock time required**: group text, direct messages and ADVERTs are postponed until a valid time is available.
 - **A clock set back**: MeshCore uses Meshtastic's clock as it is. When a better time source corrects a clock that ran ahead, MeshCore nodes ignore our ADVERTs (and repeater logins) as replays for as long as the clock had been ahead, then take them again. ZephCore slews its clock instead; that was left out on purpose so both protocols share one clock.

@@ -100,24 +100,25 @@ bool MeshCoreRepeater::rateLimited(const uint8_t *raw, const FrameInfo &info)
     if (fwHopRatePerMin != 0 && flood && info.path_hash_count != 0 && info.path_hash_size >= 2) {
         const uint8_t *lastHop = &raw[info.header_len - info.path_hash_size];
         HopRate *slot = nullptr;
+        HopRate *spare = &hopRates[0]; // the one that forwarded least this minute: a busy repeater keeps its count
         for (HopRate &hop : hopRates) {
+            if (!Throttle::isWithinTimespanMs(hop.windowStartMs, 60000UL))
+                hop.count = 0;
             if (hop.size == info.path_hash_size && memcmp(hop.prefix, lastHop, hop.size) == 0) {
                 slot = &hop;
                 break;
             }
+            if (hop.count < spare->count)
+                spare = &hop;
         }
         if (!slot) {
-            slot = &hopRates[hopRatesNext];
-            hopRatesNext = (uint8_t)((hopRatesNext + 1) % HOP_RATE_SIZE);
+            slot = spare;
             slot->size = info.path_hash_size;
             memcpy(slot->prefix, lastHop, slot->size);
-            slot->windowStartMs = now;
             slot->count = 0;
         }
-        if (!Throttle::isWithinTimespanMs(slot->windowStartMs, 60000UL)) {
+        if (slot->count == 0)
             slot->windowStartMs = now;
-            slot->count = 0;
-        }
         if (slot->count >= fwHopRatePerMin)
             return true;
         slot->count++;

@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -138,12 +139,12 @@ class MasterKeys(unittest.TestCase):
 
 
 class RequestedPrefs(unittest.TestCase):
-    def generate(self, extra: dict) -> dict:
+    def generate(self, extra: dict, *args: str) -> dict:
         stock = Path(__file__).resolve().parents[2] / "userPrefs.jsonc"
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "userPrefs.jsonc"
             argv = ["gen", "--file", str(stock), "--output", str(out)]
-            argv += ["--custom-userprefs-json", json.dumps(extra)]
+            argv += ["--custom-userprefs-json", json.dumps(extra), *args]
             with mock.patch.object(sys, "argv", argv):
                 gen.main()
             return json.loads(out.read_text(encoding="utf-8"))
@@ -152,6 +153,17 @@ class RequestedPrefs(unittest.TestCase):
         key = "USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"
         self.assertIn(key, self.generate({}))
         self.assertNotIn(key, self.generate({key: None}))
+
+    def test_a_frequency_outside_the_requested_region_stops_the_build(self):
+        region = "meshtastic_Config_LoRaConfig_RegionCode_US"
+        with self.assertRaisesRegex(SystemExit, "no cabe en la región US"):
+            self.generate({"USERPREFS_CONFIG_LORA_REGION": region})
+
+    def test_a_standard_preset_leaves_the_default_primary_unnamed(self):
+        name = "USERPREFS_CHANNEL_0_NAME"
+        self.assertEqual(self.generate({})[name], "SFNarrow")
+        preset = ["--lora-preset-mode", "modem_preset_long_fast"]
+        self.assertEqual(self.generate({}, *preset)[name], "")
 
     def test_names_are_cut_by_bytes(self):
         prefs = self.generate(
@@ -162,6 +174,71 @@ class RequestedPrefs(unittest.TestCase):
         )
         self.assertEqual(prefs["USERPREFS_CONFIG_OWNER_SHORT_NAME"], "JOS")
         self.assertEqual(prefs["USERPREFS_CHANNEL_0_NAME"], "Peñíscola")
+
+
+class RadioAndPosition(unittest.TestCase):
+    PREFIX = "meshtastic_Config_LoRaConfig_RegionCode_"
+
+    def errors(self, region="EU_868", **over) -> list:
+        prefs = {
+            "USERPREFS_CONFIG_LORA_REGION": self.PREFIX + region,
+            "USERPREFS_LORACONFIG_USE_PRESET": "false",
+            "USERPREFS_LORACONFIG_BANDWIDTH": "62",
+            "USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY": "869.618",
+        }
+        prefs.update({f"USERPREFS_{key}": value for key, value in over.items()})
+        return gen.radio_and_position_errors(prefs)
+
+    def test_the_region_table_matches_the_firmware(self):
+        source = Path(__file__).resolve().parents[2] / "src/mesh/RadioInterface.cpp"
+        rows = re.findall(
+            r"^\s*RDEF\((\w+), ([\d.]+)f, ([\d.]+)f,",
+            source.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        firmware = {n: (float(a), float(b)) for n, a, b in rows if n != "UNSET"}
+        self.assertEqual(gen.LORA_REGIONS, firmware)
+
+    def test_the_whole_bandwidth_must_fit_the_region(self):
+        self.assertEqual(self.errors(), [])
+        self.assertIn("no cabe en la región US", self.errors("US")[0])
+        self.assertIn("no cabe", self.errors(LORACONFIG_BANDWIDTH="125")[0])
+        fits = {
+            "LORACONFIG_BANDWIDTH": "250",
+            "LORACONFIG_OVERRIDE_FREQUENCY": "869.525",
+        }
+        self.assertEqual(self.errors(**fits), [])
+        self.assertEqual(self.errors("NOWHERE"), ["Región LoRa no reconocida"])
+
+    def test_the_slot_must_exist_when_no_frequency_is_fixed(self):
+        slot = {"LORACONFIG_OVERRIDE_FREQUENCY": "0", "LORACONFIG_CHANNEL_NUM": "4"}
+        self.assertEqual(self.errors(**slot), [])
+        slot["LORACONFIG_CHANNEL_NUM"] = "5"
+        self.assertIn("solo tiene 4", self.errors(**slot)[0])
+
+    def test_out_of_range_numbers_are_reported_without_repeating_them(self):
+        for key, value in (
+            ("CONFIG_LORA_HOP_LIMIT", "8"),
+            ("LORACONFIG_TX_POWER", "31"),
+            ("LORACONFIG_SPREAD_FACTOR", "13"),
+            ("LORACONFIG_CODING_RATE", "4"),
+            ("LORACONFIG_BANDWIDTH", "62.5"),
+            ("FIXED_GPS_LAT", "412.77"),
+            ("FIXED_GPS_LON", "@someone"),
+        ):
+            errors = self.errors(**{key: value})
+            self.assertEqual(len(errors), 1, key)
+            self.assertNotIn(value, errors[0])
+
+    def test_numbers_are_rewritten_in_plain_decimal(self):
+        # The compiler reads 022 as octal: 18 dBm.
+        prefs = {
+            "USERPREFS_LORACONFIG_TX_POWER": "022",
+            "USERPREFS_FIXED_GPS_LAT": "041.50",
+            "USERPREFS_FIXED_GPS_LON": -2,
+        }
+        self.assertEqual(gen.radio_and_position_errors(prefs), [])
+        self.assertEqual(list(prefs.values()), ["22", "41.5", "-2"])
 
 
 class CustomPrefsSanitizing(unittest.TestCase):

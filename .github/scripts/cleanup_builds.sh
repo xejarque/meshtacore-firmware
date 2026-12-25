@@ -48,7 +48,7 @@ gh issue list --repo "$REPO" --state all --limit 1000 \
 			gh api graphql -f query='mutation($id:ID!){deleteIssue(input:{issueId:$id}){clientMutationId}}' -f id="$node_id" >/dev/null ||
 				fail "no se pudo borrar el issue #$num"
 		fi
-	done
+	done || fail "no se pudieron listar los issues"
 
 # 2. Artifacts de Actions
 echo "== Artifacts"
@@ -58,18 +58,20 @@ gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
 		is_old "$created" || continue
 		echo "artifact $name ($created)"
 		if $APPLY; then gh api -X DELETE "repos/$REPO/actions/artifacts/$id" >/dev/null || fail "no se pudo borrar el artifact $name"; fi
-	done
+	done || fail "no se pudieron listar los artifacts"
 
 # 3. Assets de la release custom-builds (nunca otras releases)
 echo "== Release custom-builds (solo assets)"
-if gh api "repos/$REPO/releases/tags/custom-builds" >/dev/null 2>&1; then
+if release_error=$(gh api "repos/$REPO/releases/tags/custom-builds" 2>&1 >/dev/null); then
 	gh api --paginate "repos/$REPO/releases/tags/custom-builds" \
 		--jq '.assets[] | select(.name|test("^(meshtacore|meshtastic-custom)-")) | [.id,.name,.created_at] | @tsv' |
 		while IFS=$'\t' read -r id name created; do
 			is_old "$created" || continue
 			echo "asset $name ($created)"
 			if $APPLY; then gh api -X DELETE "repos/$REPO/releases/assets/$id" >/dev/null || fail "no se pudo borrar el asset $name"; fi
-		done
+		done || fail "no se pudieron listar los assets"
+elif [[ $release_error != *"HTTP 404"* ]]; then
+	fail "no se pudo consultar la release custom-builds"
 else
 	echo "(la release no existe)"
 fi
@@ -77,10 +79,12 @@ fi
 # 4. Bundles cifrados de la rama de datos
 echo "== Rama $DATA_BRANCH"
 REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
-if git ls-remote --exit-code --heads "$REMOTE" "$DATA_BRANCH" >/dev/null 2>&1; then
+git ls-remote --exit-code --heads "$REMOTE" "$DATA_BRANCH" >/dev/null 2>&1
+branch_status=$? # 2 = the remote answered and has no such branch
+if [ "$branch_status" -eq 0 ]; then
 	WORK="$(mktemp -d)"
 	trap 'rm -rf "$WORK"' EXIT
-	git clone -q --depth 1 --branch "$DATA_BRANCH" "$REMOTE" "$WORK"
+	git clone -q --depth 1 --branch "$DATA_BRANCH" "$REMOTE" "$WORK" || fail "no se pudo clonar la rama $DATA_BRANCH"
 	removed=0
 	for f in "$WORK"/*.zip.enc; do
 		[ -e "$f" ] || continue
@@ -103,6 +107,8 @@ if git ls-remote --exit-code --heads "$REMOTE" "$DATA_BRANCH" >/dev/null 2>&1; t
 		git push -q --force-with-lease="$DATA_BRANCH:$expected" "$REMOTE" "clean:$DATA_BRANCH" ||
 			fail "no se pudo reescribir la rama $DATA_BRANCH"
 	fi
+elif [ "$branch_status" -ne 2 ]; then
+	fail "no se pudo consultar la rama $DATA_BRANCH"
 else
 	echo "(la rama no existe)"
 fi

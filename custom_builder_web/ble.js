@@ -141,13 +141,18 @@ export class NodeLink {
   }
 
   async drain() {
+    // A notification during the last, empty read announces a packet that read missed: go round again.
+    this.drainAgain = true;
     if (this.draining) return;
     this.draining = true;
     try {
-      for (;;) {
-        const value = await this.fromRadio.readValue();
-        if (value.byteLength === 0) break;
-        this.handleFromRadio(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      while (this.drainAgain) {
+        this.drainAgain = false;
+        for (;;) {
+          const value = await this.fromRadio.readValue();
+          if (value.byteLength === 0) break;
+          this.handleFromRadio(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+        }
       }
     } catch (e) {
       this.emit("error", "Error leyendo del nodo: " + e.message);

@@ -105,6 +105,26 @@ test("a local command still gets the local node's reply while a remote job is wa
   assert.equal(await remote, "🔴 MESHTACORE: remote info");
 });
 
+test("a notification during the last empty read is not lost", async () => {
+  const link = connectedLink();
+  const queue = [];
+  const got = [];
+  link.onReply = (text) => got.push(text);
+  let reads = 0;
+  link.fromRadio = {
+    readValue: async () => {
+      const value = queue.shift() || new Uint8Array(0);
+      if (++reads === 1) {
+        queue.push(fromRadioText(link.myNode, "late"));
+        link.drain(); // what the notification handler does, with that empty read still in flight
+      }
+      return value;
+    },
+  };
+  await link.drain();
+  assert.deepEqual(got, ["late"]);
+});
+
 test("readFields stops on an unknown wire type instead of misparsing", () => {
   assert.deepEqual(readFields(new Uint8Array([0x0b, 1, 2, 3])), []); // field 1, wire type 3 (deprecated group)
 });

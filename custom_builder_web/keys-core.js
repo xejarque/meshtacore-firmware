@@ -163,5 +163,9 @@ export function redact(command) {
     .replace(secret(String.raw`U?CHPSK\s+\S+\s+`), "$1***")
     .replace(secret(String.raw`ADDCH\s+\S+\s+`), "$1***")
     .replace(secret(String.raw`SKEY\s+\d\s+(?!OFF\b|WIPE\b)`), "$1***")
-    .replace(secret(String.raw`MESHCORE\s+KEY\s+`), "$1***");
+    .replace(secret(String.raw`MESHCORE\s+KEY\s+`), "$1***")
+    .replace(new RegExp(`^${LOGGED_PREFIX}WIFI\\s+PSK\\s+)\\S.*`, "i"), "$1***"); // a passphrase may have spaces
 }
+
+// The firmware answers "PSK:[redacted]"; an older one could print the WiFi passphrase in a reply that gets recorded.
+export const redactReply = (reply) => String(reply).replace(/^(PSK:)(?!\[redacted\]).+$/gim, "$1***");

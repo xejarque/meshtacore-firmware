@@ -118,7 +118,7 @@ void test_twin_memory_is_a_ring_of_sixteen()
 
 // --- failed datagrams per source hash ---
 
-void test_source_hash_is_blocked_after_four_failures_until_the_window_ends()
+void test_source_hash_is_blocked_after_four_failures()
 {
     MeshCoreMacFailThrottle t;
     const uint32_t start = 1000;
@@ -129,6 +129,35 @@ void test_source_hash_is_blocked_after_four_failures_until_the_window_ends()
     TEST_ASSERT_TRUE(t.blocked(0x5A, start + 30));
     TEST_ASSERT_FALSE(t.blocked(0x5B, start + 30)); // other hashes keep their budget
     TEST_ASSERT_FALSE(t.blocked(0x5A, start + MeshCoreMacFailThrottle::WINDOW_MS));
+}
+
+// A spent budget lets one datagram through now and then. Regression guard: four forged frames silenced every contact with
+// that source hash for the rest of the window.
+void test_a_blocked_source_hash_is_tried_again_after_a_while()
+{
+    MeshCoreMacFailThrottle t;
+    for (int i = 0; i < MeshCoreMacFailThrottle::BUDGET; i++)
+        t.fail(0x5A, 1000);
+    TEST_ASSERT_TRUE(t.blocked(0x5A, 1000 + MeshCoreMacFailThrottle::RETRY_MS - 1));
+    TEST_ASSERT_FALSE(t.blocked(0x5A, 13000));
+    t.fail(0x5A, 13000);
+    TEST_ASSERT_TRUE(t.blocked(0x5A, 13001));
+}
+
+// Someone searching the 16-bit MAC gets the budget and one try per RETRY_MS, whatever the rate of the attempts.
+void test_a_mac_search_gets_few_tries_per_window()
+{
+    MeshCoreMacFailThrottle t;
+    uint32_t tries = 0;
+    for (uint32_t now = 0; now < MeshCoreMacFailThrottle::WINDOW_MS; now += 100) {
+        if (t.blocked(0x5A, now))
+            continue;
+        tries++;
+        t.fail(0x5A, now);
+    }
+    TEST_ASSERT_GREATER_THAN_UINT32(MeshCoreMacFailThrottle::BUDGET, tries);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(
+        MeshCoreMacFailThrottle::BUDGET + MeshCoreMacFailThrottle::WINDOW_MS / MeshCoreMacFailThrottle::RETRY_MS, tries);
 }
 
 // --- small-order keys ---
@@ -169,7 +198,9 @@ void setup()
     RUN_TEST(test_copies_through_us_give_no_support);
     RUN_TEST(test_twin_needs_same_type_length_and_a_live_slot);
     RUN_TEST(test_twin_memory_is_a_ring_of_sixteen);
-    RUN_TEST(test_source_hash_is_blocked_after_four_failures_until_the_window_ends);
+    RUN_TEST(test_source_hash_is_blocked_after_four_failures);
+    RUN_TEST(test_a_blocked_source_hash_is_tried_again_after_a_while);
+    RUN_TEST(test_a_mac_search_gets_few_tries_per_window);
     RUN_TEST(test_small_order_keys_are_recognised_with_either_sign_bit);
     RUN_TEST(test_genuine_keys_are_not_small_order);
     exit(UNITY_END());

@@ -7,8 +7,10 @@
 
 #include "FirmwareName.h"
 #include "Power.h"
+#include "UptimeClock.h"
 #include "configuration.h"
 #include "main.h"
+#include "mesh/Throttle.h"
 #include "modules/NexusCommandParse.h"
 #include "modules/NexusModule.h"
 #include "sleep.h"
@@ -26,6 +28,7 @@ constexpr uint32_t VOLT_CONFIRM_SPACING_MS = 200;
 constexpr uint16_t VOLT_REARM_HYSTERESIS_MV = 50;
 constexpr uint16_t VOLT_AUTO_WAKE_MARGIN_MV = 100;
 constexpr uint32_t HIBERNATE_SNIFF_INTERVAL_MS = 60000;
+constexpr uint32_t HIBERNATE_QUEUE_DRAIN_MS = 5000;
 constexpr uint16_t VOLT_MIN_MV = 500;
 constexpr uint16_t VOLT_MAX_MV = 30000;
 constexpr int INA3221_MV_PER_BUS_LSB = 8;
@@ -235,6 +238,10 @@ void NexusModule::runRuleCommand(const char *command)
 {
     if (command[0] == '\0')
         return;
+    if (voltCommandReboots(command)) { // from a vault saved before VOLT refused it
+        LOG_WARN("MTC: Volt rule REBOOT ignored, it would reboot again after every boot");
+        return;
+    }
     meshtastic_MeshPacket self = meshtastic_MeshPacket_init_default;
     self.from = myNodeInfo.my_node_num;
     self.to = myNodeInfo.my_node_num;
@@ -244,6 +251,8 @@ void NexusModule::runRuleCommand(const char *command)
 
 void NexusModule::runVoltageAutomations()
 {
+    if (hibernateSleepPending)
+        return;
     bool anyRuleActive = false;
     for (const auto &rule : volt_rules)
         anyRuleActive |= isRuleActive(rule);
@@ -275,6 +284,8 @@ void NexusModule::runVoltageAutomations()
             LOG_INFO("MTC: Volt slot %d triggered (%u mV, dir %u, act %u, ch %u)", i + 1, (unsigned)currentMv,
                      (unsigned)rule.direction, (unsigned)rule.action, (unsigned)rule.channel);
             applyRuleAction(rule);
+            if (hibernateSleepPending)
+                return;
         }
     }
 
@@ -292,6 +303,11 @@ void NexusModule::applyRuleAction(const NexusVoltRule &rule)
         setHibernating(true);
         runRuleCommand(rule.command);
         LOG_INFO("MTC: Entering voltage-induced hibernation (sniff interval 60s)...");
+        if (rule.command[0] != '\0') {
+            hibernateSleepPending = true;
+            hibernateSleepDeadlineMs = Time::getMillis() + HIBERNATE_QUEUE_DRAIN_MS;
+            break;
+        }
         // skipSaveNodeDb: saveToDisk() has no dirty check, so saving on every ~75 s cycle would wear the flash, and nothing new
         // was heard since the node went into hibernation.
         sleepUntilNextHibernateSniff();
@@ -302,6 +318,15 @@ void NexusModule::applyRuleAction(const NexusVoltRule &rule)
         LOG_INFO("MTC: Woke from hibernation by voltage rule!");
         break;
     }
+}
+
+void NexusModule::serviceHibernateSleep()
+{
+    if (!hibernateSleepPending || !Throttle::deadlinePassed(hibernateSleepDeadlineMs))
+        return;
+    hibernateSleepPending = false;
+    if (is_hibernating) // VOLT WAKE may have cancelled it meanwhile
+        sleepUntilNextHibernateSniff();
 }
 
 // While hibernating the node wakes every minute, looks at the voltage, and goes back to sleep unless it recovered.
@@ -430,6 +455,11 @@ void NexusModule::configureVoltRule(uint8_t slot, const char *args)
 
     if (const char *problem = voltRuleStrandsNode(proposeVoltRule(slot, targetMv, direction, action, channel))) {
         snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " VOLT: [%d] refused, %s", slot, problem);
+        return;
+    }
+
+    if (voltCommandReboots(args)) {
+        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME " VOLT: [%d] refused, REBOOT would fire again after every boot", slot);
         return;
     }
 

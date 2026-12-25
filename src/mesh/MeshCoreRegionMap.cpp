@@ -392,47 +392,21 @@ int MeshCoreRegionMap::exportNamesTo(char *dest, size_t max_len, uint8_t mask, b
     return count;
 }
 
-static char *skipSpaces(char *s)
+static const char *skipSpaces(const char *s)
 {
     while (*s == ' ')
         s++;
     return s;
 }
 
-static void rtrimSpaces(char *s)
+/// Copies len bytes of a definition into a region name. False when they do not fit: a cut name is another region.
+static bool copyRegionName(char (&out)[sizeof(RegionEntry::name)], const char *from, size_t len)
 {
-    char *e = s + strlen(s);
-    while (e > s && e[-1] == ' ')
-        *--e = '\0';
-}
-
-static char *takeToken(char **cursor)
-{
-    char *p = skipSpaces(*cursor);
-    if (*p == '\0') {
-        *cursor = p;
-        return nullptr;
-    }
-    char *tok = p;
-    while (*p && *p != ' ')
-        p++;
-    if (*p)
-        *p++ = '\0';
-    *cursor = p;
-    return tok;
-}
-
-static char *splitNameJump(char *tok)
-{
-    for (char *q = tok; *q; q++) {
-        if (*q == '|' || *q == ',') {
-            *q = '\0';
-            char *jump = skipSpaces(q + 1);
-            rtrimSpaces(jump);
-            return jump;
-        }
-    }
-    return nullptr;
+    if (len >= sizeof(out))
+        return false;
+    memcpy(out, from, len);
+    out[len] = '\0';
+    return true;
 }
 
 bool MeshCoreRegionMap::processDef(const char *defString, char *reply, size_t replyCap)
@@ -442,29 +416,34 @@ bool MeshCoreRegionMap::processDef(const char *defString, char *reply, size_t re
         return false;
     }
 
-    char buf[160];
-    strncpy(buf, defString, sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = '\0';
-
-    char *payload = skipSpaces(buf);
-    rtrimSpaces(payload);
-    if (*payload == '\0') {
+    const char *tok = skipSpaces(defString);
+    if (*tok == '\0') {
         snprintf(reply, replyCap, "Err - empty def");
         return false;
     }
 
     RegionEntry *cursor = &wildcard;
-    for (char *tok; (tok = takeToken(&payload)) != nullptr;) {
-        char *jump = splitNameJump(tok);
-        char *name = skipSpaces(tok);
-        if (*name == '\0') {
+    for (; *tok != '\0'; tok = skipSpaces(tok)) {
+        // One token: "name", or "name|jump" ("name,jump").
+        const size_t tokLen = strcspn(tok, " ");
+        const size_t nameLen = strcspn(tok, " |,");
+        const bool hasJump = nameLen < tokLen;
+        const size_t jumpLen = hasJump ? tokLen - nameLen - 1 : 0;
+        char name[sizeof(RegionEntry::name)];
+        char jump[sizeof(RegionEntry::name)];
+        if (nameLen == 0) {
             snprintf(reply, replyCap, "Err - empty name");
             return false;
         }
-        if (jump && *jump == '\0') {
+        if (hasJump && jumpLen == 0) {
             snprintf(reply, replyCap, "Err - empty jump");
             return false;
         }
+        if (!copyRegionName(name, tok, nameLen) || !copyRegionName(jump, tok + tokLen - jumpLen, jumpLen)) {
+            snprintf(reply, replyCap, "Err - name too long: %.*s", (int)(sizeof(name) - 1), tok);
+            return false;
+        }
+        tok += tokLen;
 
         RegionEntry *r = putRegion(name, cursor->id);
         if (!r) {
@@ -473,7 +452,7 @@ bool MeshCoreRegionMap::processDef(const char *defString, char *reply, size_t re
         }
         r->flags = 0; // Flood allowed
 
-        if (jump) {
+        if (hasJump) {
             RegionEntry *j = findByNamePrefix(jump);
             if (!j) {
                 snprintf(reply, replyCap, "Err - unknown jump: %s", jump);

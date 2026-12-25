@@ -138,6 +138,11 @@ export function readCommands(catalogues) {
 }
 
 // A reply for a human: pages joined, the "🔴 MESHTACORE:" prefix dropped.
+// Only this answer means the vault AND the MeshCore settings reached flash (SAVE in NexusCommands.cpp).
+export const saveConfirmed = (reply) => /saved and verified/i.test(reply);
+export const SAVE_NO_REPLY =
+  "El nodo no ha respondido: puede que los cambios sigan sin guardar.";
+
 export function cleanReply(reply) {
   return joinPages(reply)
     .replace(/^\S+\s+MESHTACORE:?\s*/, "")

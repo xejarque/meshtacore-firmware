@@ -1475,6 +1475,40 @@ void test_retried_direct_text_reaches_the_client_once(void)
     TEST_ASSERT_EQUAL_UINT(1, texts);
 }
 
+// The sender hashes the bytes it sent, so our ACK does too, although the client is given valid UTF-8. Regression guard: the
+// ACK hashed the repaired text, so a text with a broken character was delivered but never acknowledged.
+void test_a_text_with_a_broken_character_is_acknowledged_as_sent(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const char *sent = "hola \xC3";
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    for (uint8_t attempt = 0; attempt < 2; attempt++) {
+        const MeshCoreCompanion::DirectRoute arrived = {0, nullptr};
+        const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, attempt, sent, frame,
+                                                               sizeof(frame), nullptr, &arrived);
+        hear(s.c, frame, len, 0, 0);
+
+        MeshCoreRepeater::FrameInfo info;
+        TEST_ASSERT_TRUE(MeshCoreRepeater::parse(s.radio.frame, s.radio.frameLen, &info));
+        TEST_ASSERT_EQUAL(MC_PAYLOAD_TYPE_ACK, info.payload_type);
+        uint32_t hash = 0;
+        memcpy(&hash, &s.radio.frame[info.header_len], sizeof(hash));
+        TEST_ASSERT_EQUAL_HEX32(MeshCoreCompanion::ackHash(1700000001, attempt, sent, s.pubB), hash);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, s.c.dmRx);
+    size_t texts = 0;
+    for (const meshtastic_MeshPacket &p : s.capture.received) {
+        if (p.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP)
+            continue;
+        texts++;
+        TEST_ASSERT_EQUAL_UINT(6, p.decoded.payload.size);
+        TEST_ASSERT_EQUAL_MEMORY("hola ?", p.decoded.payload.bytes, 6);
+    }
+    TEST_ASSERT_EQUAL_UINT(1, texts);
+}
+
 // One flooded path return arrives once per repeater: only the first copy is learnt and answered.
 void test_copies_of_a_path_return_are_answered_once(void)
 {
@@ -1519,6 +1553,47 @@ void test_refused_direct_message_evicts_no_pending_one(void)
     s.radio.refuses = true;
     TEST_ASSERT_FALSE(s.c.sendDirectText(s.bobNum, 9, "hola", 1700000000, &s.radio));
     TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+}
+
+// An attempt the queue refuses is offered again, not counted. Regression guard: one refusal, as over the duty cycle, reported
+// the message failed; and the refused attempt must not leave a zero hash that any ACK of zero would match.
+void test_a_refused_retry_is_offered_again(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    s.radio.refuses = true;
+    letAttemptExpire(s);
+    TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+
+    uint8_t zeroAck[8];
+    hear(s.c, zeroAck, MeshCoreCompanion::encodeAck(0, zeroAck, sizeof(zeroAck)), 0, 0);
+    TEST_ASSERT_EQUAL_UINT(0, s.capture.received.size());
+
+    s.radio.refuses = false;
+    Time::setTestMillis(Time::getMillis() + MeshCoreDmRetry::QUEUE_RETRY_MS + 1);
+    s.c.service();
+    const BobReads second = bobReads(s);
+    TEST_ASSERT_EQUAL_UINT8(1, second.flags);
+    bobAcks(s, second);
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_NONE, routingError(s.capture.received[0]));
+}
+
+// A radio that keeps refusing still ends in a failure the client sees, once.
+void test_a_retry_refused_for_good_is_reported_failed(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    s.radio.refuses = true;
+    letAttemptExpire(s);
+    for (uint8_t i = 0; i < MeshCoreDmRetry::MAX_QUEUE_REFUSALS; i++) {
+        Time::setTestMillis(Time::getMillis() + MeshCoreDmRetry::QUEUE_RETRY_MS + 1);
+        s.c.service();
+    }
+    TEST_ASSERT_EQUAL_UINT(1, s.capture.received.size());
+    TEST_ASSERT_EQUAL(meshtastic_Routing_Error_MAX_RETRANSMIT, routingError(s.capture.received[0]));
 }
 
 // A frame the radio can never send (TX disabled) fails its message at once, instead of leaving it on "Sending..." for ever.
@@ -1751,6 +1826,76 @@ static void collectReports(const CaptureRouter &capture, size_t from, char *buf,
             buf[o++] = (char)p.decoded.payload.bytes[k];
     }
     buf[o] = 0;
+}
+
+// A routed frame reaches us with its path used up, which is not the same as straight from its sender. Regression guard:
+// ".path" and the ping reply called it direct.
+void test_a_routed_text_is_not_reported_as_direct(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    uint8_t secret[32], frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    TEST_ASSERT_TRUE(MeshCoreCompanion::sharedSecret(kSeedB, s.pubA, secret));
+    const MeshCoreCompanion::DirectRoute arrived = {0, nullptr};
+    const size_t len = MeshCoreCompanion::encodeDirectText(secret, s.pubA[0], s.pubB[0], 1700000001, 0, "hola", frame,
+                                                           sizeof(frame), nullptr, &arrived);
+    hear(s.c, frame, len, 7.5f, -70);
+    const uint32_t id = s.capture.received.back().id;
+
+    char out[256];
+    TEST_ASSERT_TRUE(s.c.formatPingForPacket(id, out, sizeof(out), "Bob", MeshCoreCompanion::SIGNAL_SNR));
+    TEST_ASSERT_NOT_NULL(strstr(out, "via route"));
+    TEST_ASSERT_TRUE(s.c.formatRouteForPacket(id, out, sizeof(out), 0.0f, MeshCoreCompanion::SIGNAL_SNR, nullptr));
+    TEST_ASSERT_NOT_NULL(strstr(out, "por ruta"));
+
+    const size_t before = s.capture.received.size();
+    meshtastic_MeshPacket command = textPacket(0, id, ".path");
+    command.to = s.bobNum;
+    TEST_ASSERT_TRUE(s.c.handlePathCommand(&command, true));
+    char body[1024];
+    collectReports(s.capture, before, body, sizeof(body));
+    TEST_ASSERT_NOT_NULL(strstr(body, "por ruta"));
+    TEST_ASSERT_NULL(strstr(body, "⚡ directo"));
+}
+
+// The path on our direct message, passed on by its first hop, is what it has left to walk. Regression guard: ".path" listed
+// the next hop as a repeater the message had crossed.
+void test_a_passed_on_direct_message_lists_no_hops_still_to_walk(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    const uint8_t hops[] = {0x11, 0x22};
+    bobSendsRoute(s, hops, 2);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    uint8_t forwarded[MeshCoreRepeater::MAX_FRAME_LEN];
+    forwarded[0] = s.radio.frame[0];
+    forwarded[1] = 1;
+    forwarded[2] = 0x22;
+    memcpy(&forwarded[3], &s.radio.frame[4], s.radio.frameLen - 4);
+    hear(s.c, forwarded, s.radio.frameLen - 1, -4.0f, -90);
+
+    const size_t before = s.capture.received.size();
+    meshtastic_MeshPacket command = textPacket(0, 42, ".path");
+    command.to = s.bobNum;
+    TEST_ASSERT_TRUE(s.c.handlePathCommand(&command, true));
+    char body[1024];
+    collectReports(s.capture, before, body, sizeof(body));
+    TEST_ASSERT_NOT_NULL(strstr(body, "por ruta"));
+}
+
+// Every attempt is another frame, but the same text to the client. Regression guard: only echoes of the first attempt counted.
+void test_echoes_of_a_retry_belong_to_its_text(void)
+{
+    DirectSetup s;
+    s.capture.setRadio(&s.radio);
+    TEST_ASSERT_TRUE(s.c.sendDirectText(s.bobNum, 42, "hola", 1700000000, &s.radio));
+    letAttemptExpire(s);
+    uint8_t echo[MeshCoreRepeater::MAX_FRAME_LEN];
+    hear(s.c, echo, repeaterEcho(s.radio.frame, s.radio.frameLen, echo), -4.0f, -90);
+
+    const MeshCoreCompanion::HeardPath *entry = s.c.heardFind(42);
+    TEST_ASSERT_NOT_NULL(entry);
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)s.c.heardRouteCount(entry->frameHash));
 }
 
 // A received text keeps at most PATH_ROUTES_PER_TEXT routes, and the shortest are the ones that stay.
@@ -2820,6 +2965,41 @@ void test_trace_response_formats_snr_report(void)
     TEST_ASSERT_NOT_NULL(strstr(body, "Alpha › Bravo: SNR 5.0 dB"));
     TEST_ASSERT_NOT_NULL(strstr(body, "Bravo › Alpha: SNR -2.0 dB"));
     TEST_ASSERT_NOT_NULL(strstr(body, "Alpha › Nosotros: SNR 9.2 dB"));
+}
+
+// The longest round trip takes several messages. Regression guard: one message, cut after the third hop or so.
+void test_a_long_trace_report_lists_every_hop(void)
+{
+    GroupSetup s;
+    uint8_t seed[32] = {0xAA};
+    uint8_t selfPub[32] = {0x11};
+    s.c.setIdentity(seed, selfPub);
+    std::string typed = "..trace";
+    for (uint8_t i = 0; i < 8; i++) {
+        uint8_t pub[32] = {(uint8_t)(0xA0 + i)};
+        const std::string name = std::string("Montjuic repetidor ") + (char)('A' + i);
+        s.c.learnContact(pub, name.c_str());
+        typed += " @[" + name + "]";
+    }
+    typed += " ...";
+    meshtastic_MeshPacket command = textPacket(0, 0x1234, typed.c_str());
+    TEST_ASSERT_TRUE(s.c.handleTraceCommand(&command, false));
+    TEST_ASSERT_EQUAL_UINT8(16, s.c.activeTrace.totalHops);
+
+    // Back from the last repeater: 15 SNRs on the path, then our own payload.
+    uint8_t reply[MeshCoreRepeater::MAX_FRAME_LEN] = {s.radio.frame[0], 15};
+    memset(&reply[2], 20, 15);
+    memcpy(&reply[17], &s.radio.frame[2], s.radio.frameLen - 2);
+    const size_t before = s.capture.received.size();
+    hear(s.c, reply, s.radio.frameLen + 15, 9.25f, -70);
+
+    char body[4096];
+    collectReports(s.capture, before, body, sizeof(body));
+    size_t lines = 0;
+    for (const char *at = body; (at = strstr(at, ": SNR ")) != nullptr; at++)
+        lines++;
+    TEST_ASSERT_EQUAL_UINT(16, lines);
+    TEST_ASSERT_NOT_NULL(strstr(body, "Montjuic repetidor A › Nosotros: SNR 9.2 dB"));
 }
 
 void test_trace_timeout_handling(void)
@@ -3924,6 +4104,9 @@ void setup()
     RUN_TEST(test_flooded_ack_over_a_known_route_resends_our_path);
     RUN_TEST(test_six_byte_ack_settles_the_message);
     RUN_TEST(test_retried_direct_text_reaches_the_client_once);
+    RUN_TEST(test_a_text_with_a_broken_character_is_acknowledged_as_sent);
+    RUN_TEST(test_a_refused_retry_is_offered_again);
+    RUN_TEST(test_a_retry_refused_for_good_is_reported_failed);
     RUN_TEST(test_copies_of_a_path_return_are_answered_once);
     RUN_TEST(test_copies_of_one_unreadable_datagram_do_not_block_its_source_hash);
     RUN_TEST(test_refused_direct_message_evicts_no_pending_one);
@@ -3937,6 +4120,9 @@ void setup()
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
     RUN_TEST(test_path_command_answers_locally);
     RUN_TEST(test_heard_routes_keep_the_shortest_per_text);
+    RUN_TEST(test_a_routed_text_is_not_reported_as_direct);
+    RUN_TEST(test_a_passed_on_direct_message_lists_no_hops_still_to_walk);
+    RUN_TEST(test_echoes_of_a_retry_belong_to_its_text);
     RUN_TEST(test_each_heard_route_of_our_text_is_reported_to_the_client);
     RUN_TEST(test_heard_routes_are_not_queued_for_an_absent_phone);
     RUN_TEST(test_heard_routes_forget_the_oldest_text);
@@ -3972,6 +4158,7 @@ void setup()
     RUN_TEST(test_trace_command_without_symmetric_dots);
     RUN_TEST(test_trace_command_refused_while_one_is_running);
     RUN_TEST(test_trace_response_formats_snr_report);
+    RUN_TEST(test_a_long_trace_report_lists_every_hop);
     RUN_TEST(test_trace_timeout_handling);
     RUN_TEST(test_meshcore_drops_filter);
     RUN_TEST(test_meshcore_node_listing);

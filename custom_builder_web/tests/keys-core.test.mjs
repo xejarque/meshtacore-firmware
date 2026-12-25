@@ -124,4 +124,12 @@ test("redact: no key ever reaches a log or a recording", () => {
   assert.equal(K.redact("(DM) /mtc-device !1234abcd CHPSK 2 secret"), "(DM) /mtc-device !1234abcd CHPSK 2 ***", "remote commands too");
   assert.equal(K.redact("(canal 1) /mtc-device !1234abcd SKEY 1 " + HEX32), "(canal 1) /mtc-device !1234abcd SKEY 1 ***");
   assert.equal(K.redact("DROPS"), "DROPS");
+  assert.equal(K.redact("WIFI PSK my pass phrase"), "WIFI PSK ***", "a passphrase may have spaces");
+  assert.equal(K.redact("(DM) /mtc-device !1234abcd wifi psk a b"), "(DM) /mtc-device !1234abcd wifi psk ***");
+  assert.equal(K.redact("WIFI SSID casa"), "WIFI SSID casa");
+});
+
+test("redactReply: a WiFi key in a reply is hidden, the rest of the reply is not", () => {
+  assert.equal(K.redactReply("WIFI STATUS:\nSSID:casa\nPSK:my pass\nIP:1.2.3.4"), "WIFI STATUS:\nSSID:casa\nPSK:***\nIP:1.2.3.4");
+  assert.equal(K.redactReply("SSID:casa\nPSK:[redacted]"), "SSID:casa\nPSK:[redacted]");
 });

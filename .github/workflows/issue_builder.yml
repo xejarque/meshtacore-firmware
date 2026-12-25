@@ -37,8 +37,18 @@ jobs:
           ONE_DAY_AGO=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
 
           echo "Checking recent requests for user: $ACTOR"
-          COUNT=$(gh issue list --repo "$REPO" --author "$ACTOR" --state all --limit 30 --json createdAt,number | jq --arg D "$ONE_DAY_AGO" '[.[] | select(.number != ('"$ISSUE_NUM"') and .createdAt >= $D)] | length')
-          echo "Recent issues in last 24h: $COUNT"
+          # Every accepted run puts the build-in-progress label, so its events count the builds of a reopened request too.
+          # A new issue counts from the start: several opened at once have no label yet.
+          ISSUES=$(gh api --paginate "repos/$REPO/issues?creator=$ACTOR&state=all&since=$ONE_DAY_AGO&per_page=100" --jq '.[] | "\(.number) \(.created_at)"')
+          COUNT=0
+          while read -r NUM CREATED; do
+            [ -n "$NUM" ] || continue
+            EVENTS=$(gh api --paginate "repos/$REPO/issues/$NUM/events?per_page=100" --jq '.[] | select(.event == "labeled" and .label.name == "build-in-progress") | .created_at')
+            RUNS=$(printf '%s\n' "$EVENTS" | awk -v since="$ONE_DAY_AGO" '$0 >= since { n++ } END { print n + 0 }')
+            if [ "$RUNS" -eq 0 ] && [ "$NUM" != "$ISSUE_NUM" ] && [[ ! "$CREATED" < "$ONE_DAY_AGO" ]]; then RUNS=1; fi
+            COUNT=$((COUNT + RUNS))
+          done <<< "$ISSUES"
+          echo "Recent builds in last 24h: $COUNT"
 
           if [ "$COUNT" -ge 6 ]; then
             echo "limit_exceeded=true" >> "$GITHUB_OUTPUT"

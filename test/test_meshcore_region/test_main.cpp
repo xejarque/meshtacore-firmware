@@ -355,6 +355,40 @@ static void test_a_full_table_survives_a_save()
     TEST_ASSERT_EQUAL_INT(MAX_REGION_ENTRIES, out.getCount());
 }
 
+// Regression guard: a definition was cut at 159 characters and reported as applied, so a build's later regions were missing.
+static void test_process_def_takes_a_long_definition_whole()
+{
+    MeshCoreRegionMap map;
+    char def[512] = {0};
+    char reply[64] = {0};
+    size_t len = 0;
+    for (int i = 0; i < 20; i++)
+        len += snprintf(def + len, sizeof(def) - len, "REGION-LARGA-%02d|* ", i);
+    TEST_ASSERT_GREATER_THAN(160, len);
+    TEST_ASSERT_TRUE(map.processDef(def, reply, sizeof(reply)));
+    TEST_ASSERT_EQUAL_INT(20, map.getCount());
+    TEST_ASSERT_NOT_NULL(map.findByName("REGION-LARGA-19"));
+}
+
+// What cannot be stored as written is an error, not a shorter name or a missing region.
+static void test_process_def_reports_what_does_not_fit()
+{
+    MeshCoreRegionMap map;
+    char reply[64] = {0};
+    TEST_ASSERT_FALSE(map.processDef("ES UNA-REGION-CON-UN-NOMBRE-DEMASIADO-LARGO", reply, sizeof(reply)));
+    TEST_ASSERT_NOT_NULL(strstr(reply, "too long"));
+    TEST_ASSERT_EQUAL_INT(1, map.getCount());
+
+    char def[512] = {0};
+    size_t len = 0;
+    for (int i = 0; i <= MAX_REGION_ENTRIES; i++)
+        len += snprintf(def + len, sizeof(def) - len, "R%d|* ", i);
+    map.clear();
+    TEST_ASSERT_FALSE(map.processDef(def, reply, sizeof(reply)));
+    TEST_ASSERT_NOT_NULL(strstr(reply, "Err"));
+    TEST_ASSERT_EQUAL_INT(MAX_REGION_ENTRIES, map.getCount());
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -369,6 +403,8 @@ void setup()
     RUN_TEST(test_transport_key_and_code_calculation);
     RUN_TEST(test_find_match_scoped_packets);
     RUN_TEST(test_process_def_bulk_definition);
+    RUN_TEST(test_process_def_takes_a_long_definition_whole);
+    RUN_TEST(test_process_def_reports_what_does_not_fit);
     RUN_TEST(test_tree_export_and_list_names);
     RUN_TEST(test_binary_serialization_round_trip);
     RUN_TEST(test_a_full_table_survives_a_save);
