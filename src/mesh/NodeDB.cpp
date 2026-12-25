@@ -17,6 +17,7 @@
 #include "PacketHistory.h"
 #include "PowerFSM.h"
 #include "RadioInterface.h"
+#include "RadioLibInterface.h"
 #include "Router.h"
 #include "SPILock.h"
 #include "SafeFile.h"
@@ -4066,6 +4067,10 @@ bool NodeDB::saveToDisk(int saveWhat)
             if (!meshtastic::nexusModule->saveMeshCoreSettings() || !vaultSaved)
                 LOG_ERROR("Nexus or MeshCore settings not rewritten after the format");
         }
+#endif
+#if MESHTASTIC_ENABLE_MESHCORE_SNIFFER
+        if (success && RadioLibInterface::instance && !RadioLibInterface::instance->resaveMeshCoreIdentity())
+            LOG_ERROR("MeshCore identity not rewritten after the format");
 #endif
 
         RECORD_CRITICALERROR(success ? meshtastic_CriticalErrorCode_FLASH_CORRUPTION_RECOVERABLE
