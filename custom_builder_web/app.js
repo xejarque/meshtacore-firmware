@@ -333,6 +333,31 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Keeps the primary channel in step with the LoRa preset while the user has not edited it.
+  function syncPrimaryChannelWithPreset() {
+    if (BuildPrefs.syncPrimaryChannel(channelsData[0], loraPreset.value))
+      renderChannelsTable();
+  }
+
+  // SFNarrow is a fixed frequency: where it does not fit, LongFast takes its place until the region allows it again.
+  let movedFromSfnarrow = false;
+  function syncPresetWithRegion() {
+    const fits = BuildPrefs.sfnarrowFits(
+      document.getElementById("loraRegion").value,
+    );
+    loraPreset.querySelector(
+      'option[value="custom_sfnarrow_default"]',
+    ).disabled = !fits;
+    if (!fits && loraPreset.value === "custom_sfnarrow_default") {
+      loraPreset.value = "modem_preset_long_fast";
+      movedFromSfnarrow = true;
+    } else if (fits && movedFromSfnarrow) {
+      loraPreset.value = "custom_sfnarrow_default";
+      movedFromSfnarrow = false;
+    }
+    syncCustomLoraVisibility();
+  }
+
   // Custom LoRa Container Toggle
   function syncCustomLoraVisibility() {
     if (loraPreset.value === "custom") {
@@ -340,17 +365,22 @@ document.addEventListener("DOMContentLoaded", () => {
     } else {
       customLoraContainer.classList.add("hidden");
     }
+    syncPrimaryChannelWithPreset();
     if (typeof updateLivePreview === "function") updateLivePreview();
   }
 
   if (loraPreset) {
-    loraPreset.addEventListener("change", syncCustomLoraVisibility);
+    loraPreset.addEventListener("change", () => {
+      movedFromSfnarrow = false;
+      syncCustomLoraVisibility();
+    });
   }
 
   if (btnToggleCustomLora) {
     btnToggleCustomLora.addEventListener("click", () => {
       if (customLoraContainer.classList.contains("hidden")) {
         loraPreset.value = "custom";
+        movedFromSfnarrow = false;
         customLoraContainer.classList.remove("hidden");
       } else {
         customLoraContainer.classList.add("hidden");
@@ -358,7 +388,7 @@ document.addEventListener("DOMContentLoaded", () => {
           loraPreset.value = "custom_sfnarrow_default";
         }
       }
-      if (typeof updateLivePreview === "function") updateLivePreview();
+      syncPresetWithRegion();
     });
   }
 
@@ -655,7 +685,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <span class="tag ${ch.tagClass}">${ch.tag}</span>
         </td>
         <td>
-          <input type="text" class="ch-input ch-field-name" data-idx="${idx}" value="${escapeAttr(ch.name)}" maxlength="11" placeholder="Nombre" />
+          <input type="text" class="ch-input ch-field-name" data-idx="${idx}" value="${escapeAttr(ch.name)}" maxlength="11" placeholder="${idx === 0 ? "(el del perfil)" : "Nombre"}" />
         </td>
         <td>
           <input type="text" class="ch-input font-mono ch-field-psk" data-idx="${idx}" value="${escapeAttr(ch.psk)}" placeholder="AQ== / Ag== / Clave" title="Clave en Base64 o Hexadecimal" />
@@ -695,6 +725,7 @@ document.addEventListener("DOMContentLoaded", () => {
       el.addEventListener("input", (e) => {
         const i = parseInt(e.target.dataset.idx, 10);
         channelsData[i].name = e.target.value.trim();
+        channelsData[i].autoBlank = false;
         if (window.NexusOptions) window.NexusOptions.refreshBitLabels();
       });
     });
@@ -731,10 +762,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   renderChannelsTable();
+  loraRegionSelect.addEventListener("change", syncPresetWithRegion);
+  syncPresetWithRegion(); // the browser can restore another region or preset on reload
 
   // Reset to Spanish defaults
   btnResetChannels.addEventListener("click", () => {
     channelsData = JSON.parse(JSON.stringify(DEFAULT_CHANNELS));
+    BuildPrefs.syncPrimaryChannel(channelsData[0], loraPreset.value);
     renderChannelsTable();
     updateLivePreview();
   });
@@ -996,6 +1030,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const extraBuildFlags = NodeProfiles.buildFlags(profileId, {
       hasScreen,
       includeGps,
+      fixedPosition: Boolean(lat && lon),
     });
     const extraFlagsStr = extraBuildFlags.join(" ");
 
@@ -1048,7 +1083,8 @@ document.addEventListener("DOMContentLoaded", () => {
       mqtt_password: mPass || BuildPrefs.MQTT_DEFAULTS.password,
       mqtt_encryption_enabled: mEnc,
       mqtt_tls_enabled: mTls,
-      gps_mode: gpsMode,
+      // "No GPS" may still compile the GPS code in (for the fixed position): the firmware must not look for one.
+      gps_mode: includeGps === "no" ? "NOT_PRESENT" : gpsMode,
       fixed_latitude: lat,
       fixed_longitude: lon,
       fixed_altitude: alt,

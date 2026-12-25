@@ -272,6 +272,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
 
   async function flashBoard(button, eraseAll) {
     if (busy || !bundle) return;
+    const flashing = bundle; // opening another file meanwhile replaces `bundle`
     busy = true;
     button.disabled = true;
     section.classList.remove("is-error");
@@ -282,15 +283,15 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       session = await connectEsp({ onLog: (line) => line.trim() && log(line) });
       setPhase("connect", 1, `Placa detectada: ${session.chip}`);
 
-      const match = chipMatchesImage(session.chip, bundle.image.data);
+      const match = chipMatchesImage(session.chip, flashing.image.data);
       if (!match.ok) throw new Error(`${match.reason} No se ha escrito nada.`);
 
-      if (!bundle.extraImages?.length)
+      if (!flashing.extraImages?.length)
         log(
           "Aviso: el paquete no trae el OTA Loader; la actualización por Bluetooth no funcionará hasta flashearlo.",
         );
-      await flashEsp(session, bundle.image, {
-        extraImages: bundle.extraImages,
+      await flashEsp(session, flashing.image, {
+        extraImages: flashing.extraImages,
         eraseAll,
         onErase: () =>
           setPhase(
@@ -309,7 +310,7 @@ export function mountFlasher(root, { repo, getToken, decrypt }) {
       ui.phases
         .querySelectorAll("li")
         .forEach((li) => li.classList.replace("is-active", "is-done"));
-      const withLoader = Boolean(bundle.extraImages?.length);
+      const withLoader = Boolean(flashing.extraImages?.length);
       say(
         withLoader
           ? "Listo: el firmware está escrito y la placa se ha reiniciado."

@@ -33,6 +33,30 @@
       "{ 0xe7, 0x05, 0x7e, 0xe7, 0xeb, 0x80, 0xf9, 0x04, 0x0d, 0xf2, 0x30, 0xff, 0x0c, 0x4a, 0x09, 0x74, 0x94, 0xb9, 0x47, 0x92, 0xa0, 0x65, 0x78, 0xcb, 0xfd, 0xeb, 0xdc, 0xda, 0x57, 0x73, 0x26, 0x7e }",
   };
 
+  // Band edges in MHz of the regions the form offers, as in regions[] of src/mesh/RadioInterface.cpp.
+  const LORA_REGIONS = {
+    EU_868: [869.4, 869.65],
+    US: [902, 928],
+    EU_433: [433, 434],
+    ANZ: [915, 928],
+    LORA_24: [2400, 2483.5],
+  };
+  const SFNARROW = { freq: "869.618", bandwidth: "62" };
+  const BANDWIDTH_KHZ = { 31: 31.25, 62: 62.5, 125: 125, 250: 250, 500: 500 };
+
+  // [key, label, min, max, integer]
+  const NUMBER_RANGES = [
+    ["USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY", "Frecuencia", 0, 2500, false],
+    ["USERPREFS_LORACONFIG_SPREAD_FACTOR", "Factor de dispersión", 5, 12, true],
+    ["USERPREFS_LORACONFIG_CODING_RATE", "Corrección", 5, 8, true],
+    ["USERPREFS_LORACONFIG_TX_POWER", "Potencia", 0, 30, true],
+    ["USERPREFS_CONFIG_LORA_HOP_LIMIT", "Límite de saltos", 0, 7, true],
+    ["USERPREFS_LORACONFIG_CHANNEL_NUM", "Canal LoRa", 0, 65535, true],
+    ["USERPREFS_FIXED_GPS_LAT", "Latitud", -90, 90, false],
+    ["USERPREFS_FIXED_GPS_LON", "Longitud", -180, 180, false],
+    ["USERPREFS_FIXED_GPS_ALT", "Altitud", -1000, 10000, true],
+  ];
+
   const VALID_PSK_LENGTHS = [1, 16, 32]; // bytes: default-key index, AES-128, AES-256
 
   function bytesToCArray(bytes) {
@@ -92,6 +116,80 @@
     return bytesToCArray(bytes);
   }
 
+  function frequencyFits(region, mhz, khz) {
+    const band = LORA_REGIONS[region];
+    const half = khz / 2000;
+    return (
+      Boolean(band) &&
+      mhz - half >= band[0] - 1e-6 &&
+      mhz + half <= band[1] + 1e-6
+    );
+  }
+
+  const sfnarrowFits = (region) =>
+    frequencyFits(
+      region,
+      Number(SFNARROW.freq),
+      BANDWIDTH_KHZ[SFNARROW.bandwidth],
+    );
+
+  // The network of a standard preset uses an unnamed primary channel: its name decides the channel hash and the slot.
+  // Only a primary the user has not touched is changed. Returns true when it did.
+  function syncPrimaryChannel(channel, presetMode) {
+    const standard = presetMode.startsWith("modem_preset_");
+    if (standard && channel.name === "SFNarrow" && channel.psk === "AQ==") {
+      channel.name = "";
+      channel.autoBlank = true;
+      return true;
+    }
+    if (!standard && channel.autoBlank) {
+      channel.name = "SFNarrow";
+      channel.autoBlank = false;
+      return true;
+    }
+    return false;
+  }
+
+  // Rewrites the numbers in plain decimal ("022" is octal for the compiler) and returns what is out of range.
+  // The generator repeats these checks: radio_and_position_errors() in .github/scripts/generate_custom_userprefs.py.
+  function checkNumbers(prefs, region) {
+    const problems = [];
+    for (const [key, label, min, max, integer] of NUMBER_RANGES) {
+      if (prefs[key] === undefined || prefs[key] === null) continue;
+      const text = String(prefs[key]).trim();
+      const n = text === "" ? NaN : Number(text);
+      if (!(n >= min && n <= max) || (integer && !Number.isInteger(n))) {
+        problems.push(
+          `${label}: debe ser un número ${integer ? "entero " : ""}entre ${min} y ${max}`,
+        );
+        continue;
+      }
+      prefs[key] = n.toFixed(7).replace(/\.?0+$/, "");
+    }
+    const band = LORA_REGIONS[region];
+    if (!band) problems.push("Región LoRa no reconocida");
+    if (problems.length || prefs.USERPREFS_LORACONFIG_USE_PRESET !== "false")
+      return problems;
+
+    const khz = BANDWIDTH_KHZ[prefs.USERPREFS_LORACONFIG_BANDWIDTH];
+    const mhz = Number(prefs.USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY);
+    const bandText = `la región ${region} (${band[0]}-${band[1]} MHz)`;
+    if (!khz) problems.push("Ancho de banda no reconocido");
+    else if (khz / 1000 > band[1] - band[0] + 1e-6)
+      problems.push(`${khz} kHz de ancho de banda no caben en ${bandText}`);
+    else if (mhz && !frequencyFits(region, mhz, khz))
+      problems.push(
+        `${mhz} MHz con ${khz} kHz de ancho de banda no cabe en ${bandText}. Elige otro perfil LoRa o cambia la frecuencia`,
+      );
+    else if (!mhz) {
+      // With a fixed frequency the firmware ignores the slot.
+      const slots = Math.round((band[1] - band[0]) / (khz / 1000));
+      if (Number(prefs.USERPREFS_LORACONFIG_CHANNEL_NUM || 0) > slots)
+        problems.push(`Canal LoRa: ${bandText} solo tiene ${slots}`);
+    }
+    return problems;
+  }
+
   // data: lo que devuelve getFormData() en app.js.
   function buildUserPrefs(data, ctx) {
     const prefs = {
@@ -146,28 +244,29 @@
 
     if (data.lora_preset_mode === "custom_sfnarrow_default") {
       prefs["USERPREFS_LORACONFIG_USE_PRESET"] = "false";
-      prefs["USERPREFS_LORACONFIG_BANDWIDTH"] = "62";
+      prefs["USERPREFS_LORACONFIG_BANDWIDTH"] = SFNARROW.bandwidth;
       prefs["USERPREFS_LORACONFIG_SPREAD_FACTOR"] = "7";
       prefs["USERPREFS_LORACONFIG_CODING_RATE"] = "6";
-      prefs["USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"] = "869.618";
+      prefs["USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"] = SFNARROW.freq;
       prefs["USERPREFS_LORACONFIG_TX_POWER"] = "22";
       prefs["USERPREFS_CONFIG_LORA_HOP_LIMIT"] = "7";
       prefs["USERPREFS_CONFIG_LORA_CONFIG_OK_TO_MQTT"] = "true";
     } else if (data.lora_preset_mode === "custom") {
       prefs["USERPREFS_LORACONFIG_USE_PRESET"] = "false";
-      prefs["USERPREFS_LORACONFIG_BANDWIDTH"] = data.lora_bandwidth || "62";
+      prefs["USERPREFS_LORACONFIG_BANDWIDTH"] =
+        data.lora_bandwidth || SFNARROW.bandwidth;
       prefs["USERPREFS_LORACONFIG_SPREAD_FACTOR"] =
         data.lora_spread_factor || "7";
       prefs["USERPREFS_LORACONFIG_CODING_RATE"] = data.lora_coding_rate || "6";
       prefs["USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY"] =
-        data.lora_override_freq || "869.618";
-      if (data.lora_tx_power !== "") {
+        data.lora_override_freq || SFNARROW.freq;
+      if (data.lora_tx_power) {
         prefs["USERPREFS_LORACONFIG_TX_POWER"] = data.lora_tx_power;
       }
-      if (data.lora_hop_limit !== "") {
+      if (data.lora_hop_limit) {
         prefs["USERPREFS_CONFIG_LORA_HOP_LIMIT"] = data.lora_hop_limit;
       }
-      if (data.lora_channel_num !== "") {
+      if (data.lora_channel_num) {
         prefs["USERPREFS_LORACONFIG_CHANNEL_NUM"] = data.lora_channel_num;
       }
       if (data.lora_ignore_mqtt) {
@@ -197,27 +296,28 @@
 
     // Write channels
     const activeChannels = ctx.channels.filter((c) => c.enabled);
-    if (activeChannels.length > 0) {
-      prefs["USERPREFS_CHANNELS_TO_WRITE"] = String(
-        Math.min(activeChannels.length, 8),
-      );
-      activeChannels.slice(0, 8).forEach((ch, idx) => {
-        prefs[`USERPREFS_CHANNEL_${idx}_NAME`] = utf8Cut(ch.name, 11);
-        try {
-          prefs[`USERPREFS_CHANNEL_${idx}_PSK`] = formatPskToCArray(ch.psk);
-        } catch (err) {
-          throw new Error(`Canal "${ch.name}": ${err.message}`);
-        }
-        prefs[`USERPREFS_CHANNEL_${idx}_PRECISION`] = String(ch.precision);
-        prefs[`USERPREFS_CHANNEL_${idx}_IS_MUTED`] = "false";
-        prefs[`USERPREFS_CHANNEL_${idx}_UPLINK_ENABLED`] = ch.uplink
-          ? "true"
-          : "false";
-        prefs[`USERPREFS_CHANNEL_${idx}_DOWNLINK_ENABLED`] = ch.downlink
-          ? "true"
-          : "false";
-      });
-    }
+    // Without any, the generator would quietly write its own five default channels.
+    if (activeChannels.length === 0)
+      throw new Error("Activa al menos un canal en la tabla de canales");
+    prefs["USERPREFS_CHANNELS_TO_WRITE"] = String(
+      Math.min(activeChannels.length, 8),
+    );
+    activeChannels.slice(0, 8).forEach((ch, idx) => {
+      prefs[`USERPREFS_CHANNEL_${idx}_NAME`] = utf8Cut(ch.name, 11);
+      try {
+        prefs[`USERPREFS_CHANNEL_${idx}_PSK`] = formatPskToCArray(ch.psk);
+      } catch (err) {
+        throw new Error(`Canal "${ch.name}": ${err.message}`);
+      }
+      prefs[`USERPREFS_CHANNEL_${idx}_PRECISION`] = String(ch.precision);
+      prefs[`USERPREFS_CHANNEL_${idx}_IS_MUTED`] = "false";
+      prefs[`USERPREFS_CHANNEL_${idx}_UPLINK_ENABLED`] = ch.uplink
+        ? "true"
+        : "false";
+      prefs[`USERPREFS_CHANNEL_${idx}_DOWNLINK_ENABLED`] = ch.downlink
+        ? "true"
+        : "false";
+    });
 
     // MQTT: always emit the switch, or the generator's default (enabled) wins.
     prefs["USERPREFS_MQTT_ENABLED"] = data.mqtt_enabled ? "1" : "0";
@@ -242,6 +342,8 @@
     }
 
     // Fixed Location
+    if (Boolean(data.fixed_latitude) !== Boolean(data.fixed_longitude))
+      throw new Error("Posición fija: faltan la latitud o la longitud");
     if (data.fixed_latitude && data.fixed_longitude) {
       prefs["USERPREFS_FIXED_GPS"] = "1";
       prefs["USERPREFS_FIXED_GPS_LAT"] = data.fixed_latitude;
@@ -250,6 +352,9 @@
         prefs["USERPREFS_FIXED_GPS_ALT"] = data.fixed_altitude;
       }
     }
+
+    const outOfRange = checkNumbers(prefs, data.lora_region);
+    if (outOfRange.length > 0) throw new Error(outOfRange.join("; "));
 
     // WiFi
     if (data.wifi_enabled && data.wifi_ssid) {
@@ -291,8 +396,11 @@
   }
 
   const api = {
+    LORA_REGIONS,
     MQTT_DEFAULTS,
     NEXUS_PREDEFINED_KEYS,
+    sfnarrowFits,
+    syncPrimaryChannel,
     formatPskToCArray,
     buildUserPrefs,
   };

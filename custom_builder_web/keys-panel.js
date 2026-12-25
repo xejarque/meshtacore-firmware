@@ -2,7 +2,7 @@
 // MeshCore ones), admin keys, trusted channel slots, node identity and a key toolbox.
 // `run(command)` is injected (BLE or demo). Secrets stay in the browser and travel only to the node.
 import * as K from "./keys-core.js";
-import { cleanReply } from "./settings-core.js";
+import { cleanReply, saveConfirmed, SAVE_NO_REPLY } from "./settings-core.js";
 
 const h = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -373,7 +373,9 @@ export class KeysPanel {
     const btn = h("button", { textContent: "Guardar en el nodo" });
     btn.onclick = async () => {
       await this.exec("save", "SAVE", { persistsNow: true });
-      this.dirty = false;
+      const { text } = this.notes.get("save");
+      this.notes.set("save", { text: text || SAVE_NO_REPLY, ok: saveConfirmed(text) });
+      this.dirty = !saveConfirmed(text);
       this.render();
     };
     bar.append(h("span", {}, "⚠ Hay claves o huecos sin guardar. Viven en la memoria del nodo y se pierden al reiniciar."), btn);
