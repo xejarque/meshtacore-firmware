@@ -1,4 +1,4 @@
-# Native tests for pull requests to main. The upstream workflows only target develop/master and gate their test
+# Native tests for pull requests to main and develop. The upstream workflows only target develop/master and gate their test
 # jobs to meshtastic/firmware, so this fork file is what runs the suite here. It reuses upstream's test_native.yml.
 # Draft pull requests skip it: the suite runs once the pull request is marked ready for review, and on later pushes.
 # Converting back to draft cancels the run in progress.
@@ -8,6 +8,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     branches:
       - main
+      - develop
   workflow_dispatch:
 
 concurrency:
