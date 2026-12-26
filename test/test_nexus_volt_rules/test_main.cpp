@@ -1,4 +1,5 @@
-// Unit tests for voltRuleStrandsNode() in src/modules/NexusVoltRuleCheck.h: which VOLT rules are refused when set.
+// Unit tests for voltRuleStrandsNode() and voltCommandReboots() in src/modules/NexusVoltRuleCheck.h: which VOLT rules are
+// refused when set.
 //
 // Why it matters: a HIB rule puts the node in deep sleep with the radio off, waking only for a voltage sniff. A rule set
 // by mistake (HIB on HIGH, a threshold above the battery, a WAKE below the HIB) leaves a summit node asleep for good or
@@ -6,9 +7,11 @@
 //
 // Regressions guarded: HIB on a rising edge; WAKE on a falling edge; a HIB threshold the reading already meets; WAKE at
 // or below HIB in either order of configuration; and refusing the ordinary, safe pair (HIB LOW 3.3 V, WAKE HIGH 3.7 V).
+// Also a REBOOT rule, which fires again after every boot because a rule that fired is only remembered in RAM.
 #include "Arduino.h"
 #include "TestUtil.h"
 #include "modules/NexusVoltRuleCheck.h"
+#include <initializer_list>
 #include <unity.h>
 
 using meshtastic::VoltRuleProposal;
@@ -89,6 +92,15 @@ void test_command_rules_are_never_refused()
     TEST_ASSERT_NULL(voltRuleStrandsNode(p));
 }
 
+void test_a_reboot_command_is_recognized_however_it_is_written()
+{
+    using meshtastic::voltCommandReboots;
+    for (const char *reboots : {"REBOOT", "reboot", "  REBOOT ", "FW REBOOT", "firewall  reboot"})
+        TEST_ASSERT_TRUE_MESSAGE(voltCommandReboots(reboots), reboots);
+    for (const char *other : {"", "TEXT REBOOT", "REBOOTS", "FW", "FW DROPS"})
+        TEST_ASSERT_FALSE_MESSAGE(voltCommandReboots(other), other);
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -99,6 +111,7 @@ void setup()
     RUN_TEST(test_hib_the_reading_already_meets_is_refused);
     RUN_TEST(test_wake_at_or_below_hib_is_refused_in_either_order);
     RUN_TEST(test_command_rules_are_never_refused);
+    RUN_TEST(test_a_reboot_command_is_recognized_however_it_is_written);
     exit(UNITY_END());
 }
 

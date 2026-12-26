@@ -740,6 +740,8 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
     bool meshCoreAliasFloodPending = false;
     // Queue attempts spent on that alias flood, so a persistent failure does not retry every minute until the next slot.
     uint8_t meshCoreAliasFloodAttempts = 0;
+    // The wait after an ADVERT the queue refused.
+    MeshCoreAdvertHold meshCoreAdvertHold;
     // A flood ADVERT has gone out since boot: an alias enabled after that must be announced without waiting 12 h.
     bool meshCoreFloodAdvertSent = false;
 
@@ -776,6 +778,9 @@ class RadioLibInterface : public RadioInterface, protected concurrency::Notified
 
     /// Write the settings to /prefs/meshcore_config.bin. False if the write failed.
     bool saveMeshCoreConfig();
+
+    /// Write the identity in use back to flash after a format, or the node would get another key on reboot. True if there is none.
+    bool resaveMeshCoreIdentity();
 
     /// Save and load MeshCore regions to /prefs/meshcore_regions.bin.
     bool saveMeshCoreRegions();

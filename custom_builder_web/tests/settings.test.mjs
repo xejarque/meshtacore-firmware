@@ -3,6 +3,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import * as S from "../settings-core.js";
+import { SettingsPanel } from "../settings.js";
+import { KeysPanel } from "../keys-panel.js";
 
 const here = (p) => new URL(p, import.meta.url);
 const json = (p) => JSON.parse(readFileSync(here(p)));
@@ -500,4 +502,58 @@ test("watchlist reads ids out of a reply that has no MESHTACORE word, and ignore
   );
   assert.equal(S.readList(watch, "hola 1234abcd[ab12]"), null);
   assert.deepEqual(S.readList(watch, "🔴 MESHTACORE: Watchlist empty."), []);
+});
+
+test("only a confirmed SAVE clears the unsaved changes warning", async () => {
+  const answers = [
+    ["MESHTACORE: Nexus vault saved and verified.", false],
+    ["MESHTACORE: SAVE failed. Previous vault preserved.", true],
+    [
+      "MESHTACORE: Nexus vault saved, but the MeshCore settings or regions were NOT.",
+      true,
+    ],
+    ["", true], // the node never answered
+  ];
+  const makeElement = () => ({ append() {}, replaceChildren() {} });
+  globalThis.document = { createElement: makeElement };
+  try {
+    for (const [reply, stillDirty] of answers) {
+      const run = async () => reply;
+      const settings = new SettingsPanel({
+        root: makeElement(),
+        run,
+        catalogues: [],
+        isConnected: () => true,
+      });
+      settings.render = () => {};
+      settings.dirty = true;
+      await settings.save();
+      assert.equal(settings.dirty, stillDirty, "settings: " + reply);
+      assert.equal(
+        settings.notes.get("save").ok,
+        !stillDirty,
+        "settings: " + reply,
+      );
+
+      const keys = new KeysPanel({
+        root: makeElement(),
+        run,
+        isConnected: () => true,
+      });
+      keys.render = () => {};
+      keys.dirty = true;
+      const made = [];
+      globalThis.document.createElement = () => (
+        made.push(makeElement()),
+        made.at(-1)
+      );
+      keys.saveBar();
+      await made.find((el) => el.onclick).onclick();
+      globalThis.document.createElement = makeElement;
+      assert.equal(keys.dirty, stillDirty, "keys: " + reply);
+      assert.equal(keys.notes.get("save").ok, !stillDirty, "keys: " + reply);
+    }
+  } finally {
+    delete globalThis.document;
+  }
 });

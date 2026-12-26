@@ -124,10 +124,10 @@ export class SettingsPanel {
     try {
       const reply = await this.run("SAVE");
       this.notes.set("save", {
-        text: C.cleanReply(reply),
-        ok: !/ERROR|fail/i.test(reply),
+        text: C.cleanReply(reply) || C.SAVE_NO_REPLY,
+        ok: C.saveConfirmed(reply),
       });
-      this.dirty = false;
+      if (C.saveConfirmed(reply)) this.dirty = false;
     } catch (e) {
       this.notes.set("save", { text: "Error: " + e.message, ok: false });
     }

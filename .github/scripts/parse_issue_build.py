@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from build_crypto import decrypt_request, mask_secrets
+from generate_custom_userprefs import radio_and_position_errors
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
 from userprefs import utf8_cut  # noqa: E402
@@ -129,6 +130,13 @@ def main():
         custom_prefs = {}
 
     mask_secrets(custom_prefs)
+
+    # Caught here the requester reads what to fix; the generator would fail as if it were our problem.
+    errors = radio_and_position_errors(dict(custom_prefs))
+    if errors:
+        write_output("valid", "false")
+        write_output("error_message", "; ".join(errors))
+        return
 
     # Save to file for generate_custom_userprefs.py
     prefs_file = Path("requested_userprefs.json")

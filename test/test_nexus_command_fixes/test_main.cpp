@@ -13,7 +13,16 @@
 //   - The deferred jobs (NexusDeferredJobs.cpp): sends, BSAVE and macros wait for runOnce(), off the dispatcher's stack.
 //   - FIREWALL <section>, and the CORE_PORTNUMS_ONLY exemption of the Nexus channels.
 //   - CONVOLUTIONAL (LR2021): off until asked, and switching it on says who stops hearing this node.
-//   - Commands that left a node unreachable or changed: ADDCH, LORA, SECURITY REQ_SIG from the mesh, NAME, OWNER.
+//   - Commands that left a node unreachable or changed: ADDCH, LORA, SECURITY REQ_SIG from the mesh, NAME, OWNER, and
+//     DELNODE / IGNORE aimed at this node itself.
+//   - Hop masks: a limit above the start is refused, because other nodes drop such a packet.
+//   - sendToNexusChannel(): an alert never goes out on the primary channel, usually a public one.
+//   - VOLT rules: a HIB command is sent before the sleep, and REBOOT, which would loop, is refused and never run.
+//   - stageLoRaConfig(): two radio commands within the 5 s wait both apply.
+//   - runOnce(): a scan started late in a pass is not taken for one that began 49 days ago.
+//   - shouldDropPacket(): DROP TR lets the answer to our own TRACE through, and only that.
+//   - ALLOW_DM: the sender's key counts only when a PKI decrypt proved it.
+//   - FREQSCAN measures the bandwidth asked for or refuses it, and FW ends every line of its report.
 //
 // Why it matters: the command line is often the only way into a remote node. A silent or wrong answer makes the operator
 // repeat or trust the wrong thing, a half-written key locks them out, and a WAKE rule that never fires leaves the node
@@ -25,8 +34,11 @@
 #include "PowerStatus.h"
 #include "Router.h"
 #include "TestUtil.h"
+#include "UptimeClock.h"
 #include "detect/LoRaRadioType.h"
+#include "support/MockMeshService.h"
 #include "support/NexusModuleTestShim.h"
+#include <initializer_list>
 #include <string.h>
 #include <unity.h>
 
@@ -38,8 +50,28 @@ using meshtastic::NexusModuleTestShim;
 
 // One module for the whole suite: a NexusModule keeps a few bytes for good, and LeakSanitizer reports a destroyed one.
 NexusModuleTestShim *module;
-// Only the send cases install it: the others rely on there being no router.
-Router *sendingRouter;
+// Counts what goes out. Each send takes 10 ms of the test clock when a case has frozen it.
+class CountingRouter : public Router
+{
+  public:
+    ErrorCode send(meshtastic_MeshPacket *packet) override
+    {
+        sent++;
+        lastChannel = packet->channel;
+        packetPool.release(packet);
+        if (sendTakesTime)
+            Time::advanceTestMillis(10);
+        return ERRNO_OK;
+    }
+
+    int sent = 0;
+    uint32_t lastChannel = 0;
+    bool sendTakesTime = false;
+};
+
+// Only the send cases install them: the others rely on there being no router.
+CountingRouter *sendingRouter;
+MockMeshService *phoneService;
 
 void assertReplyHas(const char *expected, const char *reply)
 {
@@ -367,6 +399,260 @@ void test_name_keeps_the_node_number_and_whole_characters()
     TEST_ASSERT_EQUAL_HEX32(before, myNodeInfo.my_node_num);
 }
 
+void connectMesh()
+{
+    sendingRouter->addInterface(std::unique_ptr<RadioInterface>(new ConvolutionalRadio()));
+    sendingRouter->sent = 0;
+    router = sendingRouter;
+    service = phoneService;
+}
+
+void disconnectMesh()
+{
+    router = nullptr;
+    service = nullptr;
+}
+
+// hop_limit above hop_start is what a forged packet looks like: other nodes drop it, and the operator is never heard.
+void test_a_hop_mask_with_its_limit_above_the_start_is_refused()
+{
+    assertReplyHas("limit <= start", module->run("HOPMASK 3 5"));
+    TEST_ASSERT_FALSE(module->hop_mask_active);
+    assertReplyHas("limit <= start", module->run("CHM 0 3 5"));
+    TEST_ASSERT_EQUAL_UINT8(0, module->nexus_per_ch_hopmask[0].active);
+    assertReplyHas("limit <= start", module->run("PHM NI 3 5"));
+    for (const auto &mask : module->nexus_per_port_hopmask)
+        TEST_ASSERT_EQUAL_UINT8(0, mask.active);
+
+    assertReplyHas("Start:5, Limit:3", module->run("HOPMASK 5 3"));
+    assertReplyHas("Start:4, Limit:4", module->run("HOPMASK 4 4"));
+    module->run("HOPMASK OFF");
+}
+
+void test_an_alert_without_a_nexus_channel_stays_off_the_air()
+{
+    connectMesh();
+    TEST_ASSERT_FALSE(module->sendToNexusChannel("alert", 5));
+    TEST_ASSERT_EQUAL_INT(0, sendingRouter->sent);
+
+    meshtastic_Channel &channel = channels.getByIndex(2);
+    const meshtastic_Channel before = channel;
+    channel.role = meshtastic_Channel_Role_SECONDARY;
+    channel.has_settings = true;
+    strcpy(channel.settings.name, "Nexus");
+    TEST_ASSERT_TRUE(module->sendToNexusChannel("alert", 5));
+    TEST_ASSERT_EQUAL_INT(1, sendingRouter->sent);
+    TEST_ASSERT_EQUAL_UINT32(2, sendingRouter->lastChannel);
+    channel = before;
+    disconnectMesh();
+}
+
+// The old code went to deep sleep in the same pass, with the command's packet still in the radio queue.
+void test_a_hib_rule_waits_for_its_command_to_be_sent()
+{
+    static meshtastic::PowerStatus low(meshtastic::OptTrue, meshtastic::OptFalse, meshtastic::OptFalse, 3400, 10);
+    meshtastic::PowerStatus *const boardStatus = powerStatus;
+    powerStatus = &low;
+    router = sendingRouter;
+    Time::setTestMillis(600000);
+    NexusModule::NexusVoltRule &hib = module->volt_rules[2];
+    hib.mv = 3500;
+    hib.direction = NexusModule::NEXUS_VOLT_DIR_LOW;
+    hib.action = NexusModule::NEXUS_VOLT_ACT_HIBERNATE;
+    strncpy(hib.command, "TEXT going to sleep", sizeof(hib.command) - 1);
+
+    for (int reading = 0; reading < 5; reading++)
+        module->evaluateVoltRules();
+
+    assertReplyHas("Text sent", module->lastReply());
+    TEST_ASSERT_TRUE(module->hibernating());
+    TEST_ASSERT_TRUE(module->hibernateSleepPending);
+    module->serviceHibernateSleep();
+    TEST_ASSERT_TRUE(module->hibernateSleepPending);
+
+    module->run("VOLT WAKE"); // cancels it: past the wait the node stays awake
+    Time::advanceTestMillis(5001);
+    module->serviceHibernateSleep();
+    TEST_ASSERT_FALSE(module->hibernateSleepPending);
+
+    module->run("VOLT 3 OFF");
+    Time::useRealClock();
+    router = nullptr;
+    powerStatus = boardStatus;
+}
+
+void test_a_volt_rule_never_reboots_the_node()
+{
+    assertReplyHas("refused, REBOOT", module->run("VOLT 4 3.5 LOW CMD REBOOT"));
+    TEST_ASSERT_EQUAL_UINT16(0, module->volt_rules[3].mv);
+
+    // One saved in the vault by an earlier version
+    static meshtastic::PowerStatus low(meshtastic::OptTrue, meshtastic::OptFalse, meshtastic::OptFalse, 3400, 10);
+    meshtastic::PowerStatus *const boardStatus = powerStatus;
+    powerStatus = &low;
+    NexusModule::NexusVoltRule &old = module->volt_rules[3];
+    old.mv = 3500;
+    old.direction = NexusModule::NEXUS_VOLT_DIR_LOW;
+    old.action = NexusModule::NEXUS_VOLT_ACT_CMD;
+    strncpy(old.command, "REBOOT", sizeof(old.command) - 1);
+    assertReplyHas("BASEFILL", module->run("FEATURES"));
+    for (int reading = 0; reading < 5; reading++)
+        module->evaluateVoltRules();
+    assertReplyHas("BASEFILL", module->lastReply()); // REBOOT would have left its own reply
+
+    module->run("VOLT 4 OFF");
+    powerStatus = boardStatus;
+}
+
+void test_a_radio_command_keeps_the_lora_change_still_waiting()
+{
+    const LoRaRadioType previous = radioType;
+    radioType = SX1262_RADIO;
+    module->dropStagedLoRa();
+    assertReplyHas("LoRa accepted", module->run("LORA 9 125 6 869.5"));
+    assertReplyHas("Preamble Length set", module->run("PREAMBLE 16"));
+
+    const meshtastic_Config_LoRaConfig *staged = module->stagedLoRa();
+    TEST_ASSERT_NOT_NULL(staged);
+    TEST_ASSERT_FALSE(staged->use_preset);
+    TEST_ASSERT_EQUAL_UINT32(9, staged->spread_factor);
+    TEST_ASSERT_EQUAL_UINT32(125, staged->bandwidth);
+    TEST_ASSERT_EQUAL_FLOAT(869.5f, staged->override_frequency);
+
+    module->dropStagedLoRa();
+    module->preamble_override = 0;
+    radioType = previous;
+}
+
+// runOnce() reads the clock first and runs the queued commands later, so the scan starts after that reading.
+void test_a_scan_started_during_a_pass_lasts_its_minute()
+{
+    connectMesh();
+    sendingRouter->sendTakesTime = true;
+    Time::setTestMillis(600000);
+    module->dispatch("TEXT hello");
+    module->dispatch("FW NETSCAN");
+    module->runOncePass();
+    TEST_ASSERT_TRUE(module->scanActive());
+
+    Time::advanceTestMillis(60001);
+    module->runOncePass();
+    TEST_ASSERT_FALSE(module->scanActive());
+
+    Time::useRealClock();
+    sendingRouter->sendTakesTime = false;
+    disconnectMesh();
+}
+
+void test_drop_tr_lets_only_the_answer_to_our_own_trace_through()
+{
+    meshtastic_MeshPacket answer = meshtastic_MeshPacket_init_zero;
+    answer.from = 0x11223344;
+    answer.to = myNodeInfo.my_node_num;
+    answer.id = 0x501;
+    answer.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    answer.decoded.portnum = meshtastic_PortNum_TRACEROUTE_APP;
+    answer.decoded.request_id = 0x77;
+    meshtastic_MeshPacket request = answer;
+    request.decoded.request_id = 0;
+    meshtastic_MeshPacket forAnother = answer;
+    forAnother.to = 0x55667788;
+
+    module->drop_traceroute = true;
+    TEST_ASSERT_TRUE(module->shouldDropPacket(answer)); // no TRACE of ours is running
+    module->trace_active = true;
+    TEST_ASSERT_FALSE(module->shouldDropPacket(answer));
+    TEST_ASSERT_TRUE(module->shouldDropPacket(request));
+    TEST_ASSERT_TRUE(module->shouldDropPacket(forAnother));
+    module->drop_traceroute = false;
+
+    // The same with the traceroute rate limit used up
+    module->drop_rl_trace = true;
+    module->rl_trace_limit = 1;
+    module->rl_tokens[1] = 0;
+    module->rl_last_refill = Time::getMillis();
+    TEST_ASSERT_TRUE(module->shouldDropPacket(request));
+    TEST_ASSERT_FALSE(module->shouldDropPacket(answer));
+    module->drop_rl_trace = false;
+    module->rl_trace_limit = 0;
+    module->trace_active = false;
+}
+
+// A packet from UDP or MQTT keeps whatever public_key its sender wrote.
+void test_a_dm_command_needs_a_key_proven_by_pki()
+{
+    meshtastic_MeshPacket dm = meshtastic_MeshPacket_init_zero;
+    dm.from = 0x11223344;
+    dm.to = myNodeInfo.my_node_num;
+    dm.id = 0x601;
+    dm.transport_mechanism = meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
+    dm.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+    dm.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+    dm.decoded.payload.size =
+        snprintf((char *)dm.decoded.payload.bytes, sizeof(dm.decoded.payload.bytes), "/mtc FEATURES BASEFILL OFF");
+    dm.public_key.size = 32;
+    memset(dm.public_key.bytes, 0x5A, 32);
+    module->setSecondaryKey(4, 0x5A);
+    module->run("SECURITY AD ON");
+
+    module->receive(dm);
+    assertReplyHas("BASEFILL:ON", module->dispatch("FEATURES"));
+
+    dm.id = 0x602;
+    dm.pki_encrypted = true;
+    module->receive(dm);
+    assertReplyHas("BASEFILL:off", module->dispatch("FEATURES"));
+
+    module->run("FEATURES OFF");
+    module->run("SECURITY AD OFF");
+    module->setSecondaryKey(4, 0);
+}
+
+void test_delnode_and_ignore_refuse_this_node()
+{
+    char command[32];
+    const NodeNum own = nodeDB->getNodeNum();
+    for (const char *verb : {"DELNODE", "IGNORE", "FIGNORE"}) {
+        snprintf(command, sizeof(command), "%s !%08x", verb, (unsigned)own);
+        assertReplyHas("is this node", module->run(command));
+    }
+    TEST_ASSERT_NOT_NULL(nodeDB->getMeshNode(own));
+}
+
+void test_freqscan_measures_the_bandwidth_asked_for_or_refuses()
+{
+    const LoRaRadioType previous = radioType;
+    const meshtastic_Config_LoRaConfig before = config.lora;
+    radioType = SX1262_RADIO;
+    config.lora.use_preset = true;
+    config.lora.region = meshtastic_Config_LoRaConfig_RegionCode_EU_868; // 250 kHz wide
+
+    assertReplyHas("Invalid Params", module->run("FREQSCAN 1500 125"));
+    assertReplyHas("Cannot set 2.4GHz", module->run("FREQSCAN 2420 800"));
+    assertReplyHas("wider than this node's region", module->run("FREQSCAN 869.5 500"));
+    TEST_ASSERT_NULL(module->loraConfigDuringScan());
+
+    assertReplyHas("FreqScan START", module->run("FREQSCAN 869.5 125"));
+    TEST_ASSERT_FALSE(config.lora.use_preset);
+    TEST_ASSERT_EQUAL_UINT32(125, config.lora.bandwidth);
+    TEST_ASSERT_NOT_NULL(module->loraConfigDuringScan());
+    TEST_ASSERT_TRUE(module->loraConfigDuringScan()->use_preset); // what a save during the scan stores
+
+    module->endFreqScan();
+    config.lora = before;
+    radioType = previous;
+}
+
+// Five ten-digit entries and a short one left no room for the line's own newline.
+void test_a_full_channel_list_keeps_its_line_break_in_the_fw_report()
+{
+    const uint32_t hashes[] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 255, 0xFFFFFFFF};
+    memcpy(module->nexus_ch_whitelist, hashes, sizeof(hashes));
+    module->run("FW");
+    assertReplyHas("\n== PRBLOCK ==", module->pagedText());
+    memset(module->nexus_ch_whitelist, 0, sizeof(hashes));
+}
+
 } // namespace
 
 void setUp(void) {}
@@ -378,7 +664,8 @@ void setup()
     nodeDB = new NodeDB();
     module = new NexusModuleTestShim();
     meshtastic::nexusModule = module;
-    sendingRouter = new Router();
+    sendingRouter = new CountingRouter();
+    phoneService = new MockMeshService();
     UNITY_BEGIN();
     RUN_TEST(test_a_command_that_wrote_nothing_is_still_answered);
     RUN_TEST(test_signal_reports_stay_quiet_about_this_nodes_own_commands);
@@ -407,6 +694,17 @@ void setup()
     RUN_TEST(test_lora_refuses_what_the_chip_cannot_do);
     RUN_TEST(test_req_sig_is_refused_to_a_remote_operator_who_does_not_sign);
     RUN_TEST(test_name_keeps_the_node_number_and_whole_characters);
+    RUN_TEST(test_a_hop_mask_with_its_limit_above_the_start_is_refused);
+    RUN_TEST(test_an_alert_without_a_nexus_channel_stays_off_the_air);
+    RUN_TEST(test_a_hib_rule_waits_for_its_command_to_be_sent);
+    RUN_TEST(test_a_volt_rule_never_reboots_the_node);
+    RUN_TEST(test_a_radio_command_keeps_the_lora_change_still_waiting);
+    RUN_TEST(test_a_scan_started_during_a_pass_lasts_its_minute);
+    RUN_TEST(test_drop_tr_lets_only_the_answer_to_our_own_trace_through);
+    RUN_TEST(test_a_dm_command_needs_a_key_proven_by_pki);
+    RUN_TEST(test_delnode_and_ignore_refuse_this_node);
+    RUN_TEST(test_freqscan_measures_the_bandwidth_asked_for_or_refuses);
+    RUN_TEST(test_a_full_channel_list_keeps_its_line_break_in_the_fw_report);
     exit(UNITY_END());
 }
 

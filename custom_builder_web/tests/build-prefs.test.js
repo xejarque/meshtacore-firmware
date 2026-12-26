@@ -1,4 +1,6 @@
 // Run: node --test custom_builder_web/tests/
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const manifest = require("../options.manifest.json");
@@ -6,6 +8,9 @@ const NexusOptions = require("../nexus-options.js");
 const {
   buildUserPrefs,
   formatPskToCArray,
+  sfnarrowFits,
+  syncPrimaryChannel,
+  LORA_REGIONS,
   MQTT_DEFAULTS,
 } = require("../build-prefs.js");
 
@@ -33,7 +38,7 @@ const form = (over = {}) => ({
 });
 
 // No manifest/nexusOptions: only the form-to-prefs logic is under test.
-const ctx = (channels = []) => ({ channels });
+const ctx = (channels = [channel("A")]) => ({ channels });
 
 test("only the Router profile (id solar_repeater) asks the firmware to allow ROUTER", () => {
   const solar = buildUserPrefs(
@@ -146,6 +151,116 @@ test("a standard preset removes the fixed SFNarrow radio settings", () => {
     "6",
     "869.618",
   ]);
+});
+
+test("the region table offers what the form offers, with the band edges of the firmware", () => {
+  const read = (p) => readFileSync(path.join(__dirname, "..", p), "utf8");
+  const select = read("builder.html").match(
+    /<select id="loraRegion"[\s\S]*?<\/select>/,
+  )[0];
+  const offered = [...select.matchAll(/value="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(Object.keys(LORA_REGIONS).sort(), offered.sort());
+  const firmware = read("../src/mesh/RadioInterface.cpp");
+  for (const [name, [start, end]] of Object.entries(LORA_REGIONS)) {
+    const def = firmware.match(
+      new RegExp(`RDEF\\(${name}, ([\\d.]+)f, ([\\d.]+)f,`),
+    );
+    assert.deepEqual([Number(def[1]), Number(def[2])], [start, end], name);
+  }
+});
+
+test("SFNarrow is only built for a region that contains its frequency", () => {
+  const build = (lora_region, over = {}) =>
+    buildUserPrefs(
+      form({
+        lora_region,
+        lora_preset_mode: "custom_sfnarrow_default",
+        ...over,
+      }),
+      ctx(),
+    );
+  assert.equal(
+    build("EU_868").USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY,
+    "869.618",
+  );
+  for (const region of ["US", "EU_433", "ANZ", "LORA_24"]) {
+    assert.equal(sfnarrowFits(region), false, region);
+    assert.throws(() => build(region), /869\.618 MHz .* no cabe en la región/);
+    build(region, { lora_preset_mode: "modem_preset_long_fast" });
+  }
+});
+
+test("a custom frequency must fit the region with its whole bandwidth", () => {
+  const build = (lora_override_freq, lora_bandwidth, over = {}) =>
+    buildUserPrefs(
+      form({
+        lora_preset_mode: "custom",
+        lora_override_freq,
+        lora_bandwidth,
+        ...over,
+      }),
+      ctx(),
+    );
+  build("869.525", "250"); // fills the band edge to edge
+  assert.throws(() => build("869.618", "125"), /no cabe/);
+  assert.throws(() => build("0", "500"), /no caben/);
+  build("0", "62", { lora_channel_num: "4" });
+  assert.throws(
+    () => build("0", "62", { lora_channel_num: "5" }),
+    /solo tiene 4/,
+  );
+});
+
+test("form numbers are checked and reach the compiler in plain decimal", () => {
+  const build = (over) =>
+    buildUserPrefs(form({ lora_preset_mode: "custom", ...over }), ctx());
+  // A leading zero makes an octal literal in C++: 022 is 18.
+  assert.equal(
+    build({ lora_tx_power: "022" }).USERPREFS_LORACONFIG_TX_POWER,
+    "22",
+  );
+  const place = build({ fixed_latitude: "041.50", fixed_longitude: "-1e-7" });
+  assert.equal(place.USERPREFS_FIXED_GPS_LAT, "41.5");
+  assert.equal(place.USERPREFS_FIXED_GPS_LON, "-0.0000001");
+  for (const [over, message] of [
+    [{ lora_hop_limit: "12" }, /Límite de saltos/],
+    [{ lora_hop_limit: "2.5" }, /entero/],
+    [{ lora_tx_power: "31" }, /Potencia/],
+    [{ lora_spread_factor: "13" }, /dispersión/],
+    [{ lora_coding_rate: "4" }, /Corrección/],
+    [{ fixed_latitude: "412", fixed_longitude: "2" }, /Latitud/],
+    [{ fixed_latitude: "41", fixed_longitude: "181" }, /Longitud/],
+    [{ fixed_latitude: "41" }, /faltan/],
+  ])
+    assert.throws(() => build(over), message, JSON.stringify(over));
+});
+
+test("with every channel off the build is refused instead of getting the default five", () => {
+  assert.throws(
+    () => buildUserPrefs(form(), ctx([channel("A", false)])),
+    /al menos un canal/,
+  );
+});
+
+test("a standard preset blanks the untouched primary, and SFNarrow brings it back", () => {
+  const primary = channel("SFNarrow");
+  assert.equal(syncPrimaryChannel(primary, "modem_preset_long_fast"), true);
+  assert.equal(primary.name, "");
+  assert.equal(
+    buildUserPrefs(form(), ctx([primary])).USERPREFS_CHANNEL_0_NAME,
+    "",
+  );
+  assert.equal(syncPrimaryChannel(primary, "modem_preset_short_fast"), false);
+  assert.equal(syncPrimaryChannel(primary, "custom_sfnarrow_default"), true);
+  assert.equal(primary.name, "SFNarrow");
+
+  // What the user typed stays: another name, another key, or a name left empty on purpose.
+  for (const mine of [channel("Mine"), { ...channel("SFNarrow"), psk: "Ag==" }])
+    assert.equal(syncPrimaryChannel(mine, "modem_preset_long_fast"), false);
+  assert.equal(
+    syncPrimaryChannel(channel(""), "custom_sfnarrow_default"),
+    false,
+  );
 });
 
 test("names are cut by bytes without splitting a character", () => {

@@ -489,7 +489,7 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     if (payload[0] != identityPub[0]) {
 #if MESHTASTIC_MESHCORE_PATH_COMMAND
         // A re-flood of a direct message we sent is still a route to it, even though it is not for us.
-        if (info.path_hash_count > 0)
+        if (info.path_hash_count > 0 || info.route_type == MC_ROUTE_DIRECT)
             noteHeardRoute(0, hash, 0, 0, pathOf(raw, info), info.path_hash_size, info.path_hash_count, info.route_type, snr,
                            rssi);
 #endif
@@ -505,7 +505,7 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
     }
 
     // The source hash is one byte, so several contacts can share it: the MAC tells which one wrote it. A hash that has
-    // spent its budget of failed datagrams is not tried at all.
+    // spent its budget of failed datagrams is tried only now and then.
     MeshCoreNode *candidates[HASH_CANDIDATES_MAX];
     const uint32_t now = millis();
     const size_t n = macFails.blocked(payload[1], now) ? 0 : nodes.findByPrefix(&payload[1], 1, candidates, HASH_CANDIDATES_MAX);
@@ -534,6 +534,8 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         nodes.noteDirectMessage(c);
         // Another attempt at a text already received: the client has it, so it is only acknowledged again.
         const MeshCoreTextRepeats::Copy copy = textRepeats.note(c->pub, timestamp, text);
+        const uint32_t ack = ackHash(timestamp, flags, text, c->pub); // over the bytes as sent: the sender hashed those
+        sanitizeUtf8(text, sizeof(text));
         if (copy == MeshCoreTextRepeats::Copy::New) {
             dmRx++;
             LOG_INFO("MeshCore direct text from %s ts=%u len=%u", c->name, timestamp, (unsigned)strlen(text));
@@ -553,7 +555,7 @@ void MeshCoreCompanion::handleDirectText(const uint8_t *raw, size_t len, const M
         const bool ackWasLost = copy == MeshCoreTextRepeats::Copy::FirstRepeat;
         if (ackWasLost)
             routeHold.release(c->pub);
-        acknowledgeText(*c, ackHash(timestamp, flags, text, c->pub), raw, info, ackWasLost);
+        acknowledgeText(*c, ack, raw, info, ackWasLost);
         return;
     }
     if (tried)

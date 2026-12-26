@@ -61,6 +61,12 @@ void MeshCoreCompanion::noteHeardRoute(uint32_t packetId, uint32_t frameHash, ui
                                        const uint8_t *path, uint8_t hashSize, uint8_t hopCount, uint8_t routeType, float snr,
                                        int32_t rssi)
 {
+    // The path of a routed frame is what it has left to walk, not the repeaters it crossed.
+    if (routeType != MC_ROUTE_FLOOD && routeType != MC_ROUTE_TRANSPORT_FLOOD) {
+        path = nullptr;
+        hashSize = 0;
+        hopCount = 0;
+    }
     const size_t bytes = (size_t)hopCount * hashSize;
     const size_t keep = bytes < sizeof(heard[0].path) ? bytes : sizeof(heard[0].path);
     const uint32_t pathHash = routeHash(path, bytes);
@@ -173,6 +179,16 @@ void MeshCoreCompanion::heardForget(uint32_t frameHash)
     for (HeardPath &h : heard)
         if (h.packetId && h.frameHash == frameHash)
             h = HeardPath();
+}
+
+void MeshCoreCompanion::heardRekey(uint32_t oldHash, uint32_t newHash)
+{
+    if (!oldHash || heardOwn != oldHash)
+        return; // another text was sent since: this one's echoes are no longer kept
+    heardOwn = newHash;
+    for (HeardPath &h : heard)
+        if (h.packetId && h.frameHash == oldHash)
+            h.frameHash = newHash;
 }
 
 MeshCoreCompanion::HeardPath *MeshCoreCompanion::heardRouteSlot(uint32_t frameHash, uint8_t hopCount, size_t maxRoutes)
@@ -337,6 +353,12 @@ static void formatHopLabel(const char *const *names, size_t count, char *out, si
     out[o] = 0;
 }
 
+/// How a text with no hops to list came: straight from its sender, or over a route that hides the ones it crossed.
+static const char *noHopsLabel(const MeshCoreCompanion::HeardPath &route)
+{
+    return route.routed() ? "🧭 por ruta" : "⚡ directo";
+}
+
 static constexpr size_t REPORT_CHUNK_CAP = sizeof(((meshtastic_MeshPacket *)nullptr)->decoded.payload.bytes);
 
 /**
@@ -458,7 +480,7 @@ bool MeshCoreCompanion::formatRouteLine(const HeardPath &route, char *out, size_
     const bool direct = route.hopCount == 0;
     size_t len = 0;
     if (direct) {
-        int n = lead[0] ? snprintf(out, cap, "%s · ⚡ directo\n", lead) : snprintf(out, cap, "⚡ directo\n");
+        int n = snprintf(out, cap, "%s%s%s\n", lead, lead[0] ? " · " : "", noHopsLabel(route));
         if (n > 0)
             len = (size_t)n < cap ? (size_t)n : cap - 1;
         if (cap - len > 1)
@@ -563,7 +585,7 @@ bool MeshCoreCompanion::formatPingLine(const HeardPath &route, char *out, size_t
     if (sender && sender[0])
         add("@[%s] ", sender);
     if (route.hopCount == 0)
-        add("direct");
+        add(route.routed() ? "via route" : "direct");
     else
         add("%u hop%s", (unsigned)route.hopCount, route.hopCount == 1 ? "" : "s");
 
@@ -637,7 +659,7 @@ size_t MeshCoreCompanion::formatPathReport(const HeardPath *const *routes, size_
 
         // The glyph is the hop count: no "N salto(s)" text to repeat it.
         if (route.hopCount == 0) {
-            w.token("⚡ directo", true);
+            w.token(noHopsLabel(route), true);
         } else {
             if (const char *glyph = hopGlyph(route.hopCount))
                 snprintf(token, sizeof(token), "%s", glyph);
@@ -675,7 +697,7 @@ void MeshCoreCompanion::injectReportChunk(void *ctx, const char *text, size_t le
 {
     auto *r = static_cast<ReportInject *>(ctx);
     r->self->injectText(r->fromNum, r->to, r->channel, text, r->replyId, r->direct, r->contact, r->rx);
-    LOG_INFO("MeshCore .path report piece: %u B", (unsigned)len);
+    LOG_INFO("MeshCore report piece: %u B", (unsigned)len);
 }
 
 bool MeshCoreCompanion::handlePathCommand(const meshtastic_MeshPacket *p, bool direct)
@@ -1363,13 +1385,21 @@ void MeshCoreCompanion::handleTraceFrame(const uint8_t *raw, size_t len, const M
                             (!activeTrace.symmetric && info.path_hash_count >= activeTrace.totalHops);
 
     if (isFinalHop) {
-        char report[512];
-        size_t rlen = 0;
-        int n = snprintf(report, sizeof(report), "🛰️ *Trace completado* (%u saltos):\n", (unsigned)activeTrace.totalHops);
-        if (n > 0)
-            rlen += (size_t)n;
+        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
+        ReportInject inject = {this,
+                               activeTrace.fromNum,
+                               activeTrace.to,
+                               activeTrace.replyId,
+                               activeTrace.channel,
+                               activeTrace.direct,
+                               c,
+                               c ? storedRoute(*c) : MeshCoreRx(activeTrace.totalHops, snr, rssi)};
+        ReportWriter w{injectReportChunk, &inject}; // a long route takes several messages
+        char line[128];
+        snprintf(line, sizeof(line), "🛰️ *Trace completado* (%u saltos):", (unsigned)activeTrace.totalHops);
+        w.token(line, true);
 
-        for (size_t h = 0; h < activeTrace.totalHops && rlen + 64 < sizeof(report); h++) {
+        for (size_t h = 0; h < activeTrace.totalHops; h++) {
             const char *fromName = (h == 0) ? "Nosotros" : activeTrace.hopNames[h - 1];
             const char *toName = activeTrace.hopNames[h];
             float hopSnr = 0.0f;
@@ -1377,15 +1407,11 @@ void MeshCoreCompanion::handleTraceFrame(const uint8_t *raw, size_t len, const M
                 hopSnr = ((float)(int8_t)pathSnrs[h]) / 4.0f;
             else
                 hopSnr = snr;
-            n = snprintf(report + rlen, sizeof(report) - rlen, "• %s › %s: SNR %.1f dB\n", fromName, toName, (double)hopSnr);
-            if (n > 0)
-                rlen += (size_t)n;
+            snprintf(line, sizeof(line), "• %s › %s: SNR %.1f dB", fromName, toName, (double)hopSnr);
+            sanitizeUtf8(line, sizeof(line));
+            w.token(line, true);
         }
-
-        sanitizeUtf8(report, sizeof(report));
-        const MeshCoreNode *c = activeTrace.direct ? contactByNodeNum(activeTrace.fromNum) : nullptr;
-        injectText(activeTrace.fromNum, activeTrace.to, activeTrace.channel, report, activeTrace.replyId, activeTrace.direct, c,
-                   c ? storedRoute(*c) : MeshCoreRx(activeTrace.totalHops, snr, rssi));
+        w.flush();
         activeTrace.active = false;
     }
 }

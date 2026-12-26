@@ -88,12 +88,13 @@
   /*
    * Flags extra de compilación según el perfil y los dos ajustes que el usuario puede cambiar en el panel de ahorro.
    * `hasScreen` y `includeGps` llegan ya resueltos desde el formulario.
+   * Sin la pila GPS el firmware no crea PositionModule y nunca emitiría la posición fija, así que con ella no se excluye.
    */
-  function buildFlags(id, { hasScreen, includeGps }) {
+  function buildFlags(id, { hasScreen, includeGps, fixedPosition = false }) {
     const flags = [];
     if (getProfile(id).leanFirmware) flags.push(...LEAN_FIRMWARE_FLAGS);
     else if (!hasScreen) flags.push(...NO_SCREEN_FLAGS);
-    if (includeGps === "no") flags.push(NO_GPS_FLAG);
+    if (includeGps === "no" && !fixedPosition) flags.push(NO_GPS_FLAG);
     return flags;
   }
 

@@ -160,6 +160,10 @@ public:
     bool deferLowBatterySleep(uint32_t batteryMv);
     bool lowBatterySleepPending = false;
     uint32_t lowBatterySleepDeadlineMs = 0;
+    // A HIB rule's command is only queued when it runs: the sleep waits for the radio to send it.
+    void serviceHibernateSleep();
+    bool hibernateSleepPending = false;
+    uint32_t hibernateSleepDeadlineMs = 0;
     bool readyAnnouncePending = false;
     void serviceLowBatterySleep();
     void serviceReadyAnnounce();
@@ -1087,7 +1091,6 @@ public:
     // Nexus Channel Helpers
     bool isNexusChannel(uint32_t channelIndex);
     int firstNexusChannel(); // -1 when none
-    uint32_t findFirstNexusChannel();
 
     // Translation Helpers (Low-level NAT)
     void translateInbound(meshtastic_MeshPacket *p);
@@ -1301,6 +1304,7 @@ private:
     int8_t pendingPowerVal = 0;
     bool pendingLoRaConfig = false;
     meshtastic_Config pendingConfig;
+    meshtastic_Config_LoRaConfig &stageLoRaConfig();
 
     // Multi-part paging system
     char paging_buf[2048] = {0};

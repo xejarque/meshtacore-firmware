@@ -116,6 +116,119 @@ def router_role_warning(prefs: dict):
     return None
 
 
+# Band edges in MHz: regions[] of src/mesh/RadioInterface.cpp (a test compares both).
+LORA_REGIONS = {
+    "US": (902.0, 928.0),
+    "EU_433": (433.0, 434.0),
+    "EU_868": (869.4, 869.65),
+    "EU_866": (865.6, 867.6),
+    "EU_N_868": (869.4, 869.65),
+    "CN": (470.0, 510.0),
+    "JP": (920.5, 923.5),
+    "ANZ": (915.0, 928.0),
+    "ANZ_433": (433.05, 434.79),
+    "RU": (868.7, 869.2),
+    "KR": (920.0, 923.0),
+    "TW": (920.0, 925.0),
+    "IN": (865.0, 867.0),
+    "NZ_865": (864.0, 868.0),
+    "TH": (920.0, 925.0),
+    "UA_433": (433.0, 434.7),
+    "MY_433": (433.0, 435.0),
+    "MY_919": (919.0, 924.0),
+    "SG_923": (917.0, 925.0),
+    "PH_433": (433.0, 434.7),
+    "PH_868": (868.0, 869.4),
+    "PH_915": (915.0, 918.0),
+    "KZ_433": (433.075, 434.775),
+    "KZ_863": (863.0, 868.0),
+    "NP_865": (865.0, 868.0),
+    "BR_902": (902.0, 907.5),
+    "ITU1_2M": (144.0, 146.0),
+    "ITU2_2M": (144.0, 148.0),
+    "ITU3_2M": (144.0, 148.0),
+    "ITU2_125CM": (220.0, 225.0),
+    "ITU1_70CM": (430.0, 440.0),
+    "ITU2_70CM": (420.0, 450.0),
+    "ITU3_70CM": (430.0, 450.0),
+    "LORA_24": (2400.0, 2483.5),
+}
+REGION_PREFIX = "meshtastic_Config_LoRaConfig_RegionCode_"
+# LoRaConfig.bandwidth code -> kHz: bwCodeToKHz() in src/mesh/MeshRadio.h.
+BANDWIDTH_KHZ = {
+    **{khz: float(khz) for khz in (125, 250, 500)},
+    **{8: 7.8, 10: 10.4, 16: 15.6, 21: 20.8, 31: 31.25, 42: 41.7, 62: 62.5},
+    **{200: 203.125, 400: 406.25, 800: 812.5, 1600: 1625.0},
+}
+# key: (label, min, max, integer). Same ranges as NUMBER_RANGES in custom_builder_web/build-prefs.js.
+NUMBER_RANGES = {
+    "USERPREFS_LORACONFIG_BANDWIDTH": ("Ancho de banda", 8, 1600, True),
+    "USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY": ("Frecuencia", 0, 2500, False),
+    "USERPREFS_LORACONFIG_SPREAD_FACTOR": ("Factor de dispersión", 5, 12, True),
+    "USERPREFS_LORACONFIG_CODING_RATE": ("Corrección", 5, 8, True),
+    "USERPREFS_LORACONFIG_TX_POWER": ("Potencia", 0, 30, True),
+    "USERPREFS_CONFIG_LORA_HOP_LIMIT": ("Límite de saltos", 0, 7, True),
+    "USERPREFS_LORACONFIG_CHANNEL_NUM": ("Canal LoRa", 0, 65535, True),
+    "USERPREFS_FIXED_GPS_LAT": ("Latitud", -90, 90, False),
+    "USERPREFS_FIXED_GPS_LON": ("Longitud", -180, 180, False),
+    "USERPREFS_FIXED_GPS_ALT": ("Altitud", -1000, 10000, True),
+}
+DECIMAL = re.compile(r"-?(\d+(\.\d*)?|\.\d+)", re.ASCII)
+
+
+def radio_and_position_errors(prefs: dict) -> list:
+    """Rewrites the numbers in plain decimal ("022" is octal for the compiler) and returns what is out of range.
+
+    The messages end up in a public issue: they never repeat what the user typed.
+    """
+    errors = []
+    for key, (label, low, high, integer) in NUMBER_RANGES.items():
+        if prefs.get(key) is None:
+            continue
+        text = str(prefs[key]).strip()
+        number = float(text) if DECIMAL.fullmatch(text) else None
+        if (
+            number is None
+            or not low <= number <= high
+            or (integer and number != int(number))
+        ):
+            kind = "un número entero" if integer else "un número"
+            errors.append(f"{label}: debe ser {kind} entre {low} y {high}")
+            continue
+        prefs[key] = f"{number:.7f}".rstrip("0").rstrip(".")
+
+    region = str(prefs.get("USERPREFS_CONFIG_LORA_REGION") or "")
+    region = region.removeprefix(REGION_PREFIX)
+    if errors or region in ("", "UNSET"):
+        return errors
+    if region not in LORA_REGIONS:
+        return ["Región LoRa no reconocida"]
+
+    start, end = LORA_REGIONS[region]
+    band = f"la región {region} ({start:g}-{end:g} MHz)"
+    mhz = float(prefs.get("USERPREFS_LORACONFIG_OVERRIDE_FREQUENCY") or 0)
+    khz = 0.0  # a standard preset brings its own bandwidth: only the centre is checked
+    if str(prefs.get("USERPREFS_LORACONFIG_USE_PRESET", "")).lower() == "false":
+        khz = BANDWIDTH_KHZ.get(int(prefs.get("USERPREFS_LORACONFIG_BANDWIDTH") or 62))
+        if khz is None:
+            return ["Ancho de banda no reconocido"]
+        if khz / 1000 > end - start + 1e-6:
+            return [f"{khz:g} kHz de ancho de banda no caben en {band}"]
+    if mhz:
+        half = khz / 2000
+        if mhz - half < start - 1e-6 or mhz + half > end + 1e-6:
+            return [
+                f"{mhz:g} MHz con {khz:g} kHz de ancho de banda no cabe en {band}. "
+                "Elige otro perfil LoRa o cambia la frecuencia"
+            ]
+    elif khz:
+        # With a fixed frequency the firmware ignores the slot.
+        slots = int((end - start) / (khz / 1000) + 0.5)
+        if int(prefs.get("USERPREFS_LORACONFIG_CHANNEL_NUM") or 0) > slots:
+            return [f"Canal LoRa: {band} solo tiene {slots}"]
+    return []
+
+
 NAME_BYTE_LIMITS = {
     "USERPREFS_CONFIG_OWNER_LONG_NAME": 24,
     "USERPREFS_CONFIG_OWNER_SHORT_NAME": 4,
@@ -581,6 +694,10 @@ def main():
         prefs["USERPREFS_CHANNEL_4_UPLINK_ENABLED"] = "true"
         prefs["USERPREFS_CHANNEL_4_DOWNLINK_ENABLED"] = "false"
 
+    # The network of a standard preset uses an unnamed primary: the name decides the channel hash and the slot.
+    if args.lora_preset_mode.startswith("modem_preset_") and not custom_channels:
+        prefs["USERPREFS_CHANNEL_0_NAME"] = ""
+
     # MQTT configuration
     if args.mqtt_enabled:
         prefs["USERPREFS_MQTT_ENABLED"] = "1"
@@ -627,12 +744,14 @@ def main():
     )
 
     # Fixed Position
+    if bool(args.fixed_latitude) != bool(args.fixed_longitude):
+        sys.exit("::error::Posición fija: faltan la latitud o la longitud")
     if args.fixed_latitude and args.fixed_longitude:
         prefs["USERPREFS_FIXED_GPS"] = "1"
-        prefs["USERPREFS_FIXED_GPS_LAT"] = str(float(args.fixed_latitude))
-        prefs["USERPREFS_FIXED_GPS_LON"] = str(float(args.fixed_longitude))
+        prefs["USERPREFS_FIXED_GPS_LAT"] = args.fixed_latitude
+        prefs["USERPREFS_FIXED_GPS_LON"] = args.fixed_longitude
         if args.fixed_altitude:
-            prefs["USERPREFS_FIXED_GPS_ALT"] = str(int(args.fixed_altitude))
+            prefs["USERPREFS_FIXED_GPS_ALT"] = args.fixed_altitude
     else:
         prefs.pop("USERPREFS_FIXED_GPS", None)
         prefs.pop("USERPREFS_FIXED_GPS_LAT", None)
@@ -670,6 +789,10 @@ def main():
 
     for message in drop_invalid_manifest_options(prefs, Path(args.manifest)):
         print(f"::warning::{message}", file=sys.stderr)
+
+    errors = radio_and_position_errors(prefs)
+    if errors:
+        sys.exit(f"::error::{'; '.join(errors)}")
 
     role_warning = router_role_warning(prefs)
     if role_warning:

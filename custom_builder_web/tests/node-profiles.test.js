@@ -86,6 +86,17 @@ test("Router with no GPS adds the GPS exclusion on top", () => {
   assert.ok(flags.includes("-DMESHTASTIC_EXCLUDE_GPS=1"));
 });
 
+test("a fixed position keeps the GPS code in: without it nothing broadcasts the position", () => {
+  for (const id of ["companion", "client_base", "solar_repeater"]) {
+    const flags = NodeProfiles.buildFlags(id, {
+      hasScreen: false,
+      includeGps: "no",
+      fixedPosition: true,
+    });
+    assert.equal(flags.includes("-DMESHTASTIC_EXCLUDE_GPS=1"), false, id);
+  }
+});
+
 test("only Router is lean: the other two keep MeshCore companion and the default firewall", () => {
   for (const id of ["companion", "client_base"])
     for (const hasScreen of [true, false])

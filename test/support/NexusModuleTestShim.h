@@ -2,6 +2,7 @@
 // The one class NexusModule.h befriends (test seam): runs the private command dispatcher and reads its reply, so native
 // suites can check what a command line does without a radio or a phone.
 #include "MeshTypes.h"
+#include "NodeDB.h"
 #include "mesh/generated/meshtastic/mesh.pb.h"
 #include "modules/NexusModule.h"
 #include <string.h>
@@ -80,6 +81,21 @@ class NexusModuleTestShim : public NexusModule
     void setHibernatingForTest(bool hibernating) { is_hibernating = hibernating; }
     bool hibernating() const { return is_hibernating; }
     void evaluateVoltRules() { runVoltageAutomations(); }
+    int32_t runOncePass() { return runOnce(); }
+
+    /// The LoRa settings waiting to be applied, or nullptr
+    const meshtastic_Config_LoRaConfig *stagedLoRa() const
+    {
+        return pendingLoRaConfig ? &pendingConfig.payload_variant.lora : nullptr;
+    }
+    void dropStagedLoRa() { pendingLoRaConfig = false; }
+    void endFreqScan()
+    {
+        if (freqscan_active)
+            config.lora = freqscan_backup;
+        freqscan_active = noise_sampling_active = false;
+    }
+    const char *pagedText() const { return paging_buf; }
 };
 
 } // namespace meshtastic

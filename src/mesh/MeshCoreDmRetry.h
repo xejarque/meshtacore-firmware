@@ -12,6 +12,9 @@ namespace MeshCoreDmRetry
 {
 
 constexpr uint8_t MAX_ATTEMPTS = 3;
+/// An attempt the radio would not queue (duty cycle, full queue) is offered again this often, this many times.
+constexpr uint32_t QUEUE_RETRY_MS = 5000;
+constexpr uint8_t MAX_QUEUE_REFUSALS = 12;
 
 /// Whether attempt (0-based) goes over the stored route: every one but the last, when there is a route.
 constexpr bool goesDirect(uint8_t attempt, bool hasRoute)

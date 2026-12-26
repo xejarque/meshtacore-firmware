@@ -2236,8 +2236,9 @@ ProcessMessage NexusModule::handleReceived(const meshtastic_MeshPacket &mp) {
                     }
                 }
             } else if (isDM && securityAllowsDM()) {
-                // DMs accepted. Pubkey must be in the Nexus trust list.
-                if (isAuthorizedAdmin(mp.public_key.bytes)) {
+                // DMs accepted. Pubkey must be in the Nexus trust list, and proven by a PKI decrypt: a packet from UDP
+                // carries whatever key its sender wrote.
+                if (mp.pki_encrypted && mp.public_key.size == 32 && isAuthorizedAdmin(mp.public_key.bytes)) {
                     authorized = true;
                 } else {
                     rejectReason = "DM not authorized (ALLOW_DM, pubkey not in trust list)";
@@ -2460,15 +2461,6 @@ bool NexusModule::isNexusChannel(uint32_t channelIndex)
     return false;
 }
 
-uint32_t NexusModule::findFirstNexusChannel()
-{
-    for (uint32_t i = 0; i < MAX_NUM_CHANNELS; i++) {
-        if (isNexusChannel(i))
-            return i;
-    }
-    return channels.getPrimaryIndex(); // Fallback to primary if none found
-}
-
 void NexusModule::translateInbound(meshtastic_MeshPacket *p) {
     if (!p) return;
 #ifdef NEXUS_PRIVATE_BUILD
@@ -2552,6 +2544,7 @@ int32_t NexusModule::runOnce() {
     uint32_t now = Time::getMillis();
 
     serviceLowBatterySleep();
+    serviceHibernateSleep();
     serviceReadyAnnounce();
     serviceStormSleep();
     serviceSurvivalWatch();
@@ -2612,7 +2605,7 @@ int32_t NexusModule::runOnce() {
     }
 
     // 3. Process Deferred LoRa Changes
-    if (pendingLoRaConfig && Throttle::deadlinePassedAt(now, pendingLoRaApplyAt)) {
+    if (pendingLoRaConfig && !freqscan_active && Throttle::deadlinePassedAt(now, pendingLoRaApplyAt)) {
         LOG_INFO("MTC: Applying deferred LoRa configuration change (LIVE).");
         if (adminModule) adminModule->handleSetConfig(pendingConfig, false);
         pendingLoRaConfig = false;
@@ -2709,7 +2702,8 @@ int32_t NexusModule::runOnce() {
         meshCoreDiscoverPending = false; // one shot: the scan collects answers only inside its window
         finishMeshCoreDiscover();
     }
-    if (netscan_active && (now - netscan_start > 60000)) {
+    // Not against `now`: a scan started earlier in this same pass is newer than it, and would end at once.
+    if (netscan_active && Throttle::hasElapsed(netscan_start, 60000)) {
         netscan_active = false; // Stop collection FIRST (ESP32 Atomic)
 
         if (nexus_netscan_count == 0) {
@@ -2765,7 +2759,7 @@ int32_t NexusModule::runOnce() {
         }
     }
 
-    if (clientscan_active && (now - clientscan_start > clientscan_duration_ms)) {
+    if (clientscan_active && Throttle::hasElapsed(clientscan_start, clientscan_duration_ms)) {
         clientscan_active = false; // Stop collection FIRST (ESP32 Atomic)
 
         if (clientscan_count == 0) {
@@ -4458,8 +4452,8 @@ bool NexusModule::parsePosArgs(const char *cmd, int offset,
 
 bool NexusModule::sendToNexusChannel(const char *msg, size_t len, uint32_t replyId) {
     if (!msg || len == 0) return false;
-    uint32_t ch = findFirstNexusChannel();
-    if (ch == 0xFFFFFFFF) return false; // No Nexus channel configured
+    const int ch = firstNexusChannel();
+    if (ch < 0) return false; // never on the primary instead: it is usually public
     return sendToMeshPacket(0xFFFFFFFF, ch, replyId, msg, len, false, true);
 }
 
@@ -4872,6 +4866,9 @@ bool meshtastic::nexus::isOurVault(const uint8_t *image, size_t size)
     return ours;
 }
 
+// A packet never has more hops left than it started with.
+static uint8_t validHopLimit(uint8_t start, uint8_t limit) { return limit <= start ? limit : start; }
+
 bool NexusModule::loadVault()
 {
     NexusVault *v = new (std::nothrow) NexusVault();
@@ -4910,11 +4907,10 @@ bool NexusModule::loadVault()
             nexus_groups[i][8] = '\0';
         }
 
-        // Masking: hop_mask range is [0..7], start must be <= limit.
+        // Masking: hop_mask range is [0..7], limit must be <= start.
         hop_mask_active = (v->hop_mask_active != 0);
         hop_mask_start  = (v->hop_mask_start <= 7) ? v->hop_mask_start : 0;
-        hop_mask_limit  = (v->hop_mask_limit <= 7 && v->hop_mask_limit >= v->hop_mask_start)
-                              ? v->hop_mask_limit : 7;
+        hop_mask_limit  = validHopLimit(hop_mask_start, v->hop_mask_limit);
         // Role enum max is CLIENT_BASE (12). -1 = disabled, anything else invalid → CLIENT (0).
         if (v->M_S == -1 || (v->M_S >= 0 && v->M_S <= 12)) {
             M_S = v->M_S;
@@ -5022,14 +5018,14 @@ bool NexusModule::loadVault()
             uint8_t s = v->per_ch_hopmask[i].start;
             uint8_t l = v->per_ch_hopmask[i].limit;
             nexus_per_ch_hopmask[i].start = (s <= 7) ? s : 0;
-            nexus_per_ch_hopmask[i].limit = (l <= 7 && l >= s) ? l : 7;
+            nexus_per_ch_hopmask[i].limit = validHopLimit(nexus_per_ch_hopmask[i].start, l);
         }
         for (int i = 0; i < 5; i++) {
             nexus_per_port_hopmask[i].active = (v->per_port_hopmask[i].active != 0);
             uint8_t s = v->per_port_hopmask[i].start;
             uint8_t l = v->per_port_hopmask[i].limit;
             nexus_per_port_hopmask[i].start = (s <= 7) ? s : 0;
-            nexus_per_port_hopmask[i].limit = (l <= 7 && l >= s) ? l : 7;
+            nexus_per_port_hopmask[i].limit = validHopLimit(nexus_per_port_hopmask[i].start, l);
         }
 
         t_m = (v->t_m <= 2) ? v->t_m : 0;

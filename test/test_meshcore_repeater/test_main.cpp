@@ -1961,6 +1961,33 @@ void test_trace_with_wider_hashes()
     TEST_ASSERT_TRUE(repeater.hasPendingFrame());
 }
 
+// A round trip we started ends at us, the last hash on its list. Regression guard: the relay sent our own trace out again.
+void test_our_own_trace_is_not_forwarded_when_it_comes_home()
+{
+    MeshCoreRepeater repeater;
+    giveIdentity(repeater);
+    const uint8_t us = repeater.getIdentityPub()[0];
+    const uint8_t hashes[2] = {0x77, us};
+    uint8_t buf[64];
+    size_t len = makeTrace(buf, 0, hashes, 2, 0);
+    TEST_ASSERT_TRUE(repeater.queueOwnFrame(buf, len));
+    repeater.clearPendingFrame();
+
+    len = makeTrace(buf, 1, hashes, 2, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+
+    buf[3] ^= 0xFF; // another tag: someone else's trace, whose last hop is still ours to send
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_TRUE(repeater.hasPendingFrame());
+    repeater.clearPendingFrame();
+
+    const uint8_t through[3] = {0x77, us, 0x99}; // ours, but with a hop left after us
+    len = makeTrace(buf, 1, through, 3, 0);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_TRUE(repeater.hasPendingFrame());
+}
+
 // --- MULTIPART ---
 
 // Direct MULTIPART ACK: [remaining<<4 | ACK] then the ACK crc. We are the first hop.
@@ -2322,6 +2349,55 @@ void test_advert_gap_is_not_opened_by_a_forged_advert()
     TEST_ASSERT_EQUAL_UINT32(0, repeater.rxRateLimited);
 }
 
+// Regression guard: with more neighbours than slots, the oldest slot gave way and a flooding repeater started from zero.
+void test_hop_rate_still_caps_a_noisy_repeater_among_many()
+{
+    MeshCoreRepeater repeater;
+    repeater.setFirewall(0, 0, 3);
+    uint8_t frame[MeshCoreRepeater::MAX_FRAME_LEN];
+    for (int i = 0; i < 3; i++) {
+        const size_t len = makeFloodFrame(frame, kTxtMsg, 1, 2, 0x70, (uint8_t)(0x10 + i), kTxtMsgPayloadLen);
+        TEST_ASSERT_TRUE(repeater.handleReceivedFrame(frame, len, -6.0f, kAirtimeMs));
+    }
+    for (int i = 0; i < 8; i++) {
+        const size_t len = makeFloodFrame(frame, kTxtMsg, 1, 2, (uint8_t)(0x80 + 2 * i), (uint8_t)(0x20 + i), kTxtMsgPayloadLen);
+        TEST_ASSERT_TRUE(repeater.handleReceivedFrame(frame, len, -6.0f, kAirtimeMs));
+    }
+    const size_t len = makeFloodFrame(frame, kTxtMsg, 1, 2, 0x70, 0x40, kTxtMsgPayloadLen);
+    TEST_ASSERT_FALSE(repeater.handleReceivedFrame(frame, len, -6.0f, kAirtimeMs));
+}
+
+// A refused ADVERT waits its whole minute, also across the clock's wrap, unless one is asked for by hand. Regression guard:
+// the service tick, every 5 s at most, tried again at once and used up the alias's three attempts in seconds.
+void test_a_refused_advert_is_held_back()
+{
+    MeshCoreAdvertHold hold;
+    TEST_ASSERT_EQUAL_UINT32(0, hold.leftMs(1000));
+    hold.start(1000, 60000);
+    TEST_ASSERT_EQUAL_UINT32(55000, hold.leftMs(6000));
+    TEST_ASSERT_EQUAL_UINT32(0, hold.leftMs(61000));
+
+    hold.start(UINT32_MAX - 1000, 60000);
+    TEST_ASSERT_EQUAL_UINT32(55000, hold.leftMs(UINT32_MAX - 1000 + 5000));
+    hold.clear();
+    TEST_ASSERT_EQUAL_UINT32(0, hold.leftMs(UINT32_MAX - 1000 + 5000));
+}
+
+// With no regions configured, a scoped flood matches none and is not relayed; the same payload unscoped is.
+void test_scoped_flood_is_not_relayed_with_an_empty_region_map()
+{
+    MeshCoreRepeater repeater;
+    uint8_t buf[64];
+    constexpr uint8_t kAck = 0x03;
+    size_t len = makeTransportFloodFrame(buf, kAck, 1);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_FALSE(repeater.hasPendingFrame());
+
+    len = makeFloodFrame(buf, kAck, 1, 1, 0x80, 0x11, 4);
+    repeater.handleReceivedFrame(buf, len, 5, kAirtimeMs);
+    TEST_ASSERT_TRUE(repeater.hasPendingFrame());
+}
+
 void test_hop_rate_caps_what_one_neighbouring_repeater_forwards_a_minute()
 {
     MeshCoreRepeater repeater;
@@ -2462,6 +2538,7 @@ void setup()
     RUN_TEST(test_trace_is_ignored_unless_we_are_next);
     RUN_TEST(test_trace_needs_an_identity);
     RUN_TEST(test_trace_revisiting_us_is_forwarded_twice);
+    RUN_TEST(test_our_own_trace_is_not_forwarded_when_it_comes_home);
     RUN_TEST(test_trace_naming_us_more_than_four_times_is_not_forwarded);
     RUN_TEST(test_trace_with_a_full_path_is_not_forwarded);
     RUN_TEST(test_trace_with_wider_hashes);
@@ -2485,6 +2562,9 @@ void setup()
     RUN_TEST(test_advert_gap_keeps_one_advert_per_key_per_window);
     RUN_TEST(test_advert_gap_is_not_opened_by_a_forged_advert);
     RUN_TEST(test_hop_rate_caps_what_one_neighbouring_repeater_forwards_a_minute);
+    RUN_TEST(test_hop_rate_still_caps_a_noisy_repeater_among_many);
+    RUN_TEST(test_a_refused_advert_is_held_back);
+    RUN_TEST(test_scoped_flood_is_not_relayed_with_an_empty_region_map);
     RUN_TEST(test_one_byte_path_hashes_are_never_matched_against_the_ignore_list);
     RUN_TEST(test_taking_a_node_off_the_ignore_list_lets_its_traffic_through_again);
     exit(UNITY_END());

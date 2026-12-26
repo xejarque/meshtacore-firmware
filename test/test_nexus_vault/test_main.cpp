@@ -9,6 +9,9 @@
 // Also here, what is kept apart from the vault and must outlive a reboot too: the CRON runs (NexusCronState.cpp) and the fixed
 // position (FixedPositionStore.cpp).
 //
+// The hop masks go through loadVault() with the only valid relation, limit <= start. It was checked the other way round, so a
+// saved "5 3" came back as 5/7, which other nodes drop.
+//
 // Why it matters: the vault is written to /nexus.bin.tmp, read back and renamed over /nexus.bin. On a 28 KB LittleFS
 // (nRF52) a tmp left behind by a failed save holds blocks that every other save (nodes, config) then lacks.
 //
@@ -180,6 +183,35 @@ void test_the_first_vault_brings_the_build_settings_back_on_the_next_boot()
     FSCom.remove("/nexus.bin");
 }
 
+void test_the_hop_masks_come_back_with_the_limit_never_above_the_start()
+{
+    FSCom.remove("/nexus.bin");
+    meshtastic::NexusModuleTestShim before;
+    before.writesVault = true;
+    before.hop_mask_start = 5;
+    before.hop_mask_limit = 3;
+    before.nexus_per_ch_hopmask[1].start = 6;
+    before.nexus_per_ch_hopmask[1].limit = 2;
+    before.nexus_per_port_hopmask[1].start = 4;
+    before.nexus_per_port_hopmask[1].limit = 4;
+    // Accepted by earlier versions
+    before.nexus_per_ch_hopmask[2].start = 3;
+    before.nexus_per_ch_hopmask[2].limit = 7;
+    before.nexus_per_port_hopmask[2].start = 0;
+    before.nexus_per_port_hopmask[2].limit = 7;
+    TEST_ASSERT_TRUE(before.saveVault());
+
+    meshtastic::NexusModuleTestShim after;
+    TEST_ASSERT_EQUAL_UINT8(5, after.hop_mask_start);
+    TEST_ASSERT_EQUAL_UINT8(3, after.hop_mask_limit);
+    TEST_ASSERT_EQUAL_UINT8(6, after.nexus_per_ch_hopmask[1].start);
+    TEST_ASSERT_EQUAL_UINT8(2, after.nexus_per_ch_hopmask[1].limit);
+    TEST_ASSERT_EQUAL_UINT8(4, after.nexus_per_port_hopmask[1].limit);
+    TEST_ASSERT_EQUAL_UINT8(3, after.nexus_per_ch_hopmask[2].limit);
+    TEST_ASSERT_EQUAL_UINT8(0, after.nexus_per_port_hopmask[2].limit);
+    FSCom.remove("/nexus.bin");
+}
+
 void test_an_existing_vault_is_never_replaced()
 {
     const uint8_t damaged[] = {'?', 1, 2, 3};
@@ -280,6 +312,7 @@ void setup()
     RUN_TEST(test_a_failed_rename_removes_the_tmp);
     RUN_TEST(test_a_stale_tmp_is_replaced);
     RUN_TEST(test_the_first_vault_brings_the_build_settings_back_on_the_next_boot);
+    RUN_TEST(test_the_hop_masks_come_back_with_the_limit_never_above_the_start);
     RUN_TEST(test_an_existing_vault_is_never_replaced);
     RUN_TEST(test_master_keys_take_free_slots_only);
     RUN_TEST(test_a_cron_job_that_ran_is_not_due_again_after_a_reboot);

@@ -774,6 +774,33 @@ static const char *loraParamsRefusal(bool band24, int bwCode)
     return nullptr;
 }
 
+static bool isLoRaBandwidthCode(bool band24, int bwCode)
+{
+    return band24 ? IS_ONE_OF(bwCode, 200, 400, 800, 1600) : IS_ONE_OF(bwCode, 31, 62, 125, 250, 500);
+}
+
+// applyModemConfig() swaps a bandwidth wider than the region for the region's default, so a scan would measure another one.
+static bool regionFitsBandwidth(int bwCode)
+{
+    const RegionInfo *region = getRegion(config.lora.region);
+    const float slotMHz = region->profile->spacing + (region->profile->padding * 2) + (bwCodeToKHz(bwCode) / 1000);
+    return (region->freqEnd - region->freqStart) >= slotMHz;
+}
+
+// The settings the next LoRa apply will use, to change in place: a change already waiting is kept, not replaced.
+meshtastic_Config_LoRaConfig &NexusModule::stageLoRaConfig()
+{
+    if (!pendingLoRaConfig) {
+        memset(&pendingConfig, 0, sizeof(pendingConfig));
+        pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
+        pendingConfig.payload_variant.lora = freqscan_active ? freqscan_backup : config.lora;
+    }
+    pendingLoRaApplyAt = Time::getMillis() + 5000;
+    pendingLoRaConfig = true;
+    setIntervalFromNow(50);
+    return pendingConfig.payload_variant.lora;
+}
+
 // True when a reply starts with one of the three CHECKSIG prefixes. Each literal is compared in full.
 static bool isChecksigReplyText(const char *text) {
     return strncmp(text, "✅ " MTC_NAME " CHECKSIG", sizeof("✅ " MTC_NAME " CHECKSIG") - 1) == 0 ||
@@ -1063,7 +1090,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         } else {
             uint32_t startU = 0, limitU = 0;
             const char *hp = p;
-            const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0';
+            const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0' && limitU <= startU;
             const int start = (int)startU, limit = (int)limitU;
 
             if (hopOk) {
@@ -1073,7 +1100,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 // saveVault();
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Hop Masking ACTIVE (Start:%d, Limit:%d)", start, limit);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (<start> <limit>, 0-7, limit <= start)");
             }
         }
     }
@@ -1093,14 +1120,14 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             } else {
                 uint32_t startU = 0, limitU = 0;
                 const char *hp = next;
-                const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0';
+                const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0' && limitU <= startU;
                 const int start = (int)startU, limit = (int)limitU;
                 if (hopOk) {
                     nexus_per_ch_hopmask[ch].active = 1;
                     nexus_per_ch_hopmask[ch].start = (uint8_t)start;
                     nexus_per_ch_hopmask[ch].limit = (uint8_t)limit;
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Ch %d (%s) Hopmask ACTIVE (S:%d, L:%d)", ch, channels.getByIndex(ch).settings.name, start, limit);
-                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (<start> <limit>, 0-7, limit <= start)");
             }
         } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Channel");
     }
@@ -1139,14 +1166,14 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             } else {
                 uint32_t startU = 0, limitU = 0;
                 const char *hp = p;
-                const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0';
+                const bool hopOk = takeUInt(hp, startU, 7) && takeUInt(hp, limitU, 7) && *hp == '\0' && limitU <= startU;
                 const int start = (int)startU, limit = (int)limitU;
                 if (hopOk) {
                     nexus_per_port_hopmask[portIdx].active = 1;
                     nexus_per_port_hopmask[portIdx].start = (uint8_t)start;
                     nexus_per_port_hopmask[portIdx].limit = (uint8_t)limit;
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Port %s Hopmask ACTIVE (S:%d, L:%d)", portStr, start, limit);
-                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (0-7)");
+                } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Hop Mask (<start> <limit>, 0-7, limit <= start)");
             }
         } else snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Port (NI|TL|PO|TR)");
     }
@@ -1716,18 +1743,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         if (*p != '\0') {
             int val = tokenInt(p);
             if (val >= 6 && val <= 1024) {
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 preamble_override = (uint16_t)val;
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Preamble Length set to %d. Applying in 5s...", val);
 
-                // Trigger radio re-init
-                pc.which_payload_variant = meshtastic_Config_lora_tag;
-                pc.payload_variant.lora = config.lora;
-                pendingConfig = pc;
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                setIntervalFromNow(50);
+                stageLoRaConfig(); // re-inits the radio
             } else {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Preamble (6-1024)");
             }
@@ -1743,17 +1762,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         const char *p = skipToken(cmd);
         if (*p != '\0') {
             if (strcasecmp(p, "RESET") == 0 || strcasecmp(p, "DEFAULT") == 0 || strcasecmp(p, "DEF") == 0) {
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 syncword_override = 0;
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word reset to default 0x2B. Applying in 5s...");
 
-                pc.which_payload_variant = meshtastic_Config_lora_tag;
-                pc.payload_variant.lora = config.lora;
-                pendingConfig = pc;
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pendingLoRaConfig = true;
-                setIntervalFromNow(50);
+                stageLoRaConfig();
             } else {
 #if MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
                 // MeshCore hybrid build: the driver pins RX to its hybrid word
@@ -1772,17 +1784,10 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 if (endptr == p || val > 0xFF) {
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid SyncWord (0x00-0xFF, RESET)");
                 } else {
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     syncword_override = (uint8_t)val;
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Sync Word set to 0x%02X. Applying in 5s...", syncword_override);
 
-                    pc.which_payload_variant = meshtastic_Config_lora_tag;
-                    pc.payload_variant.lora = config.lora;
-                    pendingConfig = pc;
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    pendingLoRaConfig = true;
-                    setIntervalFromNow(50);
+                    stageLoRaConfig();
                 }
 #endif // MESHTASTIC_ENABLE_MESHCORE_HYBRID_SYNC
             }
@@ -2434,10 +2439,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             appendPaging(line);
 
             // === PRALLOW (Whitelist) ===
+            // An entry takes up to 23 characters, and the newline and the terminator come after the last one.
             int wl2 = snprintf(line, sizeof(line), "== PRALLOW ==");
             bool anyWL = false;
             for (int i = 0; i < 16; i++) {
-                if (nexus_ch_whitelist[i] != 0 && (int)sizeof(line) - wl2 > 14) {
+                if (nexus_ch_whitelist[i] != 0 && (int)sizeof(line) - wl2 >= 25) {
                     wl2 += snprintf(line + wl2, sizeof(line) - wl2, " %u(0x%X)", (unsigned int)nexus_ch_whitelist[i], (unsigned int)nexus_ch_whitelist[i]);
                     anyWL = true;
                 }
@@ -2450,7 +2456,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             int bl2 = snprintf(line, sizeof(line), "== PRBLOCK ==");
             bool anyBL = false;
             for (int i = 0; i < 16; i++) {
-                if (nexus_ch_blacklist[i] != 0 && (int)sizeof(line) - bl2 > 14) {
+                if (nexus_ch_blacklist[i] != 0 && (int)sizeof(line) - bl2 >= 25) {
                     bl2 += snprintf(line + bl2, sizeof(line) - bl2, " %u(0x%X)", (unsigned int)nexus_ch_blacklist[i], (unsigned int)nexus_ch_blacklist[i]);
                     anyBL = true;
                 }
@@ -5460,15 +5466,13 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 if (refusal) {
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s", refusal);
                 } else {
-                    memset(&pendingConfig, 0, sizeof(pendingConfig));
-                    pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
-                    pendingConfig.payload_variant.lora = config.lora;
-                    pendingConfig.payload_variant.lora.region = target.region;
-                    pendingConfig.payload_variant.lora.use_preset = false;
-                    pendingConfig.payload_variant.lora.spread_factor = target.sf;
-                    pendingConfig.payload_variant.lora.bandwidth = target.bw;
-                    pendingConfig.payload_variant.lora.coding_rate = target.cr;
-                    pendingConfig.payload_variant.lora.override_frequency = target.freq;
+                    meshtastic_Config_LoRaConfig &staged = stageLoRaConfig();
+                    staged.region = target.region;
+                    staged.use_preset = false;
+                    staged.spread_factor = target.sf;
+                    staged.bandwidth = target.bw;
+                    staged.coding_rate = target.cr;
+                    staged.override_frequency = target.freq;
 
                     const char *rStr = (target.region == meshtastic_Config_LoRaConfig_RegionCode_LORA_24) ? "LORA_24" :
                                        (target.region == meshtastic_Config_LoRaConfig_RegionCode_EU_868) ? "EU_868" :
@@ -5477,8 +5481,6 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 
                     snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Preset '%s' accepted (%s). SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.",
                              p, rStr, target.sf, target.bw, target.cr, target.freq);
-                    pendingLoRaConfig = true;
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
                 }
             }
         }
@@ -5504,30 +5506,20 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         // matching the existing sub-GHz convention (31/62/125/250/500).
         bool freqOk = (freq >= 863.0f && freq <= 873.0f) ||
                       (freq >= 2400.0f && freq <= 2500.0f);
-        bool bwOk;
-        if (freq >= 2400.0f && freq <= 2500.0f) {
-            bwOk = (bw == 200 || bw == 400 || bw == 800 || bw == 1600);
-        } else {
-            bwOk = (bw == 31 || bw == 62 || bw == 125 || bw == 250 || bw == 500);
-        }
+        const bool bwOk = isLoRaBandwidthCode(freq >= 2400.0f, bw);
 
         const char *refusal = loraParamsRefusal(freq >= 2400.0f, bw);
         if (sfOk && crOk && bwOk && freqOk && refusal) {
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s", refusal);
         } else if (sfOk && crOk && bwOk && freqOk) {
-            memset(&pendingConfig, 0, sizeof(pendingConfig));
-            pendingConfig.which_payload_variant = meshtastic_Config_lora_tag;
-            pendingConfig.payload_variant.lora = config.lora;
-
-            pendingConfig.payload_variant.lora.use_preset = false;
-            pendingConfig.payload_variant.lora.spread_factor = sf;
-            pendingConfig.payload_variant.lora.bandwidth = bw;
-            pendingConfig.payload_variant.lora.coding_rate = cr;
-            pendingConfig.payload_variant.lora.override_frequency = freq;
+            meshtastic_Config_LoRaConfig &staged = stageLoRaConfig();
+            staged.use_preset = false;
+            staged.spread_factor = sf;
+            staged.bandwidth = bw;
+            staged.coding_rate = cr;
+            staged.override_frequency = freq;
 
             snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa accepted. SF:%u BW:%u CR:%u Freq:%.4fMHz. Applying LIVE in 5s.", sf, bw, cr, freq);
-            pendingLoRaConfig = true;
-            pendingLoRaApplyAt = Time::getMillis() + 5000;
         } else {
             if (freq >= 2400.0f && freq <= 2500.0f) {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid 2.4GHz params (SF:5-12, CR:5-8, BW:200|400|800|1600, Freq:2400-2500)");
@@ -5540,8 +5532,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
              isCommandWord(cmd, "FLRC")) {
         // Nexus FSK/FLRC (research 2026-10-09; Jenny rulings 2026-10-14):
         //  public, RAM-only, persist-until-disabled, deferred 5s apply. Staging is
-        //  identical to SYNCWORD: mutate the RAM state NOW, stage an unchanged
-        //  LoRa config so the deferred apply re-enters applyModemConfig() and
+        //  identical to SYNCWORD: mutate the RAM state NOW, stage the LoRa
+        //  config (a PRESET or LORA still waiting is kept) so the deferred apply re-enters applyModemConfig() and
         //  programModemParams() picks the FSK path via altModem.mode.
         bool isFlrc = isCommandWord(cmd, "FLRC");
         const char *sub = skipToken(cmd);
@@ -5553,15 +5545,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             if (altModem.mode == 0) {
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alt modem already off (LoRa).");
             } else {
-                Scratch::Frame buffers(scratch);
-                NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                 altModem = NexusAltModem{0, 0.0f, 0.0f, 0.0f, 0};
-                pendingLoRaConfig = true;
-                pendingLoRaApplyAt = Time::getMillis() + 5000;
-                pc.which_payload_variant = meshtastic_Config_lora_tag;
-                pc.payload_variant.lora = config.lora;
-                pendingConfig = pc;
-                setIntervalFromNow(50);
+                stageLoRaConfig();
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Alt modem disabled (back to LoRa). Applying in 5s...");
             }
         } else if (*sub == '\0') {
@@ -5607,8 +5592,6 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     preOk = (pre >= 4 && pre <= 32 && pre % 4 == 0);
                 }
                 if (brOk && crOk && btOk && preOk) {
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     altModem.mode = 2;
                     altModem.brKbps = br;
                     altModem.cr = (uint8_t)crc;
@@ -5616,12 +5599,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     altModem.preambleBits = (uint16_t)pre;
                     altModem.freqDevKHz = 0.0f;
                     altModem.rxBwKHz = 0.0f;
-                    pendingLoRaConfig = true;
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    pc.which_payload_variant = meshtastic_Config_lora_tag;
-                    pc.payload_variant.lora = config.lora;
-                    pendingConfig = pc;
-                    setIntervalFromNow(50);
+                    stageLoRaConfig();
                     const char *crName = (crc == 2) ? "1/2" : (crc == 3) ? "3/4" : "1/1";
                     snprintf(replyMsg, sizeof(replyMsg),
                              MTC_NAME ": FLRC accepted. BR:%.1fk CR:%s BT:%d PRE:%d. Applying LIVE in 5s.",
@@ -5688,19 +5666,12 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     preOk = (pre >= 4 && pre <= 32 && pre % 4 == 0);
                 }
                 if (brOk && devOk && rbwOk && preOk) {
-                    Scratch::Frame buffers(scratch);
-                    NEXUS_TAKE_SCRATCH(buffers, meshtastic_Config, pc, return commandScratchFailure()); pc = meshtastic_Config meshtastic_Config_init_default;
                     altModem.mode = 1;
                     altModem.brKbps = br;
                     altModem.freqDevKHz = dev;
                     altModem.rxBwKHz = rbw;
                     altModem.preambleBits = (uint16_t)pre;
-                    pendingLoRaConfig = true;
-                    pendingLoRaApplyAt = Time::getMillis() + 5000;
-                    pc.which_payload_variant = meshtastic_Config_lora_tag;
-                    pc.payload_variant.lora = config.lora;
-                    pendingConfig = pc;
-                    setIntervalFromNow(50);
+                    stageLoRaConfig();
                     snprintf(replyMsg, sizeof(replyMsg),
                              MTC_NAME ": FSK accepted. BR:%.1fk DEV:%.1fk BW:%.1fk PRE:%d. Applying LIVE in 5s.",
                              br, dev, rbw, pre);
@@ -5823,8 +5794,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         const char *targetStr = p;
 
         uint32_t targetNum = findNodeByShortNameOrHex(p);
+        const bool refuseSelf = (delNode || setIgn) && targetNum != 0 && targetNum == nodeDB->getNodeNum();
 
-        if (delNode) {
+        if (refuseSelf) {
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": refused, !%08x is this node", (unsigned int)targetNum);
+        } else if (delNode) {
             if (targetNum != 0) {
                 nodeDB->removeNodeByNum(targetNum);
                 nodeDB->saveToDisk(SEGMENT_NODEDATABASE);
@@ -5844,7 +5818,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             // so falling through does not run any of that logic.
         }
 
-        if (!delNode) {
+        if (!delNode && !refuseSelf) {
             // Fix: Only use getOrCreateMeshNode if 'force' is true (FFAV/FUNFAV/etc)
             auto node = force && targetNum != 0 ? nodeDB->getOrCreateMeshNode(targetNum) : nodeDB->getMeshNode(targetNum);
 
@@ -8502,10 +8476,16 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
             while (*p == ' ') p++;
             int targetBw = tokenInt(p);
 
-            bool freqOk = (targetFreq >= 100.0f && targetFreq <= 2500.0f);
-            bool bwOk = (targetBw == 31 || targetBw == 62 || targetBw == 125 || targetBw == 250 || targetBw == 500);
+            const bool band24 = targetFreq >= 2400.0f;
+            bool freqOk = (targetFreq >= 150.0f && targetFreq <= 960.0f) || (band24 && targetFreq <= 2500.0f);
+            bool bwOk = isLoRaBandwidthCode(band24, targetBw);
+            const char *refusal = loraParamsRefusal(band24, targetBw);
 
-            if (freqOk && bwOk) {
+            if (freqOk && bwOk && refusal) {
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": %s", refusal);
+            } else if (freqOk && bwOk && !regionFitsBandwidth(targetBw)) {
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": BW %d kHz is wider than this node's region.", targetBw);
+            } else if (freqOk && bwOk) {
                 // 1. Backup current config
                 freqscan_backup = config.lora;
 
@@ -8517,9 +8497,11 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 freqscan_reply_id = replyId;
 
                 // 3. Apply RAM-only shift
+                config.lora.use_preset = false; // a preset would ignore the bandwidth asked for
                 config.lora.override_frequency = targetFreq;
                 config.lora.bandwidth = targetBw;
                 config.lora.spread_factor = 7;
+                config.lora.coding_rate = 5;
                 config.lora.tx_enabled = false;
 
                 if (service) service->configChanged.notifyObservers(nullptr);
@@ -8539,7 +8521,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
 
                 setIntervalFromNow(50);
             } else {
-                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Invalid Params (Freq: 100-2500, BW: 31|62|125|250|500)");
+                snprintf(replyMsg, sizeof(replyMsg),
+                         MTC_NAME ": Invalid Params (150-960 MHz: BW 31|62|125|250|500, 2400-2500 MHz: BW 200|400|800|1600)");
             }
         }
     }

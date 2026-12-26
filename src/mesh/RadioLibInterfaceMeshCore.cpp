@@ -160,7 +160,7 @@ static constexpr uint32_t MESHCORE_ADVERT_NOW_MIN_MS = 10UL * 60 * 1000;
 static const char MESHCORE_ALIAS_SUFFIX[] = " (rep)";
 // The alias flood bypasses the 12 h deadline while it is pending, so a queue that keeps refusing it must give up.
 static constexpr uint8_t MESHCORE_ALIAS_ADVERT_MAX_ATTEMPTS = 3;
-static constexpr uint32_t MESHCORE_ADVERT_RETRY_MS = 60 * 1000;           // no identity / no valid time
+static constexpr uint32_t MESHCORE_ADVERT_RETRY_MS = 60 * 1000;           // no identity / no valid time / queue full
 static constexpr uint32_t MESHCORE_ADVERT_NUDGE_MS = 1000;                // radio busy: ask again
 static constexpr uint32_t MESHCORE_SERVICE_MS = 5 * 1000;                 // longest wait between housekeeping steps
 static constexpr uint32_t MESHCORE_CONTACTS_SAVE_MIN_MS = 60 * 60 * 1000; // flash wear: at most one save per hour
@@ -315,10 +315,28 @@ static bool saveMeshCoreRegionsData(const MeshCoreRegionMap &map)
  */
 static bool meshCoreSeedCreated = false; // the radio lent its noise to a new seed, which leaves it in standby
 
+static const char *meshCoreIdentityPath = "/prefs/meshcore_identity.bin";
+
+static bool saveMeshCoreSeed(const uint8_t seed[MESHCORE_SEED_LEN])
+{
+#ifdef FSCom
+    // SafeFile: atomic replace under spiLock. A bare FILE_O_WRITE appends on nRF52 LittleFS.
+    SafeFile out(meshCoreIdentityPath, true);
+    out.write(seed, MESHCORE_SEED_LEN);
+    if (out.close())
+        return true;
+    LOG_ERROR("MeshCore identity: could not save %s, the key will change on reboot", meshCoreIdentityPath);
+    return false;
+#else
+    (void)seed;
+    return true;
+#endif
+}
+
 static bool loadOrCreateMeshCoreSeed(uint8_t seed[MESHCORE_SEED_LEN], bool forceNew)
 {
 #ifdef FSCom
-    static const char *path = "/prefs/meshcore_identity.bin";
+    const char *path = meshCoreIdentityPath;
     if (!forceNew) {
         concurrency::LockGuard g(spiLock);
         auto f = FSCom.open(path, FILE_O_READ);
@@ -349,15 +367,14 @@ static bool loadOrCreateMeshCoreSeed(uint8_t seed[MESHCORE_SEED_LEN], bool force
         LOG_ERROR("MeshCore identity: no hardware entropy, not creating a key");
         return false;
     }
-#ifdef FSCom
-    // SafeFile: atomic replace under spiLock. A bare FILE_O_WRITE appends on nRF52 LittleFS.
-    SafeFile out(path, true);
-    out.write(seed, MESHCORE_SEED_LEN);
-    if (!out.close())
-        LOG_ERROR("MeshCore identity: could not save %s, the key will change on reboot", path);
-#endif
+    saveMeshCoreSeed(seed);
     LOG_INFO("MeshCore identity created");
     return true;
+}
+
+bool RadioLibInterface::resaveMeshCoreIdentity()
+{
+    return !meshCoreRepeater.hasIdentity() || saveMeshCoreSeed(meshCoreRepeater.getIdentitySeed());
 }
 
 #if MESHTASTIC_ENABLE_MESHCORE_COMPANION
@@ -658,8 +675,10 @@ bool RadioLibInterface::reloadMeshCoreRegions()
         return true;
     }
 #ifdef USERPREFS_MESHCORE_REGIONS_DEF
-    char dummy[128];
-    meshCoreRepeater.getRegionMap().processDef((const char *)USERPREFS_MESHCORE_REGIONS_DEF, dummy, sizeof(dummy));
+    char error[64] = {0};
+    if (!meshCoreRepeater.getRegionMap().processDef((const char *)USERPREFS_MESHCORE_REGIONS_DEF, error, sizeof(error)))
+        LOG_ERROR("MeshCore regions: the build's definition stopped short after %d regions: %s",
+                  meshCoreRepeater.getRegionMap().getCount(), error);
 #ifdef USERPREFS_MESHCORE_HOME_REGION
     RegionEntry *home = meshCoreRepeater.getRegionMap().findByNamePrefix((const char *)USERPREFS_MESHCORE_HOME_REGION);
     if (home)
@@ -999,6 +1018,7 @@ bool RadioLibInterface::requestMeshCoreAdvertNow()
     lastMeshCoreAdvertNowMs = nowMs;
     // The advert thread picks this up on its next step, at most MESHCORE_SERVICE_MS later.
     nextMeshCoreFloodAdvertMs = nowMs;
+    meshCoreAdvertHold.clear();
     return true;
 }
 
@@ -1049,6 +1069,8 @@ uint32_t RadioLibInterface::meshCoreAdvertTick()
         if (!Throttle::deadlinePassedAt(nowMs, nextMeshCoreFloodAdvertMs))
             return nextMeshCoreFloodAdvertMs - nowMs;
     }
+    if (const uint32_t heldMs = meshCoreAdvertHold.leftMs(Time::getMillis()))
+        return heldMs;
 
     // MeshCore clients order adverts by timestamp, so it must be a real time - but any source will do.
     uint32_t now = getValidTime(RTCQualityDevice);
@@ -1094,6 +1116,7 @@ uint32_t RadioLibInterface::meshCoreAdvertTick()
             meshCoreAliasFloodPending = false;
             meshCoreAliasFloodAttempts = 0;
         }
+        meshCoreAdvertHold.start(Time::getMillis(), MESHCORE_ADVERT_RETRY_MS);
         return MESHCORE_ADVERT_RETRY_MS;
     }
     LOG_INFO("MeshCore %sflood ADVERT queued (%u bytes, name=%s, ts=%u)", aliasAdvert ? "relay-alias " : "", (unsigned)len,

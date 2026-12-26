@@ -437,8 +437,12 @@ bool NexusModule::firewallDropsPacket(const meshtastic_MeshPacket &mp)
             }
         }
 
+        // The answer to our own /mtc TRACE gets through, or TRACE would always time out.
+        const bool ownTraceReply = trace_active && port == meshtastic_PortNum_TRACEROUTE_APP && mp.to == myNodeInfo.my_node_num &&
+                                   mp.decoded.request_id != 0;
+
         // 3b. Rate Limiting (Nexus v28)
-        if (!checkRateLimit(mp))
+        if (!ownTraceReply && !checkRateLimit(mp))
             return true;
 
         // 3c. Invalid Filters (Nexus v29)
@@ -512,7 +516,7 @@ bool NexusModule::firewallDropsPacket(const meshtastic_MeshPacket &mp)
             fw_drop_neighbor++;
             return true;
         }
-        if (port == meshtastic_PortNum_TRACEROUTE_APP && drop_traceroute) {
+        if (port == meshtastic_PortNum_TRACEROUTE_APP && drop_traceroute && !ownTraceReply) {
             fw_drop_traceroute++;
             return true;
         }

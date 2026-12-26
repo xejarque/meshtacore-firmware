@@ -33,7 +33,12 @@ Build, test and flash through the project agents, which work in the checkout the
 
 The MCP `build`, `flash_start` and `erase_and_flash` compile from `MESHTASTIC_FIRMWARE_ROOT`, the main checkout, not from the worktree you are working in, so do not use them from a worktree. Never copy the tree to a temporary folder to build it.
 
-The full native suite takes over 40 minutes: it runs in CI on a pull request to `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+The full native suite takes over 40 minutes: it runs in CI on a pull request to `develop` or `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+
+## Branches
+
+- `develop` collects what passes the automated tests: open pull requests against it.
+- `main` gets only what was tried on a board and confirmed by the user. It stays the default branch and the web builder compiles from it, so whatever lands there reaches users at once.
 
 ## Build toolchain (pio and Python)
 
