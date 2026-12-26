@@ -1,4 +1,4 @@
-"""Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+"""Run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'.
 
 The shell of the builder's CI with gh, git and date replaced by stubs: nothing here touches the network.
 """
@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 
 
 def run_with_stubs(command: list, stubs: dict, env: dict):
-    """Runs a bash command with each stub as a shell function, which bash loads from BASH_ENV."""
+    """Run a bash command with each stub as a shell function, which bash loads from BASH_ENV."""
     with tempfile.TemporaryDirectory() as tmp:
         functions = Path(tmp) / "stubs.sh"
         functions.write_text(

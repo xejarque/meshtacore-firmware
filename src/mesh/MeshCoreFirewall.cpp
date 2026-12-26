@@ -2,7 +2,8 @@
 //
 // The MeshCore half of the Nexus firewall, on the receive path of MeshCoreRepeater: ignored nodes (the NIGN list), the drop rules
 // (MeshCoreConfig::DROP_*), the one-advert-per-key gap and the per-repeater hop rate. A frame it drops reaches neither the relay
-// nor the companion. With -DNEXUS_EXCLUDE_FIREWALL=1 this file is not built and MeshCoreRepeater.h supplies stubs that drop nothing.
+// nor the companion. With -DNEXUS_EXCLUDE_FIREWALL=1 this file is not built and MeshCoreRepeater.h supplies stubs that drop
+// nothing.
 
 #include "MeshCoreRepeater.h"
 

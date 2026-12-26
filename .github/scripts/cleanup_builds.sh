@@ -81,7 +81,7 @@ echo "== Rama $DATA_BRANCH"
 REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
 git ls-remote --exit-code --heads "$REMOTE" "$DATA_BRANCH" >/dev/null 2>&1
 branch_status=$? # 2 = the remote answered and has no such branch
-if [ "$branch_status" -eq 0 ]; then
+if [[ "$branch_status" -eq 0 ]]; then
 	WORK="$(mktemp -d)"
 	trap 'rm -rf "$WORK"' EXIT
 	git clone -q --depth 1 --branch "$DATA_BRANCH" "$REMOTE" "$WORK" || fail "no se pudo clonar la rama $DATA_BRANCH"
@@ -107,7 +107,7 @@ if [ "$branch_status" -eq 0 ]; then
 		git push -q --force-with-lease="$DATA_BRANCH:$expected" "$REMOTE" "clean:$DATA_BRANCH" ||
 			fail "no se pudo reescribir la rama $DATA_BRANCH"
 	fi
-elif [ "$branch_status" -ne 2 ]; then
+elif [[ "$branch_status" -ne 2 ]]; then
 	fail "no se pudo consultar la rama $DATA_BRANCH"
 else
 	echo "(la rama no existe)"

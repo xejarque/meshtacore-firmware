@@ -13,11 +13,11 @@ namespace meshtastic
 {
 
 struct VoltRuleProposal {
-    bool hibernate = false;  // HIB action
-    bool wake = false;       // WAKE action
+    bool hibernate = false;   // HIB action
+    bool wake = false;        // WAKE action
     bool fallingEdge = false; // LOW direction (fires at or below mv)
     uint16_t mv = 0;
-    uint16_t currentMv = 0;        // present reading on the rule's channel; 0 when unknown
+    uint16_t currentMv = 0;         // present reading on the rule's channel; 0 when unknown
     uint16_t highestOtherHibMv = 0; // other HIB rules; 0 when none
     uint16_t lowestOtherWakeMv = 0; // other WAKE rules; 0 when none
 };
