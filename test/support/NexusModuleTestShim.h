@@ -81,6 +81,7 @@ class NexusModuleTestShim : public NexusModule
     void setHibernatingForTest(bool hibernating) { is_hibernating = hibernating; }
     bool hibernating() const { return is_hibernating; }
     void evaluateVoltRules() { runVoltageAutomations(); }
+    void runVoltCommand(const char *command) { runRuleCommand(command); }
     int32_t runOncePass() { return runOnce(); }
 
     /// The LoRa settings waiting to be applied, or nullptr

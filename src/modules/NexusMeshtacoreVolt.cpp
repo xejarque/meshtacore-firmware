@@ -245,8 +245,10 @@ void NexusModule::runRuleCommand(const char *command)
     meshtastic_MeshPacket self = meshtastic_MeshPacket_init_default;
     self.from = myNodeInfo.my_node_num;
     self.to = myNodeInfo.my_node_num;
+    runningVoltRule = true;
     handleNexusCommand(self, command, false, 0, true);
     runDeferredJobs(); // now: the next rule, or the hibernation, may put the node to sleep
+    runningVoltRule = false;
 }
 
 void NexusModule::runVoltageAutomations()

@@ -801,6 +801,12 @@ meshtastic_Config_LoRaConfig &NexusModule::stageLoRaConfig()
     return pendingConfig.payload_variant.lora;
 }
 
+// A setting applied at once must also reach the change still waiting, or applying that one would undo it.
+meshtastic_Config_LoRaConfig *NexusModule::waitingLoRaConfig()
+{
+    return pendingLoRaConfig ? &pendingConfig.payload_variant.lora : nullptr;
+}
+
 // True when a reply starts with one of the three CHECKSIG prefixes. Each literal is compared in full.
 static bool isChecksigReplyText(const char *text) {
     return strncmp(text, "✅ " MTC_NAME " CHECKSIG", sizeof("✅ " MTC_NAME " CHECKSIG") - 1) == 0 ||
@@ -1921,6 +1927,7 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     macroRequest = mp;
                     macroIsBroadcast = isBroadcast;
                     macroDepth = redirect_depth + 1;
+                    macroFromVoltRule = runningVoltRule;
                     macro_to_phone = toPhoneOnly;
                                         snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Running macro sequence '%s'...", name);
                     setIntervalFromNow(50);
@@ -4068,12 +4075,17 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
         }
     }
     else if (strcasecmp(cmd, "REBOOT") == 0) {
-        LOG_INFO("MTC: Reboot triggered");
-        snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Rebooting in 20s...");
-        if (adminModule) {
-            adminModule->reboot(20);
+        if (runningVoltRule) { // what fired the rule is forgotten at boot, so it would reboot again
+            LOG_WARN("MTC: REBOOT from a VOLT rule ignored");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": REBOOT ignored in a VOLT rule");
         } else {
-            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - adminModule NULL");
+            LOG_INFO("MTC: Reboot triggered");
+            snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Rebooting in 20s...");
+            if (adminModule) {
+                adminModule->reboot(20);
+            } else {
+                snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Error - adminModule NULL");
+            }
         }
     }
     // Nexus LORACHIPSTATS / LCS — % of sampled seconds per LoRa chip state.
@@ -4361,6 +4373,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                     c.which_payload_variant = meshtastic_Config_lora_tag;
                     c.payload_variant.lora = config.lora;
                     c.payload_variant.lora.fem_lna_mode = mode;
+                    if (auto *waiting = waitingLoRaConfig())
+                        waiting->fem_lna_mode = mode;
                     if (adminModule) {
                         adminModule->handleSetConfig(c, false);
                         snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LNA set to %s", modeName);
@@ -4394,6 +4408,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.tx_power = pwr;
+                if (auto *waiting = waitingLoRaConfig())
+                    waiting->tx_power = pwr;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": TX Power set to %d dBm.", pwr);
@@ -5384,6 +5400,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 c.which_payload_variant = meshtastic_Config_lora_tag;
                 c.payload_variant.lora = config.lora;
                 c.payload_variant.lora.ignore_mqtt = enable;
+                if (auto *waiting = waitingLoRaConfig())
+                    waiting->ignore_mqtt = enable;
 
                 if (adminModule) adminModule->handleSetConfig(c, false);
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa Ignore MQTT set to %s", enable ? "ON" : "OFF");
@@ -8057,6 +8075,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": Usage - TX [ON|OFF]");
             } else {
                 config.lora.tx_enabled = on;
+                if (auto *waiting = waitingLoRaConfig())
+                    waiting->tx_enabled = on;
                 nodeDB->saveToDisk(SEGMENT_CONFIG);
                 snprintf(replyMsg, sizeof(replyMsg), MTC_NAME ": LoRa TX %s", on ? "ENABLED" : "DISABLED (Silent)");
             }
@@ -8113,6 +8133,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                    strcasecmp(p, "ENABLE") == 0 || strcasecmp(p, "1") == 0) {
             LOG_INFO("MTC: OKTOMQTT set to ON");
             config.lora.config_ok_to_mqtt = true;
+            if (auto *waiting = waitingLoRaConfig())
+                waiting->config_ok_to_mqtt = true;
             nodeDB->saveToDisk(SEGMENT_CONFIG);
             snprintf(replyMsg, sizeof(replyMsg),
                 MTC_NAME ": OKTOMQTT set to ON (saved; next outgoing packet will carry ok_to_mqtt=1)");
@@ -8120,6 +8142,8 @@ void NexusModule::dispatchNexusCommand(const meshtastic_MeshPacket &mp, const ch
                    strcasecmp(p, "DISABLE") == 0 || strcasecmp(p, "0") == 0) {
             LOG_INFO("MTC: OKTOMQTT set to OFF");
             config.lora.config_ok_to_mqtt = false;
+            if (auto *waiting = waitingLoRaConfig())
+                waiting->config_ok_to_mqtt = false;
             nodeDB->saveToDisk(SEGMENT_CONFIG);
             snprintf(replyMsg, sizeof(replyMsg),
                 MTC_NAME ": OKTOMQTT set to OFF (saved; next outgoing packet will carry ok_to_mqtt=0)");
