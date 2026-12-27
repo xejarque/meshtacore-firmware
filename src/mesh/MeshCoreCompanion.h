@@ -13,6 +13,7 @@
 #include "MeshCoreMacFailThrottle.h"
 #include "MeshCoreNodeFile.h"
 #include "MeshCoreNodeStore.h"
+#include "MeshCoreProtocol.h"
 #include "MeshCoreRepeater.h"
 #include "MeshCoreRepeaterNames.h"
 #include "MeshCoreRouteHold.h"
@@ -132,8 +133,9 @@ class MeshCoreCompanion
                                    const DirectRoute *route = nullptr);
 
     /**
-     * Verify and decrypt a TXT_MSG for secret. textOut gets the NUL-terminated, sanitised text; the timestamp and flags
-     * are returned as sent. False on a bad MAC, malformed ciphertext or a non-plain text type.
+     * Verify and decrypt a TXT_MSG for secret. textOut gets the NUL-terminated text, the timestamp and flags, all as
+     * sent: the ACK hashes those bytes, so sanitise the text only to show it. False on a bad MAC, malformed ciphertext or a
+     * non-plain text type.
      */
     static bool decodeDirectText(const uint8_t secret[32], const uint8_t *frame, size_t len,
                                  const MeshCoreRepeater::FrameInfo &info, char *textOut, size_t textOutCap,
@@ -208,6 +210,9 @@ class MeshCoreCompanion
         uint8_t hopCount = 0;
         bool own = false;              // our own transmission: the echoes of it borrow its id, but it is no route itself
         uint8_t path[PATH_BYTES] = {}; // first PATH_BYTES of the route; hopCount stays the real length
+
+        /// It came over a route: each repeater takes itself off the path, so the hops it crossed are not known.
+        bool routed() const { return routeType != MC_ROUTE_FLOOD && routeType != MC_ROUTE_TRANSPORT_FLOOD; }
     };
     /// One route per copy of a text; ".path" lists them. Fixed array sized by RAM class: SMALL (nRF52 / classic ESP32)
     /// keeps the least.
@@ -556,6 +561,7 @@ class MeshCoreCompanion
         uint32_t timestamp = 0;           // a direct text's, the same on every attempt
         uint32_t routeFp = 0;             // the route the attempt went over, when direct
         uint8_t attempt = 0;
+        uint8_t refusals = 0; // times in a row the radio would not queue the next attempt
         bool used = false;
         bool group = false;           // a channel text waiting to be heard back, not a direct message waiting for an ACK
         bool relayed = false;         // a repeater re-flooded it: the client has been told, the ACK is still awaited
@@ -627,7 +633,7 @@ class MeshCoreCompanion
     /// Peers a 1-byte MeshCore hash can stand for: the MAC picks the right one.
     static constexpr size_t HASH_CANDIDATES_MAX = 8;
     /// Datagrams for us that no peer with their one-byte source hash accepted, per hash (ZephCore 1.19.0): a hash past its
-    /// budget is not decrypted until the window ends, so the 16-bit MAC cannot be searched fast.
+    /// budget is decrypted only now and then until the window ends, so the 16-bit MAC cannot be searched fast.
     MeshCoreMacFailThrottle macFails;
     static constexpr size_t SECRETS_MAX = 32;
     MeshCoreSecretCache<SECRETS_MAX> secrets;
@@ -655,6 +661,8 @@ class MeshCoreCompanion
 
     /// Free every entry of the text with this frame hash.
     void heardForget(uint32_t frameHash);
+    /// The last text we sent went out again as another frame: its routes, and the echoes to come, go by the new hash.
+    void heardRekey(uint32_t oldHash, uint32_t newHash);
     /// The slot for one more route of a text that already has routes, or null when it is full of routes at least as short.
     HeardPath *heardRouteSlot(uint32_t frameHash, uint8_t hopCount, size_t maxRoutes);
     /// Names behind a path hash: the node DB first (repeaters live there), then the MeshCore node store, whose keys outlive

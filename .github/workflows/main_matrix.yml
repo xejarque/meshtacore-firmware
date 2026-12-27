@@ -7,6 +7,7 @@ concurrency:
   group: ci-${{ github.head_ref || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 on:
+  # This fork's develop branch is left out on purpose: each push there would build every board.
   # The merge queue batches PRs into the protected branches (master, develop). It
   # builds no firmware: PRs build the narrowed board subset (--level pr, see the setup
   # job) and push runs the full matrix on master/develop after merge, as well as on
@@ -16,12 +17,10 @@ on:
     types: [checks_requested]
     branches:
       - master
-      - develop
 
   push:
     branches:
       - master
-      - develop
       - event/*
       - feature/*
     paths-ignore:
@@ -33,7 +32,6 @@ on:
   pull_request:
     branches:
       - master
-      - develop
       - event/*
       - feature/*
 

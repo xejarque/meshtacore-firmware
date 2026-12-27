@@ -300,7 +300,7 @@ void NexusModule::handleChemCommand(const char *arg)
 }
 
 /// Appends the boot-loop and low-flash flags to a HEALTH reply of length len, while they fit.
-void NexusModule::appendHealthWarnings(int len)
+int NexusModule::appendHealthWarnings(int len)
 {
     auto append = [&](const char *fmt, unsigned value) {
         if (len < 0 || (size_t)len >= sizeof(replyMsg))
@@ -311,6 +311,7 @@ void NexusModule::appendHealthWarnings(int len)
         append("\nLoop: %u boots, TX held", (unsigned)bootLoopGuard->getStreak());
     if (fsIsLowOnSpace())
         append("\nFS low: %uB free", (unsigned)fsFreeBytes());
+    return len;
 }
 
 void NexusModule::handleHealthCommand()
@@ -375,13 +376,13 @@ void NexusModule::handleHealthCommand()
         snprintf(replyMsg, sizeof(replyMsg),
                  MTC_NAME " HEALTH:\nUp: %s\nBoot: %s\nBat: %s\nHeap: %s\nTemp: %.1fC\nChU: %.1f%% TxU: %.1f%% Noise: %ddBm",
                  upBuf, bootBuf, batBuf, heapBuf, temp, chUtil, txUtil, (int)noise);
+    len = appendHealthWarnings(len); // before the reset log, which the reply's limit may cut
 #ifdef ARCH_NRF52
     {
         char resets[160];
         nrf52DescribeResetLog(resets, sizeof(resets));
         if (len > 0 && (size_t)len < sizeof(replyMsg) && resets[0])
-            len += snprintf(replyMsg + len, sizeof(replyMsg) - len, "\nResets:\n%s", resets);
+            snprintf(replyMsg + len, sizeof(replyMsg) - len, "\nResets:\n%s", resets);
     }
 #endif
-    appendHealthWarnings(len);
 }

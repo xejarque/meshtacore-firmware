@@ -211,6 +211,9 @@ class BluetoothPhoneAPI : public PhoneAPI, public concurrency::OSThread
 
     virtual int32_t runOnce() override
     {
+        // First: a write handed over from here on re-arms the thread, and RUN_SAME below keeps it. Returning the long interval
+        // would overwrite that wake-up and leave the write waiting for the next one.
+        setInterval(INT32_MAX);
         uint16_t len = 0;
         if (const uint8_t *write = toRadioQueue.front(len)) {
             handleToRadio(write, len);
@@ -224,7 +227,7 @@ class BluetoothPhoneAPI : public PhoneAPI, public concurrency::OSThread
             toRadioQueue.forgetLast();
             closePending = false; // only now may the event task start a new write
         }
-        return INT32_MAX; // idle until the next write or disconnect wakes it
+        return RUN_SAME; // idle until the next write or disconnect wakes it
     }
 
   public:

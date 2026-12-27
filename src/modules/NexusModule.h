@@ -160,6 +160,10 @@ public:
     bool deferLowBatterySleep(uint32_t batteryMv);
     bool lowBatterySleepPending = false;
     uint32_t lowBatterySleepDeadlineMs = 0;
+    // A HIB rule's command is only queued when it runs: the sleep waits for the radio to send it.
+    void serviceHibernateSleep();
+    bool hibernateSleepPending = false;
+    uint32_t hibernateSleepDeadlineMs = 0;
     bool readyAnnouncePending = false;
     void serviceLowBatterySleep();
     void serviceReadyAnnounce();
@@ -210,7 +214,7 @@ private:
     VoltRuleProposal proposeVoltRule(uint8_t slot, uint16_t mv, uint8_t direction, uint8_t action, uint8_t channel);
     void seedHibernatingFromRtc();
     void handleHealthCommand();
-    void appendHealthWarnings(int len);
+    int appendHealthWarnings(int len);
     // /mtc MESHCORE [INFO|STATS|RELAY|ADVERT|RESET] (NexusMeshCoreCommand.cpp): the MeshCore relay and ADVERT settings.
     // mp/replyId are only needed by the commands that answer later (DESCUBRIR); the rest ignore them.
     void handleMeshCoreCommand(const char *args, char *reply, size_t replyLen, const meshtastic_MeshPacket *mp = nullptr,
@@ -965,6 +969,8 @@ public:
     meshtastic_MeshPacket macroRequest = meshtastic_MeshPacket_init_default;
     bool macroIsBroadcast = false;
     bool macroStepExecuting = false;
+    bool runningVoltRule = false;   // the command running comes from a VOLT rule, so REBOOT is ignored
+    bool macroFromVoltRule = false; // a VOLT rule started the running macro sequence
     int macroDepth = 0;
     bool macro_to_phone = false;
 
@@ -1087,7 +1093,6 @@ public:
     // Nexus Channel Helpers
     bool isNexusChannel(uint32_t channelIndex);
     int firstNexusChannel(); // -1 when none
-    uint32_t findFirstNexusChannel();
 
     // Translation Helpers (Low-level NAT)
     void translateInbound(meshtastic_MeshPacket *p);
@@ -1301,6 +1306,8 @@ private:
     int8_t pendingPowerVal = 0;
     bool pendingLoRaConfig = false;
     meshtastic_Config pendingConfig;
+    meshtastic_Config_LoRaConfig &stageLoRaConfig();
+    meshtastic_Config_LoRaConfig *waitingLoRaConfig(); // the staged change, or nullptr when none waits
 
     // Multi-part paging system
     char paging_buf[2048] = {0};

@@ -133,6 +133,7 @@ on:
         description: "Preset LoRa (custom_sfnarrow_default = 869.618MHz, BW 62.5, SF 7, CR 4/6, TX 22dBm, Hop 7)"
         options:
           - custom_sfnarrow_default
+          - custom # the web builder's own values travel in encrypted_config
           - modem_preset_long_fast
           - modem_preset_medium_fast
           - modem_preset_short_fast

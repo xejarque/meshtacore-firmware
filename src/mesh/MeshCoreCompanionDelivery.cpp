@@ -225,12 +225,30 @@ bool MeshCoreCompanion::sendAttempt(PendingAck &e, RadioInterface *iface)
 void MeshCoreCompanion::retryOrGiveUp(PendingAck &e, RadioInterface *iface)
 {
     MeshCoreNode *c = contactByNodeNum(e.contactNum);
-    if (e.direct && c)
+    if (e.direct && c && e.refusals == 0)
         routeHold.missed(c->pub, e.routeFp);
-    if (e.attempt + 1 < MeshCoreDmRetry::MAX_ATTEMPTS) {
+    if (e.attempt + 1 < MeshCoreDmRetry::MAX_ATTEMPTS && iface && c && secretFor(*c)) {
+        const bool wasDirect = e.direct;
+#if MESHTASTIC_MESHCORE_PATH_COMMAND
+        const uint32_t oldHash = e.frameHash;
+#endif
         e.attempt++;
-        if (sendAttempt(e, iface))
+        if (sendAttempt(e, iface)) {
+            e.refusals = 0;
+#if MESHTASTIC_MESHCORE_PATH_COMMAND
+            heardRekey(oldHash, e.frameHash);
+#endif
             return;
+        }
+        // Not sent, so not an attempt: the message stays as its last one left it and this one is offered again soon.
+        e.attempt--;
+        e.direct = wasDirect;
+        if (++e.refusals < MeshCoreDmRetry::MAX_QUEUE_REFUSALS) {
+            e.queued = false;
+            e.sentMs = Time::getMillis();
+            e.waitMs = MeshCoreDmRetry::QUEUE_RETRY_MS;
+            return;
+        }
     }
     giveUp(e);
 }

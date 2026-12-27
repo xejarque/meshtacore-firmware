@@ -10,6 +10,7 @@
 #include "MeshCoreRegionMap.h"
 #include "MeshCoreRepeaterNames.h"
 #include "MeshCoreTwinGuard.h"
+#include "Throttle.h"
 #include "configuration.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -32,15 +33,35 @@
  * are sniffed instead of routed. Broadcasts and DMs to/from this node are never misclassified.
  *
  * Scope note: like MeshCore's own repeaters, the relay enforces region scoping through its region map
- * (MeshCoreRegionMap: transport codes vs REGION_DENY_FLOOD); with an empty map it forwards scoped
- * floods too, the same trust model as a MeshCore repeater blind to the MAC. ADVERT signatures are
- * verified before forwarding.
+ * (MeshCoreRegionMap: transport codes vs REGION_DENY_FLOOD); with an empty map no region matches, so
+ * scoped floods are not relayed. ADVERT signatures are verified before forwarding.
  */
 // Direct-neighbour table fed by the ADVERTs the relay hears. With a companion the contact table already holds them, so
 // the relay keeps its own only when there is none.
 #ifndef MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS
 #define MESHTASTIC_ENABLE_MESHCORE_NEIGHBORS (MESHTASTIC_ENABLE_MESHCORE_RELAY && !MESHTASTIC_ENABLE_MESHCORE_COMPANION)
 #endif
+
+/// Holds the next ADVERT attempt back after the queue refused one: the service tick runs far more often than that.
+struct MeshCoreAdvertHold {
+    void start(uint32_t nowMs, uint32_t ms)
+    {
+        untilMs = nowMs + ms;
+        active = true;
+    }
+    void clear() { active = false; }
+    /// Ms left to wait, 0 when nothing is held.
+    uint32_t leftMs(uint32_t nowMs)
+    {
+        if (active && Throttle::deadlinePassedAt(nowMs, untilMs))
+            active = false;
+        return active ? untilMs - nowMs : 0;
+    }
+
+  private:
+    uint32_t untilMs = 0;
+    bool active = false;
+};
 
 class MeshCoreRepeater
 {
@@ -390,7 +411,9 @@ class MeshCoreRepeater
         uint32_t windowStartMs = 0;
     };
     HopRate hopRates[HOP_RATE_SIZE];
-    uint8_t hopRatesNext = 0;
+
+    uint8_t ownTraceTag[4] = {}; // of the last TRACE we sent, to know it when it comes back
+    bool ownTraceSent = false;
 
     /** The receive path past the firewall. */
     void processFrame(const uint8_t *raw, size_t len, float snr, uint32_t airtimeMs);

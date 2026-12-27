@@ -335,7 +335,6 @@ bool MeshCoreCompanion::decodeDirectText(const uint8_t secret[32], const uint8_t
         size_t copyLen = end < textOutCap ? end : textOutCap - 1;
         memcpy(textOut, &plain[5], copyLen);
         textOut[copyLen] = 0;
-        sanitizeUtf8(textOut, textOutCap);
     }
     if (timestampOut)
         *timestampOut = readLe32(plain);

@@ -225,6 +225,6 @@ Sequence these; don't parallelize on the same port.
   need as you go, and delete `.pio/` when the task is done.
 - Build, test and flash from a worktree with the `meshtacore-build`, `meshtacore-test` and `meshtacore-flash` agents: the
   MCP build and flash tools compile the main checkout instead.
-- The full native suite takes over 40 minutes: it runs in CI on a pull request to `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
+- The full native suite takes over 40 minutes: it runs in CI on a pull request to `develop` or `main` that is ready for review (`.github/workflows/meshtacore_pr_tests.yml`), and failures are fixed from that report. Drafts skip it: open pull requests as drafts and mark them ready once the change is final. Locally, run only the suites the change touches; run the full suite only when the user asks for it.
 - Remove the worktree (`orca worktree rm --worktree path:<path>`) only if nothing is uncommitted or unpushed;
   otherwise ask.

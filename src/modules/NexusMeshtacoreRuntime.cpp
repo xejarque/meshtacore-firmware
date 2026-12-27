@@ -40,7 +40,7 @@ void NexusModule::fillVaultV68(NexusVault &v) const
 
 bool NexusModule::hasRealNexusChannel()
 {
-    return isNexusChannel(findFirstNexusChannel());
+    return firstNexusChannel() >= 0;
 }
 
 bool NexusModule::wokeFromBatteryWake()

@@ -38,7 +38,8 @@ jobs:
         run: bin/pages-firmware.sh custom_builder_web/firmware
 
       - name: Leave the test suite out of the published site
-        run: rm -rf custom_builder_web/tests
+        # admin.html?demo reads the recordings in tests/fixtures.
+        run: find custom_builder_web/tests -mindepth 1 -maxdepth 1 ! -name fixtures -exec rm -rf {} +
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

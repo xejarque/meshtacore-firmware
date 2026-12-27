@@ -3,7 +3,7 @@ import { NodeLink } from "./ble.js";
 import { Panel } from "./panel.js";
 import { SettingsPanel } from "./settings.js";
 import { KeysPanel } from "./keys-panel.js";
-import { redact } from "./keys-core.js";
+import { redact, redactReply } from "./keys-core.js";
 import { readCommands } from "./settings-core.js";
 import { RemotePanel } from "./remote-panel.js";
 
@@ -62,7 +62,7 @@ async function runRecorded(command) {
   const response = await link.run(command);
   recording.push({
     command: redact(command),
-    response,
+    response: redactReply(response),
     at: new Date().toISOString(),
   }); // keys never reach the downloaded file
   ui.recCount.textContent = String(recording.length);

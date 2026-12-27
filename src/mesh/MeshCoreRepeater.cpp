@@ -542,6 +542,10 @@ void MeshCoreRepeater::handleTrace(const uint8_t *raw, size_t len, const FrameIn
         return;
     if (!isPathHopForUs(&payload[traceHeadLen + offset], hashSize))
         return;
+    // Our own trace back at us, the last on its list: it is home, and nobody waits for one more copy.
+    if (ownTraceSent && memcmp(payload, ownTraceTag, sizeof(ownTraceTag)) == 0 &&
+        traceHeadLen + offset + 2 * hashSize > info.payload_len)
+        return;
     // A TRACE whose hash list names us more than TRACE_MAX_VISITS times is not forwarded (ZephCore 1.19.0): a crafted
     // list would otherwise bounce between two repeaters for its whole length.
     const size_t listLen = info.payload_len - traceHeadLen;
@@ -1200,6 +1204,10 @@ bool MeshCoreRepeater::queueOwnFrame(const uint8_t *raw, size_t len, uint32_t de
     f.firstSeenMs = Time::getMillis();
     f.deadlineMs = f.firstSeenMs + delayMs;
     rememberFrame(hash); // a neighbour re-flooding our own ADVERT must not make us relay it again
+    if (info.payload_type == MC_PAYLOAD_TYPE_TRACE && info.payload_len >= sizeof(ownTraceTag)) {
+        memcpy(ownTraceTag, &raw[info.header_len], sizeof(ownTraceTag));
+        ownTraceSent = true;
+    }
     return true;
 }
 

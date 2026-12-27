@@ -5,20 +5,37 @@
 // drive it with made-up readings.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
+#include <strings.h>
 
 namespace meshtastic
 {
 
 struct VoltRuleProposal {
-    bool hibernate = false;  // HIB action
-    bool wake = false;       // WAKE action
+    bool hibernate = false;   // HIB action
+    bool wake = false;        // WAKE action
     bool fallingEdge = false; // LOW direction (fires at or below mv)
     uint16_t mv = 0;
-    uint16_t currentMv = 0;        // present reading on the rule's channel; 0 when unknown
+    uint16_t currentMv = 0;         // present reading on the rule's channel; 0 when unknown
     uint16_t highestOtherHibMv = 0; // other HIB rules; 0 when none
     uint16_t lowestOtherWakeMv = 0; // other WAKE rules; 0 when none
 };
+
+/// A REBOOT rule loops: what fired it is forgotten at boot, and the voltage still meets it.
+inline bool voltCommandReboots(const char *command)
+{
+    const auto skip = [&command](size_t length) {
+        for (command += length; *command == ' '; command++) {
+        }
+    };
+    skip(0);
+    if (strncasecmp(command, "FW ", 3) == 0) // FIREWALL runs whatever command follows it
+        skip(3);
+    else if (strncasecmp(command, "FIREWALL ", 9) == 0)
+        skip(9);
+    return strncasecmp(command, "REBOOT", 6) == 0 && (command[6] == '\0' || command[6] == ' ');
+}
 
 /// Why this rule would strand the node, or nullptr if it is safe to set.
 inline const char *voltRuleStrandsNode(const VoltRuleProposal &p)
