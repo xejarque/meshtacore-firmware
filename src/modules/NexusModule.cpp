@@ -2639,7 +2639,11 @@ int32_t NexusModule::runOnce() {
             LOG_INFO("MTC: Macro executing step: %.*s", (int)strcspn(cmdPtr, " "), cmdPtr);
             // Execute the command (as a shadow command to reuse existing logic)
             macroStepExecuting = true;
+            runningVoltRule = macroFromVoltRule;
             handleNexusCommand(macroRequest, cmdPtr, macroIsBroadcast, macro_reply_to, macro_to_phone, macroDepth);
+            if (runningVoltRule)
+                runDeferredJobs(); // a macro inside the step runs from there
+            runningVoltRule = false;
             macroStepExecuting = false;
 
             if (found_semi) {

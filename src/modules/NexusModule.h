@@ -214,7 +214,7 @@ private:
     VoltRuleProposal proposeVoltRule(uint8_t slot, uint16_t mv, uint8_t direction, uint8_t action, uint8_t channel);
     void seedHibernatingFromRtc();
     void handleHealthCommand();
-    void appendHealthWarnings(int len);
+    int appendHealthWarnings(int len);
     // /mtc MESHCORE [INFO|STATS|RELAY|ADVERT|RESET] (NexusMeshCoreCommand.cpp): the MeshCore relay and ADVERT settings.
     // mp/replyId are only needed by the commands that answer later (DESCUBRIR); the rest ignore them.
     void handleMeshCoreCommand(const char *args, char *reply, size_t replyLen, const meshtastic_MeshPacket *mp = nullptr,
@@ -969,6 +969,8 @@ public:
     meshtastic_MeshPacket macroRequest = meshtastic_MeshPacket_init_default;
     bool macroIsBroadcast = false;
     bool macroStepExecuting = false;
+    bool runningVoltRule = false;   // the command running comes from a VOLT rule, so REBOOT is ignored
+    bool macroFromVoltRule = false; // a VOLT rule started the running macro sequence
     int macroDepth = 0;
     bool macro_to_phone = false;
 
@@ -1305,6 +1307,7 @@ private:
     bool pendingLoRaConfig = false;
     meshtastic_Config pendingConfig;
     meshtastic_Config_LoRaConfig &stageLoRaConfig();
+    meshtastic_Config_LoRaConfig *waitingLoRaConfig(); // the staged change, or nullptr when none waits
 
     // Multi-part paging system
     char paging_buf[2048] = {0};

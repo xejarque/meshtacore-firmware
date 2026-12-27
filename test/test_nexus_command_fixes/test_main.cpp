@@ -524,6 +524,65 @@ void test_a_radio_command_keeps_the_lora_change_still_waiting()
     radioType = previous;
 }
 
+// The waiting change is a full copy of the LoRa config: a setting applied at once must reach it too.
+void test_a_setting_changed_at_once_survives_the_lora_change_still_waiting()
+{
+    const LoRaRadioType previous = radioType;
+    const meshtastic_Config_LoRaConfig before = config.lora;
+    radioType = SX1262_RADIO;
+    module->dropStagedLoRa();
+    assertReplyHas("LoRa accepted", module->run("LORA 9 125 6 869.5"));
+    module->run("TXPOWER 10");
+    module->run("TX OFF");
+    module->run("OKTOMQTT ON");
+    module->run("IGNOREMQTT ON");
+
+    const meshtastic_Config_LoRaConfig *staged = module->stagedLoRa();
+    TEST_ASSERT_NOT_NULL(staged);
+    TEST_ASSERT_EQUAL_INT(10, staged->tx_power);
+    TEST_ASSERT_FALSE(staged->tx_enabled);
+    TEST_ASSERT_TRUE(staged->config_ok_to_mqtt);
+    TEST_ASSERT_TRUE(staged->ignore_mqtt);
+    TEST_ASSERT_EQUAL_UINT32(9, staged->spread_factor);
+
+    module->dropStagedLoRa();
+    config.lora = before;
+    radioType = previous;
+}
+
+// A rule's REBOOT repeats after every boot, so it is refused however the command reaches it.
+void test_a_volt_rule_cannot_reboot_through_redirect_or_a_macro()
+{
+    module->runVoltCommand("R CH 0 REBOOT");
+    assertReplyHas("REBOOT ignored", module->lastReply());
+
+    module->run("MACRO SET boom REBOOT");
+    module->runVoltCommand("MR boom");
+    assertReplyHas("REBOOT ignored", module->lastReply());
+
+    // The same macro run by hand still reboots.
+    module->run("MR boom");
+    TEST_ASSERT_NULL(strstr(module->lastReply(), "REBOOT ignored"));
+    rebootAtMsec = 0;
+    module->run("MACRO DEL boom");
+}
+
+// A sequence macro runs its steps from later runOnce() passes, after the rule that started it has returned.
+void test_a_volt_rule_cannot_reboot_through_a_macro_sequence()
+{
+    Time::setTestMillis(900000);
+    module->run("MACRO SET boom2 FEATURES;REBOOT");
+    module->runVoltCommand("MR boom2");
+    module->runOncePass();
+    Time::setTestMillis(911000);
+    module->runOncePass();
+    assertReplyHas("REBOOT ignored", module->lastReply());
+
+    rebootAtMsec = 0;
+    module->run("MACRO DEL boom2");
+    Time::useRealClock();
+}
+
 // runOnce() reads the clock first and runs the queued commands later, so the scan starts after that reading.
 void test_a_scan_started_during_a_pass_lasts_its_minute()
 {
@@ -686,6 +745,9 @@ void setup()
     RUN_TEST(test_a_send_that_does_not_fit_in_the_queue_is_not_confirmed);
     RUN_TEST(test_a_config_backup_waits_for_run_once);
     RUN_TEST(test_a_macro_runs_from_run_once_not_inside_the_command);
+    RUN_TEST(test_a_setting_changed_at_once_survives_the_lora_change_still_waiting);
+    RUN_TEST(test_a_volt_rule_cannot_reboot_through_redirect_or_a_macro);
+    RUN_TEST(test_a_volt_rule_cannot_reboot_through_a_macro_sequence);
     RUN_TEST(test_firewall_with_a_section_answers_like_the_section);
     RUN_TEST(test_a_volt_rule_sends_before_the_node_can_go_to_sleep);
     RUN_TEST(test_a_nexus_channel_keeps_every_port_under_core_portnums_only);
