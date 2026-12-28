@@ -165,6 +165,8 @@ def bench(monkeypatch, tmp_path, case, companions=()):
 
     pub.subscribe(on_packet, "meshtastic.receive")
     try:
+        # A unix socket path is limited to about 100 bytes, so it cannot live under tmp_path.
+        # trunk-ignore(bandit/B108)
         with tempfile.TemporaryDirectory(dir="/tmp") as sock, (out / "engine.log").open(
             "w"
         ) as log:

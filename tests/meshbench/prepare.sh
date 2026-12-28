@@ -15,7 +15,8 @@ fetch sd.zip 6c82006927dfe8bf29e2b3ba19d23fe6e2a4fc70f0d9055101789d78756c425c \
 	https://nsscprodmedia.blob.core.windows.net/prod/software-and-other-downloads/softdevices/s140/s140nrf52611.zip
 mkdir -p s140-6.1.1
 unzip -jo sd.zip '*.hex' '*.txt' -d s140-6.1.1
-if [[ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]]; then
+host=$(uname -sm)
+if [[ ${host} != "Darwin arm64" ]]; then
 	echo "Only macOS arm64 is set up so far" >&2
 	exit 1
 fi
