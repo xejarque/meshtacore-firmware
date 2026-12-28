@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Adjust MeshBench's generated nRF52840 script for the Meshtacore nodes, then run Renode."""
+
+import os
+import sys
+from pathlib import Path
+
+script = Path(sys.argv[-1].removeprefix("include @"))
+api = dict(n.split("=") for n in os.environ.get("MB_API_NODES", "").split(",") if n)
+if script.name == "node.resc" and script.parent.name in api:
+    text = script.read_text()
+    if text.count("\nstart\n") != 1:
+        raise RuntimeError(f"Unexpected MeshBench script {script}")
+    skip = os.environ["MB_NO_BLUETOOTH"]
+    # VDD above the boot threshold, a second socket on the CDC for the API, and setBluetoothEnable()
+    # returning at once because the emulator cannot run the BLE SoftDevice.
+    script.write_text(
+        text.replace(
+            "\nstart\n",
+            "\nsaadc Sample 3400\n"
+            f'emulation CreateServerSocketTerminal {api[script.parent.name]} "api" false\n'
+            "connector Connect sysbus.usbd api\n"
+            f'cpu AddHook {skip} "self.PC = self.LR"\nstart\n',
+        )
+    )
+binary = os.environ["RAK_RENODE"]
+os.execv(binary, [binary, *sys.argv[1:]])
