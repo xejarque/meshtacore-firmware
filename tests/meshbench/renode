@@ -23,5 +23,18 @@ if script.name == "node.resc" and script.parent.name in api:
             f'cpu AddHook {skip} "self.PC = self.LR"\nstart\n',
         )
     )
+if script.name == "node.resc" and script.parent.name in os.environ.get(
+    "MB_COMPANIONS", ""
+).split(","):
+    text = script.read_text()
+    if text.count("\nstart\n") != 1:
+        raise RuntimeError(f"Unexpected MeshBench script {script}")
+    # The official USB companion reads the active-low user button on P0.09.
+    script.write_text(
+        text.replace(
+            "\nstart\n",
+            '\nsysbus SetHookAfterPeripheralRead gpio0 "value = value | 512" <0x10,0x13>\nstart\n',
+        )
+    )
 binary = os.environ["RAK_RENODE"]
 os.execv(binary, [binary, *sys.argv[1:]])

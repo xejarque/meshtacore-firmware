@@ -13,9 +13,15 @@ export MB_UF2=$(ls "$PWD"/.pio/build/rak4631/*.uf2) MB_ELF=$(ls "$PWD"/.pio/buil
 python -m pytest -v tests/meshbench
 ```
 
-The three cases take about 13 minutes: a node needs some 2 minutes to boot and 3 to reboot, because the emulator
+| File                  | Cases                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------ |
+| `test_node.py`        | A command is answered; a repeater setting and an admin key survive a reboot                |
+| `test_meshcore_dm.py` | Direct messages both ways with an official MeshCore companion, whichever side writes first |
+
+The five cases take about 24 minutes: a node needs some 2 minutes to boot and 3 to reboot, because the emulator
 runs slower than real time. That also makes the phone API refuse texts sent close together (the harness resends
-them), and the release image logs only warnings and errors, so boots are counted by one of those.
+them), and the release image logs only warnings and errors, so boots are counted by one of those. LoRa is half
+duplex, so the DM case waits for a quiet channel before each message.
 
 Not covered: BLE, the bootloader, LR11x0 radios, real RF, and channel keys of 16 bytes or less (the emulator
 cannot run the CryptoCell).
