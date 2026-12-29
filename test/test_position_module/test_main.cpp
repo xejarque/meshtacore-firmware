@@ -941,12 +941,15 @@ void setup()
     RUN_TEST(test_runOnce_sharingOff_skipsQuietlyAfterOneNotice);
     RUN_TEST(test_runOnce_optInAfterSkips_nextTickSendsWithReplies);
     RUN_TEST(test_runOnce_sharingOnThenOff_noticeReturnsOnce);
+#ifndef MESHTASTIC_EXCLUDE_ATAK // the fork ships without ATAK, and with it goes the TAK PLI path
     RUN_TEST(test_allocReply_takTracker_ignoresPositionRequest);
+#endif
     RUN_TEST(test_allocReply_client_answersPositionRequest);
     RUN_TEST(test_runOnce_sharingOnOnlyWhileChannelBusy_noticeStillReturns);
     RUN_TEST(test_directSendWhileSharing_reArmsNotice);
     RUN_TEST(test_runOnce_routerRefusal_retriesEveryTick);
     RUN_TEST(test_trySmartBroadcast_sharingOff_isQuiet);
+#ifndef MESHTASTIC_EXCLUDE_ATAK // the fork ships without ATAK, and with it goes the TAK PLI path
     RUN_TEST(test_takTrackerPli_fullPrecisionPrivateChannel_sendsExactFix);
     RUN_TEST(test_takTrackerPli_belowFullPrecision_sendsNothing);
     RUN_TEST(test_takTrackerPli_publicChannel_sendsNothing);
@@ -954,6 +957,7 @@ void setup()
     RUN_TEST(test_takTrackerPli_sendOnCoarserChannel_sendsNothing);
     RUN_TEST(test_takTrackerPli_belowFullPrecision_phoneStillGetsPosition);
     RUN_TEST(test_takTrackerPli_refusalStillArmsPowerSavingSleep);
+#endif
     exit(UNITY_END());
 }
 

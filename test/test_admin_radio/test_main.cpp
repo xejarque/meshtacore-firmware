@@ -2277,7 +2277,9 @@ static void test_set_channel_forgets_every_channel_proof()
     sf.replaying(PEER, 1);
     sendSetChannel(makeChannel(1, meshtastic_Channel_Role_SECONDARY, "team", CUSTOM_KEY, sizeof(CUSTOM_KEY)));
     storeForwardModule = savedSf;
+#if !MESHTASTIC_EXCLUDE_STOREFORWARD // AdminModule stops replays only where Store & Forward is built
     TEST_ASSERT_FALSE_MESSAGE(sf.isReplaying(), "a replay must not outlive the channels its request proved");
+#endif
     TEST_ASSERT_FALSE_MESSAGE(nodeInfoLiteChannelProven(nodeDB->getMeshNode(PEER)), "a channel change must clear proofs");
     TEST_ASSERT_EQUAL_INT_MESSAGE(SEGMENT_CHANNELS | SEGMENT_NODEDATABASE, testAdmin->savedSegments(),
                                   "the cleared proofs must be saved with the channels");
