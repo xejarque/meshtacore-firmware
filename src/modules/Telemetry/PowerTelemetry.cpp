@@ -114,9 +114,9 @@ int32_t PowerTelemetryModule::runOnce()
             if (transmitHistory)
                 transmitHistory->setLastSentToMesh(TX_HISTORY_KEY_POWER_TELEMETRY);
         } else if (((lastSentToPhone == 0) || !Throttle::isWithinTimespanMs(lastSentToPhone, sendToPhoneIntervalMs)) &&
-                   (service->isToPhoneQueueEmpty())) {
+                   (service->hasToPhoneRoomForTelemetry())) {
             // Just send to phone when it's not our time to send to mesh yet
-            // Only send while queue is empty (phone assumed connected)
+            // Only while the to-phone queue has room (a client is draining it)
             sendTelemetry(NODENUM_BROADCAST, true);
             lastSentToPhone = Time::skipZero(Time::getMillis());
         }
@@ -203,6 +203,11 @@ void PowerTelemetryModule::drawFrame(OLEDDisplay *display, OLEDDisplayUiState *s
 bool PowerTelemetryModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *t)
 {
     if (t->which_variant == meshtastic_Telemetry_power_metrics_tag) {
+        // A request sets the variant with no fields: it is not a reading, so it must not replace the stored measurement.
+        // ProtobufModule zeroes the struct before decoding, so an empty one compares equal to init_zero.
+        static const meshtastic_PowerMetrics empty = meshtastic_PowerMetrics_init_zero;
+        if (memcmp(&t->variant.power_metrics, &empty, sizeof(empty)) == 0)
+            return false;
 #if defined(DEBUG_PORT) && !defined(DEBUG_MUTE)
         const char *sender = getSenderShortName(mp);
 
@@ -246,7 +251,8 @@ bool PowerTelemetryModule::getPowerTelemetry(meshtastic_Telemetry *m)
 }
 
 // Nexus: External helper for Shadow CLI
-bool getNexusPowerTelemetry(meshtastic_Telemetry *m) {
+bool getNexusPowerTelemetry(meshtastic_Telemetry *m)
+{
     if (PowerTelemetryModule::instance) {
         return PowerTelemetryModule::instance->getPowerTelemetry(m);
     }

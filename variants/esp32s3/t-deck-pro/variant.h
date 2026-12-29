@@ -39,6 +39,8 @@ void tDeckProToggleBacklights();
 #define PIN_GPS_PPS 1
 
 #define BUTTON_PIN 0
+// Keep BOOT pulled up in deep sleep: it is the only wake source
+#define BUTTON_NEED_PULLUP
 
 // vibration: V1.0's motor, or V1.1's DRV2605 enable; tDeckProSetVibration() drives either, and sleep turns it off
 #define PIN_VIBRATION 2
@@ -58,8 +60,8 @@ void tDeckProToggleBacklights();
 
 // TCA8418 keyboard
 #define KB_BL_PIN 42
+#define KB_INT 15 // TCA8418 INT: low while key events are queued; wakes the keyboard thread and light sleep
 #ifdef MESHTASTIC_INCLUDE_INKHUD
-#define KB_INT 15
 #define WAKE_ON_TOUCH
 #define SCREEN_TOUCH_INT CST328_PIN_INT
 #endif

@@ -750,7 +750,7 @@ static bool setOwnerNames(const char *shortName, const char *longName)
         sanitizeUtf8(owner.short_name, sizeof(owner.short_name)); // a cut character would make the protobuf fail to encode
     }
     snprintf(owner.long_name, sizeof(owner.long_name), "%s", longName);
-    clampLongName(owner.long_name);
+    clampLongName(owner.long_name, sizeof(owner.long_name));
     if (service)
         service->reloadOwner();
     return nodeDB->saveToDisk(SEGMENT_DEVICESTATE | SEGMENT_NODEDATABASE);

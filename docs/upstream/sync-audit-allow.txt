@@ -5,3 +5,19 @@
 #   line   | <path glob> | <substring> | <reason>   a fork line that is gone (- = any)
 #   upline | <path glob> | <substring> | <reason>   an upstream line the fork replaces
 #   test   | -           | <substring> | <reason>   a test case that is gone
+line   | src/mesh/RadioInterface.cpp | - | baseRelaysFavoriteEarly() now takes upstream's infrastructure-role exclusion
+line   | test/state-manifest.tsv | test_position_module | merged with upstream's row (warm.dat)
+line   | version.properties | build = 304 | 2.8.401
+upline | version.properties | build = 4 | 2.8.401
+upline | protobufs | Subproject commit | the submodule pointer is at upstream's commit; the audit reads it as text
+upline | src/mesh/MeshService.cpp | numUsed | the phone queue is a byte budget, not slots
+upline | src/mesh/NodeDB.h | CHANNEL_PROVEN_SHIFT 24 | bit 24 is IS_MESHCORE in saved node databases
+upline | src/mesh/RadioLibInterface.cpp | bool headerOmitsCrc; | declared with its default, FSK/FLRC and transparent mode skip the check
+upline | test/state-manifest.tsv | - | rows kept with config.proto.bak added
+upline | test/test_phone_telemetry_gate/test_main.cpp | - | slot-based small-queue case rewritten for the byte budget
+upline | test/test_radiolib_drivers/lr20x0_interface_tests.h | startReceive | the fork's shim already exposes it, on LR2021Radio
+test   | - | test_small_queue_keeps_last_slot_for_mesh_traffic | replaced by test_nearly_full_queue_takes_no_reading
+test   | - | test_encrypted_packet_is_not_classified_by_portnum | the fork rewrote test_tophone_queue for the byte budget before this sync
+test   | - | test_low_priority_packet_still_dropped_when_full | likewise
+test   | - | test_routing_response_admitted_when_queue_full | likewise
+test   | - | test_text_evicts_oldest_when_full | likewise

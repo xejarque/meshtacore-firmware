@@ -267,6 +267,14 @@ meshtastic_MeshPacket *PositionModule::allocPositionPacket(uint32_t atPrecision)
 
 meshtastic_MeshPacket *PositionModule::allocReply()
 {
+#ifndef MESHTASTIC_EXCLUDE_ATAK
+    // A TAK tracker would answer with a TAK PLI, which the Meshtastic clients that send position requests drop.
+    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER) {
+        LOG_DEBUG("Skip Position reply: TAK tracker");
+        ignoreRequest = true; // no reply and no NAK, as for the throttle below
+        return nullptr;
+    }
+#endif
     if (config.device.role != meshtastic_Config_DeviceConfig_Role_LOST_AND_FOUND && lastSentReply &&
         Throttle::isWithinTimespanMs(lastSentReply, 3 * 60 * 1000)) {
         LOG_DEBUG("Skip Position reply: sent one <3min ago");
@@ -359,6 +367,7 @@ bool PositionModule::sendOurPosition()
     // If we changed channels, ask everyone else for their latest info
     uint8_t positionChannel;
     if (findPositionChannel(positionChannel)) {
+        sharingOffAnnounced = false; // callers that bypass the runOnce() gate (AdminModule) must re-arm the off notice too
         LOG_INFO("Send pos@%x:6 to mesh (wantReplies=%d)", localPosition.timestamp, requestReplies);
         if (!sendOurPosition(NODENUM_BROADCAST, requestReplies, positionChannel))
             return false;
@@ -403,6 +412,15 @@ bool PositionModule::sendOurPosition(NodeNum dest, bool wantReplies, uint8_t cha
     // Set the class precision value for this particular packet.
     precision = getPositionPrecisionForChannel(channel);
 
+#ifndef MESHTASTIC_EXCLUDE_ATAK
+    // A PLI can't say its fix is coarse, so a TAK Tracker sends one only at full precision (never on a public key)
+    if (config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER && precision < 32) {
+        if (!sleepOnNextExecution) // keep an armed sleep's deadline: refusals can repeat faster than it
+            armTrackerSleep();     // nothing to send until the channel changes, so a power-saving tracker still sleeps
+        return false;
+    }
+#endif
+
     meshtastic_MeshPacket *p = allocPositionPacket(precision);
     if (p == nullptr) {
         LOG_DEBUG("allocPositionPacket returned a nullptr");
@@ -428,25 +446,29 @@ bool PositionModule::sendOurPosition(NodeNum dest, bool wantReplies, uint8_t cha
         return false;
     }
 
-    if (IS_ONE_OF(config.device.role, meshtastic_Config_DeviceConfig_Role_TRACKER,
-                  meshtastic_Config_DeviceConfig_Role_TAK_TRACKER) &&
-        config.power.is_power_saving) {
-        meshtastic_ClientNotification *notification = clientNotificationPool.allocZeroed();
-        if (notification) {
-            notification->level = meshtastic_LogRecord_Level_INFO;
-            notification->type = meshtastic_ClientNotification_NotificationType_POSITION_SENT_SLEEPING;
-            notification->time = getValidTime(RTCQualityFromNet);
-            sprintf(notification->message, "Sending position and sleeping for %us interval in a moment",
-                    Default::getConfiguredOrDefaultMs(config.position.position_broadcast_secs, default_broadcast_interval_secs) /
-                        1000U);
-            service->sendClientNotification(notification);
-        }
-        sleepOnNextExecution = true;
-        LOG_DEBUG("Start next execution in 5s, then sleep");
-        setIntervalFromNow(FIVE_SECONDS_MS);
-    }
-
+    armTrackerSleep();
     return true;
+}
+
+void PositionModule::armTrackerSleep()
+{
+    if (!IS_ONE_OF(config.device.role, meshtastic_Config_DeviceConfig_Role_TRACKER,
+                   meshtastic_Config_DeviceConfig_Role_TAK_TRACKER) ||
+        !config.power.is_power_saving)
+        return;
+    meshtastic_ClientNotification *notification = clientNotificationPool.allocZeroed();
+    if (notification) {
+        notification->level = meshtastic_LogRecord_Level_INFO;
+        notification->type = meshtastic_ClientNotification_NotificationType_POSITION_SENT_SLEEPING;
+        notification->time = getValidTime(RTCQualityFromNet);
+        sprintf(notification->message, "Sleeping for %us in a moment",
+                Default::getConfiguredOrDefaultMs(config.position.position_broadcast_secs, default_broadcast_interval_secs) /
+                    1000U);
+        service->sendClientNotification(notification);
+    }
+    sleepOnNextExecution = true;
+    LOG_DEBUG("Start next execution in 5s, then sleep");
+    setIntervalFromNow(FIVE_SECONDS_MS);
 }
 
 #define RUNONCE_INTERVAL 5000;
@@ -547,6 +569,7 @@ int32_t PositionModule::runOnce()
     uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(
         config.position.position_broadcast_secs, default_broadcast_interval_secs, numOnlineNodes, TrafficType::POSITION);
     uint32_t msSinceLastSend = now - lastGpsSend;
+    positionSharingEnabled(false); // keeps the off-notice latch current on ticks the channel-util check below cuts short
     // Only send packets if the channel util. is less than 25% utilized or we're a tracker with less than 40% utilized.
     if (!airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_TRACKER &&
                                          config.device.role != meshtastic_Config_DeviceConfig_Role_TAK_TRACKER)) {
@@ -570,7 +593,8 @@ int32_t PositionModule::runOnce()
         effectiveBroadcastIntervalMs(intervalMs, stationary, (uint32_t)default_position_stationary_broadcast_secs * 1000UL);
 
     if (lastGpsSend == 0 || msSinceLastSend >= effectiveIntervalMs) {
-        if (nodeDB->hasValidPosition(node) && sendOurPosition()) {
+        // A policy skip leaves lastGpsSend alone: it does not advance the cadence, so a send already due goes on opt-in
+        if (nodeDB->hasValidPosition(node) && positionSharingEnabled(true) && sendOurPosition()) {
             lastGpsSend = now;
 
             meshtastic_PositionLite selfPos;
@@ -674,8 +698,25 @@ struct SmartPosition PositionModule::getDistanceTraveledSinceLastSend(meshtastic
                          .hasTraveledOverThreshold = distanceTraveled >= distanceTravelThreshold};
 }
 
+bool PositionModule::positionSharingEnabled(bool announceOff)
+{
+    uint8_t channel;
+    if (findPositionChannel(channel)) {
+        sharingOffAnnounced = false;
+        return true;
+    }
+    if (announceOff && !sharingOffAnnounced) {
+        LOG_INFO("Position broadcasts off: no channel shares position");
+        sharingOffAnnounced = true;
+    }
+    return false;
+}
+
 void PositionModule::trySmartBroadcast(const meshtastic_PositionLite &selfPos, uint32_t nowMs)
 {
+    if (!positionSharingEnabled(false))
+        return; // quiet: runOnce() announces the policy skip
+
     auto smartPosition = getDistanceTraveledSinceLastSend(selfPos);
     if (!smartPosition.hasTraveledOverThreshold)
         return;
