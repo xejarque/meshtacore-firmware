@@ -269,7 +269,7 @@ def check_budgets(new_sizes, budgets, fail_on_missing=False):
     return violations, rows
 
 
-def budget_markdown(rows):
+def budget_markdown(rows, source="bin/ram_budgets.json"):
     """Render budget usage as a markdown section for the PR comment."""
     if not rows:
         return ""
@@ -289,7 +289,7 @@ def budget_markdown(rows):
         lines.append(f"| `{env}` | {label} | {value:,} | {budget:,} | {status} |")
     lines.append("")
     lines.append(
-        "*Budgets live in `bin/ram_budgets.json` and are raised deliberately in "
+        f"*Budgets live in `{source}` and are raised deliberately in "
         "the PR that needs the headroom - never automatically.*"
     )
     lines.append("")
@@ -358,7 +358,7 @@ def main():
         violations, rows = check_budgets(
             new_sizes, budgets, fail_on_missing=args.enforce_budgets
         )
-        budget_md = budget_markdown(rows)
+        budget_md = budget_markdown(rows, args.budgets)
         if budget_md:
             md += "\n" + budget_md
 
@@ -372,8 +372,9 @@ def main():
             "\nOn nRF52840 the heap arena is the linker gap after .bss, so every\n"
             "byte of static RAM growth shrinks the usable heap 1:1. Budgets are\n"
             "raised deliberately, never automatically: if this growth is intended\n"
-            "and reviewed, raise the env's limit in bin/ram_budgets.json in this\n"
-            "same PR and justify the increase in the PR description.",
+            f"and reviewed, raise the env's limit in {args.budgets}\n"
+            "(the main matrix uses bin/ram_budgets.json) in this same PR and\n"
+            "justify the increase in the PR description.",
             file=sys.stderr,
         )
         sys.exit(1)
