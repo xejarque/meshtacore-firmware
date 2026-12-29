@@ -211,7 +211,7 @@ int32_t AirQualityTelemetryModule::runOnce()
             airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_SENSOR) &&
             airTime->isTxAllowedAirUtil();
 
-        bool phoneAllowed = service->isToPhoneQueueEmpty();
+        bool phoneAllowed = service->hasToPhoneRoomForTelemetry();
 
         // Wake up the sensor in either one of these conditions:
         // - We can publish the data on the mesh shortly
@@ -421,6 +421,11 @@ void AirQualityTelemetryModule::drawFrame(OLEDDisplay *display, OLEDDisplayUiSta
 bool AirQualityTelemetryModule::handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *t)
 {
     if (t->which_variant == meshtastic_Telemetry_air_quality_metrics_tag) {
+        // A request sets the variant with no fields: it is not a reading, so it must not replace the stored measurement.
+        // ProtobufModule zeroes the struct before decoding, so an empty one compares equal to init_zero.
+        static const meshtastic_AirQualityMetrics empty = meshtastic_AirQualityMetrics_init_zero;
+        if (memcmp(&t->variant.air_quality_metrics, &empty, sizeof(empty)) == 0)
+            return false;
 #if defined(DEBUG_PORT) && !defined(DEBUG_MUTE)
         const char *sender = getSenderShortName(mp);
 

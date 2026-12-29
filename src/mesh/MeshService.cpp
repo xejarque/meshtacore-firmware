@@ -731,6 +731,12 @@ bool MeshService::isToPhoneQueueEmpty()
     return toPhoneQueue.isEmpty();
 }
 
+bool MeshService::hasToPhoneRoomForTelemetry()
+{
+    // MESHTACORE: the queue is a byte budget, not slots, so its last quarter stays for mesh traffic instead of a last slot
+    return toPhoneQueue.count() < TOPHONE_TELEMETRY_MAX_QUEUED && !isToPhoneQueueNearlyFull();
+}
+
 uint32_t MeshService::GetTimeSinceMeshPacket(const meshtastic_MeshPacket *mp)
 {
     // rx_time may be an uptime-seconds placeholder while has_rx_time is false - don't age it as

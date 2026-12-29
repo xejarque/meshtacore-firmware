@@ -242,9 +242,14 @@ bool FloodingRouter::favoriteMayHaveMissedBroadcast(const meshtastic_MeshPacket 
 #endif
 
     const NodeNum self = nodeDB->getNodeNum();
+    const uint8_t ourRelayByte = nodeDB->getLastByteOfNodeNum(self);
     for (size_t i = 0; i < nodeDB->getNumMeshNodes(); i++) {
         const meshtastic_NodeInfoLite *node = nodeDB->getMeshNodeByIndex(i);
-        if (!node || node->num == self || !nodeInfoLiteIsFavorite(node) || !node->has_hops_away || node->hops_away != 0)
+        // Skip infrastructure roles (favorited for Zero-Cost Hops) and MQTT-heard nodes.
+        if (!node || node->num == self || !nodeInfoLiteIsFavorite(node) || nodeInfoLiteViaMqtt(node) || !node->has_hops_away ||
+            node->hops_away != 0 ||
+            IS_ONE_OF(node->role, meshtastic_Config_DeviceConfig_Role_ROUTER, meshtastic_Config_DeviceConfig_Role_ROUTER_LATE,
+                      meshtastic_Config_DeviceConfig_Role_CLIENT_BASE))
             continue;
         // MESHTACORE: a favorite not heard lately may have moved away; counting it would keep the base filling in forever.
         if (sinceLastSeen(node) >= NEXTHOP_NEIGHBOR_FRESH_SECS)
@@ -252,9 +257,10 @@ bool FloodingRouter::favoriteMayHaveMissedBroadcast(const meshtastic_MeshPacket 
 
         const uint8_t relayer = nodeDB->getLastByteOfNodeNum(node->num);
         NodeNum resolved = 0;
-        // A colliding relay byte can't prove this favorite has the packet, so it counts as missed
+        // Guard ourRelayByte: resolveLastByte skips self, while PacketHistory records our own queued relay byte.
+        const bool heardRelay = p->relay_node == relayer || (relayer != ourRelayByte && wasRelayer(relayer, p->id, getFrom(p)));
         const bool favoriteRelayed =
-            p->relay_node == relayer && nodeDB->resolveUniqueLastByte(relayer, false, &resolved) && resolved == node->num;
+            heardRelay && nodeDB->resolveUniqueLastByte(relayer, false, &resolved) && resolved == node->num;
         if (!favoriteRelayed)
             return true;
     }
@@ -269,14 +275,6 @@ bool FloodingRouter::isRebroadcaster()
 
 void FloodingRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtastic_Routing *c)
 {
-    bool isAckorReply = (p->which_payload_variant == meshtastic_MeshPacket_decoded_tag) &&
-                        (p->decoded.request_id != 0 || p->decoded.reply_id != 0);
-    if (isAckorReply && !isToUs(p) && !isBroadcast(p->to)) {
-        // do not flood direct message that is ACKed or replied to
-        LOG_DEBUG("Rxd an ACK/reply not for me, cancel rebroadcast");
-        Router::cancelSending(p->to, p->decoded.request_id); // cancel rebroadcast for this DM
-    }
-
     perhapsRebroadcast(p);
 
     // handle the packet as normal

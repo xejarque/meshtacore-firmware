@@ -733,10 +733,13 @@ template <typename T> int16_t LR20x0Interface<T>::trySetStandby()
     // here, before its delay is up, and the standby below would cut it off with its payload still in the radio
     checkNotificationExcept(TRANSMIT_DELAY_COMPLETED);
 
+    const bool wasReceiving = isReceiving || rxArmedContinuous;
     int16_t err = lora.standby();
 
     if (err != RADIOLIB_ERR_NONE) {
         LOG_DEBUG_RADIO("LR20x0 standby failed, err %d", err);
+    } else if (wasReceiving) {
+        discardUnreadRxFrame(); // standby cut off a frame part-way: its bytes would prefix the next one
     }
 
     isReceiving = false; // If we were receiving, not any more
@@ -951,7 +954,7 @@ template <typename T> void LR20x0Interface<T>::discardStaleTxBytes()
     // RadioLib's TX staging appends to the TX FIFO and never empties it, so bytes a cut-short TX left there would go out
     // ahead of this packet, at this packet's length, and push every later packet out of line by the same amount.
     uint16_t level = 0;
-    const bool levelRead = readTxFifoLevel(level);
+    const bool levelRead = readFifoLevel(RADIOLIB_LR2021_CMD_GET_TX_FIFO_LEVEL, level);
     if (level)
         LOG_WARN("LR20x0 TX FIFO held %u bytes from an earlier TX, cleared", (unsigned)level);
     if (!levelRead || level)
@@ -1008,7 +1011,7 @@ template <typename T> float LR20x0Interface<T>::readFrequencyError()
 
 template <typename T> bool LR20x0Interface<T>::readLoRaPacketStatus(uint8_t (&status)[LR2021_LORA_PACKET_STATUS_LEN])
 {
-    // As readTxFifoLevel(): the command, then the reply in a second transfer with no command in front.
+    // As readFifoLevel(): the command, then the reply in a second transfer with no command in front.
     if (module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_GET_LORA_PACKET_STATUS, NULL, 0, true, false) != RADIOLIB_ERR_NONE)
         return false;
     const Module::BitWidth_t width = module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD];
@@ -1018,12 +1021,19 @@ template <typename T> bool LR20x0Interface<T>::readLoRaPacketStatus(uint8_t (&st
     return res == RADIOLIB_ERR_NONE;
 }
 
-template <typename T> bool LR20x0Interface<T>::readTxFifoLevel(uint16_t &level)
+template <typename T> bool LR20x0Interface<T>::rxFifoHoldsFrame(size_t len)
 {
-    // RadioLib's getTxFifoLevel() is private, so read it as RadioLib does: the command, then the reply in a second transfer
+    // The chip can latch RX_DONE, with a valid header and the frame's length in its packet status, over an empty FIFO
+    uint16_t level = 0;
+    return !readFifoLevel(RADIOLIB_LR2021_CMD_GET_RX_FIFO_LEVEL, level) || level >= len;
+}
+
+template <typename T> bool LR20x0Interface<T>::readFifoLevel(uint16_t cmd, uint16_t &level)
+{
+    // RadioLib's FIFO level getters are private, so read as RadioLib does: the command, then the reply in a second transfer
     // with no command in front. The width swap is safe for the reason readChipMode() gives.
     uint8_t buff[2] = {0};
-    if (module.SPIwriteStream((uint16_t)RADIOLIB_LR2021_CMD_GET_TX_FIFO_LEVEL, NULL, 0, true, false) != RADIOLIB_ERR_NONE)
+    if (module.SPIwriteStream(cmd, NULL, 0, true, false) != RADIOLIB_ERR_NONE)
         return false;
     const Module::BitWidth_t width = module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD];
     module.spiConfig.widths[RADIOLIB_MODULE_SPI_WIDTH_CMD] = Module::BITS_0;
