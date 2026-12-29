@@ -251,7 +251,8 @@ bool PowerTelemetryModule::getPowerTelemetry(meshtastic_Telemetry *m)
 }
 
 // Nexus: External helper for Shadow CLI
-bool getNexusPowerTelemetry(meshtastic_Telemetry *m) {
+bool getNexusPowerTelemetry(meshtastic_Telemetry *m)
+{
     if (PowerTelemetryModule::instance) {
         return PowerTelemetryModule::instance->getPowerTelemetry(m);
     }
