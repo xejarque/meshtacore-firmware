@@ -70,7 +70,7 @@ Full list: [docs/mtc-commands.md](docs/mtc-commands.md).
 
 - **Hybrid sync word RX**: register `0x14B4` receives Meshtastic (`0x2B`) and MeshCore (`0x12`) on one SX126x. TX still uses each protocol's own sync word, so both meshes hear a native frame.
 - **Meshtastic first**: a frame that parses as MeshCore is first trial-decrypted with our channels. Only if that fails is it handled as MeshCore, so Meshtastic traffic is never sacrificed for the bridge.
-- **LR11x0 and LR2021**: they alternate between both sync words during the preamble, for SF5 to SF8 with a 16 symbol preamble. Other profiles fall back to `0x1B`, which keeps Meshtastic whole but only hears MeshCore frames that arrive weak. `/mtc MESHCORE HYBRID MC` puts MeshCore first instead. The alternating mode has no recorded test on a board yet.
+- **LR11x0 and LR2021**: they alternate between both sync words during the preamble, for SF5 to SF8 with a 16 symbol preamble. Other profiles fall back to `0x1B`, which keeps Meshtastic whole but only hears MeshCore frames that arrive weak. `/mtc MESHCORE HYBRID MC` puts MeshCore first instead. It was last tested on a T1000-E next to the sender in 2.8.401 ([docs/board-test.md](docs/board-test.md)); LR2021 has no recorded test on a board.
 - **Not on SX127x or SX128x**: those boards run Meshtastic only.
 
 ### MeshCore repeater
