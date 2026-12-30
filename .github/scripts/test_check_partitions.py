@@ -74,6 +74,20 @@ class Tables(Fixture):
     def test_swapped_framework_table_is_reported(self):
         self.assertIn("board", self.tables(head_name="default_8MB.csv"))
 
+    def test_table_added_over_the_board_default_is_reported(self):
+        self.tables()
+        base = [["env:board", [[cp.PARTITIONS, "table.csv"]]], ["env:plain", []]]
+        head = [base[0], ["env:plain", [[cp.PARTITIONS, "table.csv"]]]]
+        self.write("base.json", json.dumps(base))
+        self.write("head.json", json.dumps(head))
+        changed = cp.compare_tables(
+            self.root / "base",
+            self.root / "base.json",
+            self.root / "head",
+            self.root / "head.json",
+        )
+        self.assertEqual(list(changed), ["plain"])
+
     def test_nothing_in_common_fails(self):
         self.assertIn("", self.tables(env="renamed"))
 

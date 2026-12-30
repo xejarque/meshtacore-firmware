@@ -110,6 +110,16 @@ bool writeUint32File(const char *path, uint32_t value)
     }
     return true;
 }
+
+#ifdef USERPREFS_FORCE_CLEAN_INSTALL
+// Stamped with the build epoch: one wipe per build, so a rebooting node is not wiped again.
+constexpr const char *cleanInstallStampFile = "/clean_install.stamp";
+#ifdef BUILD_EPOCH
+constexpr uint32_t cleanInstallEpoch = (uint32_t)BUILD_EPOCH;
+#else
+constexpr uint32_t cleanInstallEpoch = 1;
+#endif
+#endif
 } // namespace
 #endif
 
@@ -1245,26 +1255,19 @@ bool NodeDB::applyRequestedCleanInstall()
 #elif !defined(FSCom)
     return false;
 #else
-    // Stamped with the build epoch: one wipe per build, so a rebooting node is not wiped again.
-    static constexpr const char *stampFile = "/clean_install.stamp";
-#ifdef BUILD_EPOCH
-    const uint32_t epoch = (uint32_t)BUILD_EPOCH;
-#else
-    const uint32_t epoch = 1;
-#endif
     uint32_t stamp = 0;
-    auto in = FSCom.open(stampFile, FILE_O_READ);
+    auto in = FSCom.open(cleanInstallStampFile, FILE_O_READ);
     if (in) {
         in.read((uint8_t *)&stamp, sizeof(stamp));
         in.close();
     }
-    if (stamp == epoch)
+    if (stamp == cleanInstallEpoch)
         return false;
 
     // Stamp first: if the stamp cannot be stored, wiping would repeat on every reboot (a brown-out loop would erase the
     // node each time). An interrupted wipe is harmless, the next boot finds a missing config and installs defaults.
-    if (!writeUint32File(stampFile, epoch)) {
-        LOG_ERROR("Clean install skipped: cannot store %s", stampFile);
+    if (!writeUint32File(cleanInstallStampFile, cleanInstallEpoch)) {
+        LOG_ERROR("Clean install skipped: cannot store %s", cleanInstallStampFile);
         return false;
     }
 
@@ -1279,8 +1282,8 @@ bool NodeDB::applyRequestedCleanInstall()
         return false;
     }
     LOG_WARN("Internal filesystem reformatted");
-    if (!writeUint32File(stampFile, epoch))
-        LOG_ERROR("Cannot store %s after the format, the wipe may repeat on the next boot", stampFile);
+    if (!writeUint32File(cleanInstallStampFile, cleanInstallEpoch))
+        LOG_ERROR("Cannot store %s after the format, the wipe may repeat on the next boot", cleanInstallStampFile);
 #endif
 #if HAS_NEXUS
     // factoryReset() re-applies the rescue copy, so drop it first or the previous settings come back.
@@ -4129,6 +4132,12 @@ bool NodeDB::formatAndResave()
         eventProfileStorageUnavailable = !hasEventProfileStorageSpace(fsTotalBytes(), fsUsedBytes());
         spiLock->unlock();
     }
+#endif
+
+#if defined(USERPREFS_FORCE_CLEAN_INSTALL) && defined(FSCom)
+    // The format took the stamp too: without it the next boot would wipe the settings saved below
+    if (formatted && !writeUint32File(cleanInstallStampFile, cleanInstallEpoch))
+        LOG_ERROR("Cannot store %s after the format, the next boot may wipe the settings", cleanInstallStampFile);
 #endif
 
     // The format took every segment, not just the ones asked for, so all of them must land again.
