@@ -52,6 +52,7 @@
 #include "mesh/Router.h"
 #include "mesh/SinglePortModule.h"
 #include "mesh/TransmitHistory.h"
+#include "modules/NexusModule.h"
 #include "modules/NodeInfoModule.h"
 #include "modules/RoutingModule.h"
 #include "mqtt/MQTT.h"
@@ -428,6 +429,7 @@ static AirTime *c14SavedAirTime = nullptr;
 
 void tearDown(void)
 {
+    meshtastic::nexusModule = nullptr;
     delete mockNodeDB;
     mockNodeDB = nullptr;
     nodeDB = nullptr;
@@ -2669,6 +2671,77 @@ void test_C31_signature_mismatch_on_a_zero_hash_channel_is_not_uplinked_as_pki(v
     TEST_ASSERT_EQUAL_MESSAGE(0, pipelineMqtt->queueSize(), "a signature mismatch must not be uplinked as a PKI DM");
 }
 
+// C32-C34 hold the Meshtacore firewall on the two answers the gate gives without ever dispatching the packet.
+static meshtastic::NexusModule &useFirewall()
+{
+    static meshtastic::NexusModule nexus;
+    nexus.drop_position = false;
+    nexus.skip_skip_handle = false;
+    nexus.nexus_ignore_count = 0;
+    nexus.setNexusFeaturesHex(0);
+    meshtastic::nexusModule = &nexus;
+    return nexus;
+}
+
+// C32: a signature mismatch is relayed as opaque traffic, which only meets the private rules. A decoded-packet rule
+// (here: drop positions) must still stop it; skip_skip_handle lets it through as it does everywhere else.
+void test_C32_signature_mismatch_the_firewall_drops_is_not_relayed(void)
+{
+    setPolicy(meshtastic_Config_SecurityConfig_PacketSignaturePolicy_PACKET_SIGNATURE_POLICY_COMPATIBLE);
+    storePlantedKey(REMOTE_NODE);
+    meshtastic_MeshPacket wire = makeSignedWirePacket(REMOTE_NODE, REMOTE_NODE + 1, 0xC3200032);
+    meshtastic::NexusModule &firewall = useFirewall();
+    firewall.drop_position = true;
+
+    TEST_ASSERT_EQUAL(static_cast<int>(RoutingAuthVerdict::REJECT), gateVerdict(wire));
+    runPipelineIngress(wire);
+    TEST_ASSERT_EQUAL_UINT32(0, pipelineRadio->sendCalls);
+
+    firewall.skip_skip_handle = true;
+    TEST_ASSERT_EQUAL(static_cast<int>(RoutingAuthVerdict::SIGNATURE_MISMATCH_RELAY_ONLY), gateVerdict(wire));
+}
+
+// C33: an ignored sender whose PKI DM we cannot read gets no PKI_UNKNOWN_PUBKEY back, which would reveal this node.
+void test_C33_firewalled_sender_is_not_answered(void)
+{
+    uint8_t localPub[32], localPriv[32];
+    crypto->generateKeyPair(localPub, localPriv);
+    crypto->setDHPrivateKey(localPriv);
+    mockNodeDB->addNode(LOCAL_NODE);
+    mockNodeDB->setPublicKey(LOCAL_NODE, localPub);
+    mockNodeDB->addNode(REMOTE_NODE);
+
+    meshtastic_MeshPacket dm = meshtastic_MeshPacket_init_zero;
+    dm.from = REMOTE_NODE;
+    dm.to = LOCAL_NODE;
+    dm.id = 0xC3300033;
+    dm.want_ack = true;
+    dm.hop_start = 3;
+    dm.hop_limit = 3;
+    dm.which_payload_variant = meshtastic_MeshPacket_encrypted_tag;
+    dm.encrypted.size = 40;
+    memset(dm.encrypted.bytes, 0x5A, dm.encrypted.size);
+    meshtastic::NexusModule &firewall = useFirewall();
+    firewall.nexus_ignore_list[0] = REMOTE_NODE;
+    firewall.nexus_ignore_count = 1;
+
+    runPipelineIngress(dm);
+    TEST_ASSERT_EQUAL_UINT32(0, pipelineRouting->ackCalls);
+}
+
+// C34: FORWARD_OPAQUE_TO_PHONE hands the client foreign traffic, never a frame whose signature failed.
+void test_C34_signature_mismatch_is_not_forwarded_to_the_phone(void)
+{
+    setPolicy(meshtastic_Config_SecurityConfig_PacketSignaturePolicy_PACKET_SIGNATURE_POLICY_COMPATIBLE);
+    storePlantedKey(REMOTE_NODE);
+    meshtastic_MeshPacket wire = makeSignedWirePacket(REMOTE_NODE, REMOTE_NODE + 1, 0xC3400034);
+    useFirewall().setNexusFeaturesHex(meshtastic::FEATURE_FORWARD_OPAQUE_TO_PHONE);
+
+    runPipelineIngress(wire);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(1, pipelineRadio->sendCalls, "the mismatch is still relayed");
+    TEST_ASSERT_NULL(pipelineService->getForPhone());
+}
+
 // C5: the packet survives (C4) but the identity claim inside it must not land - the pubkey guard
 // can't tell a signer from an impersonator replaying its (public) key. Only the write is refused.
 void test_N5_unsigned_unicast_nodeinfo_from_signer_does_not_change_name(void)
@@ -3293,6 +3366,9 @@ void setup()
     RUN_TEST(test_C29_signature_failing_our_key_to_or_from_us_is_rejected);
     RUN_TEST(test_C30_only_key_dependent_signature_failures_relay_opaquely);
     RUN_TEST(test_C31_signature_mismatch_on_a_zero_hash_channel_is_not_uplinked_as_pki);
+    RUN_TEST(test_C32_signature_mismatch_the_firewall_drops_is_not_relayed);
+    RUN_TEST(test_C33_firewalled_sender_is_not_answered);
+    RUN_TEST(test_C34_signature_mismatch_is_not_forwarded_to_the_phone);
     printf("\n=== Group N: NodeInfoModule authentication ===\n");
     RUN_TEST(test_N1_unsigned_nodeinfo_from_signer_dropped);
     RUN_TEST(test_N2_signed_nodeinfo_from_signer_not_dropped);

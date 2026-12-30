@@ -997,7 +997,10 @@ RoutingAuthVerdict passesRoutingAuthGate(meshtastic_MeshPacket *p)
     if (state == DecodeState::DECODE_SIGNATURE_MISMATCH) {
         // Our key may be a planted one, so relay as opaque for nodes holding the right key; deliver nothing.
         // To or from us it stays rejected, keeping forged senders off the ACK path, as does a blocked event coordinate.
-        if (!isToUs(p) && !isFromUs(p) && !isBlockedEventCoordinatePacket(&authCandidate))
+        // MESHTACORE: the opaque path only runs the private rules, so the decoded-packet ones are asked here.
+        if (!isToUs(p) && !isFromUs(p) && !isBlockedEventCoordinatePacket(&authCandidate) &&
+            !(meshtastic::nexusModule && !meshtastic::nexusModule->skip_skip_handle &&
+              meshtastic::nexusModule->firewallDropsPacket(authCandidate)))
             return RoutingAuthVerdict::SIGNATURE_MISMATCH_RELAY_ONLY;
         LOG_WARN("Packet rejected by signature policy");
         return RoutingAuthVerdict::REJECT;
@@ -2093,8 +2096,11 @@ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
     }
     if (authVerdict == RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY || authVerdict == RoutingAuthVerdict::NAK_NO_CHANNEL) {
         // Answered here because sniffReceived() never sees a frame the gate rejects.
-        nakUndecodable(p, authVerdict == RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY ? meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY
-                                                                                : meshtastic_Routing_Error_NO_CHANNEL);
+        // MESHTACORE: a sender the firewall drops gets no reply
+        if (!(meshtastic::nexusModule && !meshtastic::nexusModule->skip_skip_handle &&
+              meshtastic::nexusModule->shouldDropPrivate(*p)))
+            nakUndecodable(p, authVerdict == RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY ? meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY
+                                                                                    : meshtastic_Routing_Error_NO_CHANNEL);
         packetPool.release(p);
         return;
     }
@@ -2144,7 +2150,8 @@ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
         // CLIENT_MUTE / ROLE-suppressed nodes still forward to phone, they
         // just don't relay). allocCopy because p is freed on the early return
         // below and handleFromRadio expects a packet the queue owns.
-        if (meshtastic::nexusModule && service) {
+        // A frame that failed signature verification is relayed only, never delivered
+        if (authVerdict == RoutingAuthVerdict::OPAQUE_RELAY_ONLY && meshtastic::nexusModule && service) {
             uint64_t feats = meshtastic::nexusModule->getNexusFeaturesHex();
             bool shouldForward = false;
             bool foreignPki = meshtastic::nexusModule->looksLikeForeignPKI(*p);

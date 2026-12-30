@@ -67,6 +67,10 @@ def compare_tables(base_root, base_config, head_root, head_config):
         old, new = base[env], head[env]
         if not new or layout(base_root, old) != layout(head_root, new):
             changed[env] = f"{old} -> {new}"
+    for env in base:
+        # Leaving the board's default table moves partitions too
+        if env in head and not base[env] and head[env]:
+            changed[env] = f"board default -> {head[env]}"
     return changed
 
 
