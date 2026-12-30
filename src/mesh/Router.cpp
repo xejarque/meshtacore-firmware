@@ -86,7 +86,7 @@ Allocator<meshtastic_MeshPacket> &packetPool = staticPool;
 
 static uint8_t bytes[MAX_LORA_PAYLOAD_LEN + 1] __attribute__((__aligned__));
 
-static ChannelIndex getEffectiveChannelIndex(const meshtastic_MeshPacket *p)
+ChannelIndex getEffectiveChannelIndex(const meshtastic_MeshPacket *p)
 {
     ChannelIndex chIndex = p->channel;
     if (nodeDB && isFromUs(p) && !chIndex && !p->pki_encrypted && !isBroadcast(p->to)) {
@@ -512,6 +512,22 @@ void Router::sendAckNak(meshtastic_Routing_Error err, NodeNum to, PacketId idFro
     routingModule->sendAckNak(err, to, idFrom, chIndex, hopLimit, ackWantsAck, relaySource);
 }
 
+void Router::nakUndecodable(const meshtastic_MeshPacket *p, meshtastic_Routing_Error err)
+{
+    for (const auto &answered : undecodableAnswered) {
+        if (answered.from == p->from && answered.id == p->id)
+            return; // a later copy of a frame already answered
+    }
+    undecodableAnswered[undecodableAnswerNext] = {p->from, p->id};
+    undecodableAnswerNext = (undecodableAnswerNext + 1) % undecodableAnswerCapacity;
+
+    if (err == meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY)
+        LOG_INFO("PKI packet from unknown node, send PKI_UNKNOWN_PUBKEY");
+    else
+        LOG_INFO("PKI packet from 0x%08x does not decrypt with the key we hold, send NO_CHANNEL", p->from);
+    sendAckNak(err, getFrom(p), p->id, channels.getPrimaryIndex(), routingModule->getHopLimitForResponse(*p));
+}
+
 void Router::abortSendAndNak(meshtastic_Routing_Error err, meshtastic_MeshPacket *p)
 {
     LOG_ERROR("Error=%d, return NAK and drop packet", err);
@@ -853,8 +869,18 @@ static bool signedNodeInfoConsistent(const meshtastic_MeshPacket *p, const uint8
     return memcmp(user.public_key.bytes, signerKey, 32) == 0 && crc32Buffer(user.public_key.bytes, 32) == p->from;
 }
 
-bool checkXeddsaReceivePolicy(meshtastic_MeshPacket *p)
+// A drop that turns on the key we hold, or the one a NodeInfo claims: a relay may still pass the packet on.
+static bool rejectSignatureMismatch(bool *keyMismatch)
 {
+    if (keyMismatch)
+        *keyMismatch = true;
+    return false;
+}
+
+bool checkXeddsaReceivePolicy(meshtastic_MeshPacket *p, bool *keyMismatch)
+{
+    if (keyMismatch)
+        *keyMismatch = false;
     // An AES-CCM channel overrides the policy: its tag authenticates every packet, so Strict does not
     // apply there. A bad signature still drops the packet in every mode.
     const bool strict = config.security.packet_signature_policy ==
@@ -878,7 +904,7 @@ bool checkXeddsaReceivePolicy(meshtastic_MeshPacket *p)
             if (p->xeddsa_signed && !signedNodeInfoConsistent(p, senderKey.bytes)) {
                 LOG_WARN("Signed NodeInfo from 0x%08x claims a key that did not sign it, drop", p->from);
                 p->xeddsa_signed = false;
-                return false;
+                return rejectSignatureMismatch(keyMismatch);
             }
             if (p->xeddsa_signed) {
                 // Learn this node as a signer, so Balanced and Strict refuse its unsigned identity updates.
@@ -892,13 +918,13 @@ bool checkXeddsaReceivePolicy(meshtastic_MeshPacket *p)
                 LOG_TRACE("Verified XEdDSA signature from 0x%08x", p->from);
             } else {
                 LOG_WARN("XEdDSA signature verify failed from 0x%08x, drop", p->from);
-                return false;
+                return rejectSignatureMismatch(keyMismatch);
             }
         } else {
             const auto bootstrap = verifyFirstContactNodeInfo(p);
             if (bootstrap == NodeInfoBootstrapResult::INVALID) {
                 LOG_WARN("Invalid first-contact XEdDSA NodeInfo from 0x%08x, drop", p->from);
-                return false;
+                return rejectSignatureMismatch(keyMismatch);
             }
             if (bootstrap == NodeInfoBootstrapResult::VERIFIED)
                 return true;
@@ -968,6 +994,17 @@ RoutingAuthVerdict passesRoutingAuthGate(meshtastic_MeshPacket *p)
         LOG_WARN("Packet rejected by signature policy");
         return RoutingAuthVerdict::REJECT;
     }
+    if (state == DecodeState::DECODE_SIGNATURE_MISMATCH) {
+        // Our key may be a planted one, so relay as opaque for nodes holding the right key; deliver nothing.
+        // To or from us it stays rejected, keeping forged senders off the ACK path, as does a blocked event coordinate.
+        // MESHTACORE: the opaque path only runs the private rules, so the decoded-packet ones are asked here.
+        if (!isToUs(p) && !isFromUs(p) && !isBlockedEventCoordinatePacket(&authCandidate) &&
+            !(meshtastic::nexusModule && !meshtastic::nexusModule->skip_skip_handle &&
+              meshtastic::nexusModule->firewallDropsPacket(authCandidate)))
+            return RoutingAuthVerdict::SIGNATURE_MISMATCH_RELAY_ONLY;
+        LOG_WARN("Packet rejected by signature policy");
+        return RoutingAuthVerdict::REJECT;
+    }
     if (state == DecodeState::DECODE_FATAL) {
         LOG_WARN("Fatal decode error, drop packet");
         return RoutingAuthVerdict::REJECT;
@@ -979,6 +1016,14 @@ RoutingAuthVerdict passesRoutingAuthGate(meshtastic_MeshPacket *p)
             LOG_WARN("Decryptable packet failed decoding, relay opaquely");
             return RoutingAuthVerdict::OPAQUE_RELAY_ONLY;
         }
+        // The sender's key is missing rather than wrong: no retransmission can decode before it sends a NodeInfo, so it is
+        // told.
+        if (wantsUnknownPublicKeyAnswer(p))
+            return RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY;
+        // A key we hold that does not decrypt is stale on one side. No retransmission decodes either, so the sender is
+        // told instead of retrying until it gives up.
+        if (wantsStaleKeyAnswer(p))
+            return RoutingAuthVerdict::NAK_NO_CHANNEL;
         LOG_WARN("Decryptable packet failed decoding, drop");
         return RoutingAuthVerdict::REJECT;
     }
@@ -1250,8 +1295,9 @@ DecodeState perhapsDecode(meshtastic_MeshPacket *p)
 
 #if !(MESHTASTIC_EXCLUDE_PKI) && !(MESHTASTIC_EXCLUDE_XEDDSA)
         // Run before merging local-only bitfield state into the decoded Data.
-        if (!checkXeddsaReceivePolicy(p))
-            return DecodeState::DECODE_POLICY_REJECT;
+        bool keyMismatch = false;
+        if (!checkXeddsaReceivePolicy(p, &keyMismatch))
+            return keyMismatch ? DecodeState::DECODE_SIGNATURE_MISMATCH : DecodeState::DECODE_POLICY_REJECT;
 #endif
 
         if (p->decoded.has_bitfield)
@@ -1336,6 +1382,57 @@ static bool signedDataFits(meshtastic_Data *d)
 #endif
 
 #if !(MESHTASTIC_EXCLUDE_PKI)
+/** An encrypted unicast to us on channel 0, large enough to be PKI: the frames the decryptor tries the sender's key on. */
+static bool isPkiToUs(const meshtastic_MeshPacket *p)
+{
+    return p->which_payload_variant == meshtastic_MeshPacket_encrypted_tag && p->channel == 0 && isToUs(p) && !isFromUs(p) &&
+           !isBroadcast(p->to) && p->encrypted.size > MESHTASTIC_PKC_OVERHEAD;
+}
+
+/** The decryptor's own lookup (hot, warm and key-proven cold tier). */
+static bool holdKeyForDecrypt(NodeNum n)
+{
+    meshtastic_NodeInfoLite_public_key_t key = {0, {0}};
+    return nodeDB->copyPublicKeyForDecrypt(n, key);
+}
+#endif
+
+bool isPkiFromUnknownKey(const meshtastic_MeshPacket *p)
+{
+#if !(MESHTASTIC_EXCLUDE_PKI)
+    return isPkiToUs(p) && !holdKeyForDecrypt(p->from);
+#else
+    return false;
+#endif
+}
+
+bool wantsUnknownPublicKeyAnswer(const meshtastic_MeshPacket *p)
+{
+    if (!p->want_ack || !isPkiFromUnknownKey(p))
+        return false; // nobody is waiting for the answer
+    // RoutingModule::handleReceivedProtobuf() screened frames before sniffReceived() answered one; the gate answers earlier.
+    return !(owner.is_licensed && nodeDB->getLicenseStatus(p->from) == UserLicenseStatus::NotLicensed);
+}
+
+bool wantsStaleKeyAnswer(const meshtastic_MeshPacket *p)
+{
+#if !(MESHTASTIC_EXCLUDE_PKI)
+    // A licensed node tries no PKI, so a key it holds was never tested and cannot be called stale.
+    return p->want_ack && !owner.is_licensed && isPkiToUs(p) && holdKeyForDecrypt(p->from);
+#else
+    return false;
+#endif
+}
+
+#if !(MESHTASTIC_EXCLUDE_PKI)
+// Serial and remote hardware accept only packets on their named channel, which a PKC packet (channel 0 on receipt) is not
+static bool isChannelBoundModulePacket(const meshtastic_MeshPacket *p, ChannelIndex chIndex)
+{
+    const char *name = channels.getName(chIndex);
+    return (p->decoded.portnum == meshtastic_PortNum_SERIAL_APP && strcasecmp(name, Channels::serialChannel) == 0) ||
+           (p->decoded.portnum == meshtastic_PortNum_REMOTE_HARDWARE_APP && strcasecmp(name, Channels::gpioChannel) == 0);
+}
+
 bool wouldEncryptWithPKC(const meshtastic_MeshPacket *p, ChannelIndex chIndex, bool haveDestKey)
 {
     // First, only PKC encrypt packets we are originating
@@ -1346,9 +1443,8 @@ bool wouldEncryptWithPKC(const meshtastic_MeshPacket *p, ChannelIndex chIndex, b
 #endif
            // Don't use PKC with Ham mode
            !owner.is_licensed &&
-           // Don't use PKC on 'serial' or 'gpio' channels unless explicitly requested
-           !(p->pki_encrypted != true && (strcasecmp(channels.getName(chIndex), Channels::serialChannel) == 0 ||
-                                          strcasecmp(channels.getName(chIndex), Channels::gpioChannel) == 0)) &&
+           // Serial on 'serial' and remote hardware on 'gpio' skip PKC unless explicitly requested
+           !(p->pki_encrypted != true && isChannelBoundModulePacket(p, chIndex)) &&
            // Check for valid keys and single node destination
            config.security.private_key.size == 32 && !isBroadcast(p->to) &&
            // Some portnums either make no sense to send with PKC
@@ -1714,9 +1810,9 @@ void Router::dispatchReceived(meshtastic_MeshPacket *p, RxSource src)
     // Take those raw bytes and convert them back into a well structured protobuf we can understand
     auto decodedState = perhapsDecode(p);
     if (decodedState == DecodeState::DECODE_FATAL || decodedState == DecodeState::DECODE_POLICY_REJECT ||
-        decodedState == DecodeState::DECODE_FAILURE) {
+        decodedState == DecodeState::DECODE_SIGNATURE_MISMATCH || decodedState == DecodeState::DECODE_FAILURE) {
         // Fatal decoding error, we can't do anything with this packet
-        LOG_WARN(decodedState == DecodeState::DECODE_POLICY_REJECT
+        LOG_WARN(decodedState == DecodeState::DECODE_POLICY_REJECT || decodedState == DecodeState::DECODE_SIGNATURE_MISMATCH
                      ? "Packet rejected by signature policy"
                      : (decodedState == DecodeState::DECODE_FATAL ? "Fatal decode error, drop packet"
                                                                   : "Decryptable packet failed decoding, drop"));
@@ -1998,7 +2094,18 @@ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
         packetPool.release(p);
         return;
     }
-    if (authVerdict == RoutingAuthVerdict::OPAQUE_RELAY_ONLY) {
+    if (authVerdict == RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY || authVerdict == RoutingAuthVerdict::NAK_NO_CHANNEL) {
+        // Answered here because sniffReceived() never sees a frame the gate rejects.
+        // MESHTACORE: a sender the firewall drops gets no reply
+        if (!(meshtastic::nexusModule && !meshtastic::nexusModule->skip_skip_handle &&
+              meshtastic::nexusModule->shouldDropPrivate(*p)))
+            nakUndecodable(p, authVerdict == RoutingAuthVerdict::NAK_UNKNOWN_PUBKEY ? meshtastic_Routing_Error_PKI_UNKNOWN_PUBKEY
+                                                                                    : meshtastic_Routing_Error_NO_CHANNEL);
+        packetPool.release(p);
+        return;
+    }
+    if (authVerdict == RoutingAuthVerdict::OPAQUE_RELAY_ONLY ||
+        authVerdict == RoutingAuthVerdict::SIGNATURE_MISMATCH_RELAY_ONLY) {
         // A packet we originated but cannot decrypt (a PKI DM we sent, overheard being rebroadcast)
         // is opaque to us and would otherwise skip shouldFilterReceived entirely, so the implicit
         // ACK that marks a DM "Delivered to mesh" never fires. The ACK is header-only (from/id), so
@@ -2043,7 +2150,8 @@ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
         // CLIENT_MUTE / ROLE-suppressed nodes still forward to phone, they
         // just don't relay). allocCopy because p is freed on the early return
         // below and handleFromRadio expects a packet the queue owns.
-        if (meshtastic::nexusModule && service) {
+        // A frame that failed signature verification is relayed only, never delivered
+        if (authVerdict == RoutingAuthVerdict::OPAQUE_RELAY_ONLY && meshtastic::nexusModule && service) {
             uint64_t feats = meshtastic::nexusModule->getNexusFeaturesHex();
             bool shouldForward = false;
             bool foreignPki = meshtastic::nexusModule->looksLikeForeignPKI(*p);
@@ -2071,7 +2179,8 @@ void Router::perhapsHandleReceived(meshtastic_MeshPacket *p)
         }
 
         relayOpaquePacket(p);
-        perhapsUplinkOpaquePki(p);
+        if (authVerdict == RoutingAuthVerdict::OPAQUE_RELAY_ONLY)
+            perhapsUplinkOpaquePki(p);
         packetPool.release(p);
         return;
     }

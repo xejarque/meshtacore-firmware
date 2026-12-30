@@ -21,6 +21,7 @@
 #include <nrfx_wdt.h>
 #include <stdio.h>
 // #include <Adafruit_USBD_Device.h>
+#include "FSCommon.h"
 #include "HardwareRNG.h"
 #include "NodeDB.h"
 #include "Power.h"
@@ -485,22 +486,42 @@ void nrf52DescribeResetLog(char *out, size_t outLen)
 namespace
 {
 constexpr uint8_t NRF52_MAGIC_LFS_IS_CORRUPT = 0xF5;
-constexpr uint32_t MULTIPLE_CORRUPTION_DELAY_MILLIS = 20 * 60 * 1000;
-// When the last format happened, not when the next one is due: measuring forward from the event
-// bounds the pause below by the constant, where a stored deadline could hand delay() any value.
-// Armed separately because preFSBegin() runs in the first millisecond of boot, so a zero timestamp
-// is a legitimate value here, not an "unset" marker.
-static uint32_t last_format_ms = 0;
-static bool formatted_this_boot = false;
+// preFSBegin() formatted: the node starts from defaults. The format time itself is kept by FSCommon.
+static bool formatted_at_boot = false;
 
 // Report the critical error from loop(), giving a chance for the screen to be initialized first.
 inline void reportLittleFSCorruptionOnce()
 {
-    static bool report_corruption = formatted_this_boot;
+    static bool report_corruption = formatted_at_boot;
     if (report_corruption) {
         report_corruption = false;
         RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_FLASH_CORRUPTION_UNRECOVERABLE);
     }
+}
+
+// Format and write the settings back from RAM, so they survive instead of resetting to defaults. At boot this runs
+// after NodeDB has loaded whatever was still readable.
+inline void repairLittleFSIfCorrupt()
+{
+    if (!fsCorruptionReported() || !nodeDB)
+        return;
+    const NodeDB::FormatBlock block = nodeDB->formatBlock();
+    // These clear on their own, and this runs every loop: wait quietly.
+    if (block == NodeDB::FormatBlock::LOW_POWER || block == NodeDB::FormatBlock::FILE_TRANSFER ||
+        block == NodeDB::FormatBlock::SETTINGS_LOADING)
+        return;
+    static bool reportedRefusal = false;
+    if (block != NodeDB::FormatBlock::NONE) {
+        if (!reportedRefusal) {
+            reportedRefusal = true;
+            nodeDB->formatAndResave(); // Refuses, logging why and recording the critical error
+        }
+        return;
+    }
+    reportedRefusal = false; // A refusal after this repair reports again
+    LOG_WARN("LittleFS corruption detected, formatting and resaving settings");
+    if (nodeDB->formatAndResave())
+        LOG_INFO("LittleFS format complete; settings resaved");
 }
 } // namespace
 
@@ -511,9 +532,8 @@ void preFSBegin()
     if (!(NRF_POWER->RESETREAS == 0 && NRF_POWER->GPREGRET == NRF52_MAGIC_LFS_IS_CORRUPT))
         return;
     NRF_POWER->GPREGRET = 0;
-    // unset-sentinel-ok: formatted_this_boot carries the armed state, so 0 is a legal stamp
-    last_format_ms = Time::getMillis();
-    formatted_this_boot = true;
+    fsNoteFormat();
+    formatted_at_boot = true;
     formattedThisBoot = true;
     InternalFS.format();
     LOG_INFO("LittleFS format complete; restoring default settings");
@@ -523,15 +543,12 @@ extern "C" void lfs_assert(const char *reason)
 {
     LOG_ERROR("LittleFS corruption detected: %s", reason);
     noteResetIntent(OUTCOME_LFS, NRF_POWER->EVENTS_POFWARN ? RESET_FLAG_POFWARN : 0);
-    // Test the armed flag first, since elapsed-since-0 is inside the backoff for the first 20
-    // minutes after each wrap.
-    if (formatted_this_boot && Throttle::isWithinTimespanMs(last_format_ms, MULTIPLE_CORRUPTION_DELAY_MILLIS)) {
+    if (fsFormattedRecently()) {
         RECORD_CRITICALERROR(meshtastic_CriticalErrorCode_FLASH_CORRUPTION_UNRECOVERABLE);
         // Same clock Throttle just read, and clamped: the check above and a second, later read
         // can straddle the backoff, which would wrap the remainder into a ~50-day delay().
-        const uint32_t elapsed = Time::getMillis() - last_format_ms;
-        const uint32_t millis_remain =
-            elapsed < MULTIPLE_CORRUPTION_DELAY_MILLIS ? MULTIPLE_CORRUPTION_DELAY_MILLIS - elapsed : 0;
+        const uint32_t elapsed = Time::getMillis() - fsLastFormatMs();
+        const uint32_t millis_remain = elapsed < FS_FORMAT_BACKOFF_MS ? FS_FORMAT_BACKOFF_MS - elapsed : 0;
         LOG_WARN("Pausing %u seconds to avoid wear on flash storage", millis_remain / 1000);
         delay(millis_remain);
     }
@@ -558,6 +575,15 @@ extern "C" void lfs_assert(const char *reason)
     // as some data is retained in RAM which will prevent re-enabling bluetooth stack
     // Google what Nordic has to say about NVIC_* + SoftDevice
     NVIC_SystemReset();
+}
+
+extern "C" void lfs_corrupt_dir_pair(uint32_t pair0, uint32_t pair1)
+{
+    // Pair 0/1 holds the superblock. A blank or damaged one fails the mount, and InternalFS.begin() formats then.
+    if (pair0 <= 1 && pair1 <= 1)
+        return;
+    // LittleFS holds its lock here, so formatting now would deadlock (#5896). repairLittleFSIfCorrupt() formats.
+    fsReportCorruption();
 }
 
 // Defined by the core's InternalFileSystem, completes a pending sd_flash_write()
@@ -609,7 +635,8 @@ void nrf52Loop()
     }
 
     checkSDEvents();
-    reportLittleFSCorruptionOnce();
+    reportLittleFSCorruptionOnce(); // First, so its once-only latch sees only a format from before this loop
+    repairLittleFSIfCorrupt();
 
     variant_nrf52LoopHook(); // Optional variant hook called each nrf52Loop();
 }

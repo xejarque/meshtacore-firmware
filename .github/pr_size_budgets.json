@@ -1,0 +1,15 @@
+{
+  "_comment": [
+    "Size budgets of the boards a pull request builds (meshtacore_pr_tests.yml), in bytes. Separate from",
+    "ram_budgets.json, whose gate fails when a listed env was not built in its own run.",
+    "flash_bytes is the .bin on ESP32 and text + data on nRF52. thinknode_m1 and thinknode_m5-inkhud are",
+    "the two boards with the least room: their flash budget sits just above today's size.",
+    "Raise a budget on purpose, in the pull request that needs the room, and say why."
+  ],
+  "rak4631": { "ram_bytes": 92000, "flash_bytes": 720000 },
+  "tracker-t1000-e": { "ram_bytes": 96000, "flash_bytes": 720000 },
+  "thinknode_m1": { "ram_bytes": 86000, "flash_bytes": 800000 },
+  "gat562_mesh_trial_tracker": { "ram_bytes": 88000, "flash_bytes": 784000 },
+  "heltec-v3": { "ram_bytes": 164000, "flash_bytes": 2400000 },
+  "thinknode_m5-inkhud": { "ram_bytes": 158000, "flash_bytes": 2390000 }
+}

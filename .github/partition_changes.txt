@@ -1,0 +1,2 @@
+# ESP32 envs whose partition table differs from the last release on purpose, one per line.
+# Such an update loses the node's configuration: say it in the release notes, and empty this file after the release.

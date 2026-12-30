@@ -1,6 +1,7 @@
-# Native tests for pull requests to main and develop. The upstream workflows only target develop/master and gate their test
-# jobs to meshtastic/firmware, so this fork file is what runs the suite here. It reuses upstream's test_native.yml.
-# Draft pull requests skip it: the suite runs once the pull request is marked ready for review, and on later pushes.
+# Checks for pull requests to main and develop: native suites, web and script tests, a build of representative boards
+# with size budgets, and ESP32 partition tables against the last release. The upstream workflows only target
+# develop/master and gate their test jobs to meshtastic/firmware, so this fork file is what runs them here.
+# Draft pull requests skip it: it runs once the pull request is marked ready for review, and on later pushes.
 # Converting back to draft cancels the run in progress.
 name: Meshtacore PR tests
 on:
@@ -26,3 +27,122 @@ jobs:
       contents: read
       actions: read
       checks: write
+
+  web-and-scripts:
+    name: Web and scripts
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Web builder tests
+        run: node --test custom_builder_web/tests/*.test.*
+      - name: Script tests
+        run: |
+          python -m unittest discover -s .github/scripts -p 'test_*.py'
+          python bin/test_size_scripts.py
+
+  setup:
+    name: Release and version
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.long }}
+      release: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: echo "long=$(./bin/buildinfo.py long)" >> "$GITHUB_OUTPUT"
+        env:
+          BUILD_LOCATION: local
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  partitions:
+    name: Partition tables
+    needs: setup
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Resolve the boards of this change and of the last release
+        env:
+          TAG: ${{ needs.setup.outputs.release }}
+        run: |
+          pip install "platformio==6.2.0"
+          git fetch --depth 1 origin tag "$TAG"
+          mkdir "$RUNNER_TEMP/base"
+          git archive "$TAG" | tar -x -C "$RUNNER_TEMP/base"
+          pio project config --json-output > "$RUNNER_TEMP/head.json"
+          pio project config -d "$RUNNER_TEMP/base" --json-output > "$RUNNER_TEMP/base.json"
+      - name: Compare partition tables
+        run: |
+          python .github/scripts/check_partitions.py tables "$RUNNER_TEMP/base" "$RUNNER_TEMP/base.json" \
+            . "$RUNNER_TEMP/head.json" --allow .github/partition_changes.txt
+
+  # One board per family, plus the two with the least flash to spare. Keep the list in step with .github/pr_size_budgets.json.
+  build:
+    needs: setup
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pio_env: rak4631, platform: nrf52840 }
+          - { pio_env: tracker-t1000-e, platform: nrf52840 }
+          - { pio_env: thinknode_m1, platform: nrf52840 }
+          - { pio_env: gat562_mesh_trial_tracker, platform: nrf52840 }
+          - { pio_env: heltec-v3, platform: esp32s3 }
+          - { pio_env: thinknode_m5-inkhud, platform: esp32s3 }
+    # build_firmware.yml asks for read-all
+    permissions: read-all
+    uses: ./.github/workflows/build_firmware.yml
+    with:
+      version: ${{ needs.setup.outputs.version }}
+      pio_env: ${{ matrix.pio_env }}
+      platform: ${{ matrix.platform }}
+
+  size-budgets:
+    name: Size budgets
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: ./manifests/
+          pattern: manifest-*
+          merge-multiple: true
+      - name: Enforce size budgets
+        run: |
+          python3 bin/collect_sizes.py ./manifests/ ./current-sizes.json
+          python3 bin/size_report.py ./current-sizes.json --budgets .github/pr_size_budgets.json --enforce-budgets |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+      - name: Compare the built partition tables with the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.setup.outputs.release }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.mt.json' --dir ./release-manifests
+          python3 .github/scripts/check_partitions.py manifests ./release-manifests ./manifests \
+            --allow .github/partition_changes.txt
