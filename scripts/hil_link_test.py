@@ -19,14 +19,19 @@ def user_of(iface, num):
 
 
 def introduce(a, b):
-    """A direct message needs the peer's public key: send b's NodeInfo to a and ask for a's back."""
+    """Exchange public keys, which a direct message needs: send b's NodeInfo to a and ask for a's back."""
     num_a, num_b = a.myInfo.my_node_num, b.myInfo.my_node_num
     if user_of(a, num_b).get("publicKey") and user_of(b, num_a).get("publicKey"):
         return
     u = user_of(b, num_b)
     me = mesh_pb2.User(id=u["id"], long_name=u["longName"], short_name=u["shortName"])
     me.public_key = base64.b64decode(u["publicKey"])
-    b.sendData(me, destinationId=num_a, portNum=portnums_pb2.PortNum.NODEINFO_APP, wantResponse=True)
+    b.sendData(
+        me,
+        destinationId=num_a,
+        portNum=portnums_pb2.PortNum.NODEINFO_APP,
+        wantResponse=True,
+    )
     time.sleep(15)
 
 
@@ -35,15 +40,22 @@ def run(src, dst, kind, to, count, gap, tag):
 
     def on_text(packet, interface):
         text = packet.get("decoded", {}).get("text") or ""
-        if interface is dst and f"{tag}-{kind}-" in text:  # a MeshCore text may arrive with a prefix
-            got.setdefault(text[text.index(f"{tag}-{kind}-") :].split()[0], packet.get("rxRssi"))
+        head = f"{tag}-{kind}-"
+        if interface is dst and head in text:  # MeshCore text may carry a prefix
+            key = text[text.index(head) :].split()[0]
+            got.setdefault(key, packet.get("rxRssi"))
 
     pub.subscribe(on_text, "meshtastic.receive.text")
     keys = [f"{tag}-{kind}-{i:03d}" for i in range(1, count + 1)]
     for key in keys:
         # MT: no ACK and no hops, so nothing retries or relays a lost frame (an ACK request restores the hop limit)
         extra = {"wantAck": True} if kind == "MC" else {"wantAck": False, "hopLimit": 0}
-        src.sendData(key.encode(), destinationId=to, portNum=portnums_pb2.PortNum.TEXT_MESSAGE_APP, **extra)
+        src.sendData(
+            key.encode(),
+            destinationId=to,
+            portNum=portnums_pb2.PortNum.TEXT_MESSAGE_APP,
+            **extra,
+        )
         time.sleep(gap)
     time.sleep(10)
     pub.unsubscribe(on_text, "meshtastic.receive.text")
@@ -56,12 +68,29 @@ def run(src, dst, kind, to, count, gap, tag):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--under-test", required=True, help="serial port of the node whose reception is measured")
+    p.add_argument(
+        "--under-test",
+        required=True,
+        help="serial port of the node whose reception is measured",
+    )
     p.add_argument("--peer", required=True, help="serial port of the other node")
-    p.add_argument("--under-test-mc", help="MeshCore contact id of the node under test, as the peer lists it (!4d......)")
-    p.add_argument("--peer-mc", help="MeshCore contact id of the peer, as the node under test lists it")
-    p.add_argument("--count", type=int, default=30, help="messages per protocol towards the node under test")
-    p.add_argument("--back", type=int, default=12, help="messages per protocol back to the peer")
+    p.add_argument(
+        "--under-test-mc",
+        help="MeshCore contact id of the node under test, as the peer lists it (!4d......)",
+    )
+    p.add_argument(
+        "--peer-mc",
+        help="MeshCore contact id of the peer, as the node under test lists it",
+    )
+    p.add_argument(
+        "--count",
+        type=int,
+        default=30,
+        help="messages per protocol towards the node under test",
+    )
+    p.add_argument(
+        "--back", type=int, default=12, help="messages per protocol back to the peer"
+    )
     p.add_argument("--gap", type=float, default=8, help="seconds between messages")
     args = p.parse_args()
 
@@ -74,7 +103,9 @@ def main():
     if args.peer_mc or args.under_test_mc:
         # MeshCore contacts are saved at most once an hour, so a rebooted node may not know the other one
         for node in (dut, peer):
-            node.sendText("/mtcl MESHCORE ADVERT NOW", destinationId=node.myInfo.my_node_num)
+            node.sendText(
+                "/mtcl MESHCORE ADVERT NOW", destinationId=node.myInfo.my_node_num
+            )
             time.sleep(15)
 
     tag = f"HIL{int(time.time()) % 100000}"
@@ -86,9 +117,13 @@ def main():
         if count <= 0:
             continue
         print(title)
-        results.append(run(src, dst, "MT", dst.myInfo.my_node_num, count, args.gap, tag))
+        results.append(
+            run(src, dst, "MT", dst.myInfo.my_node_num, count, args.gap, tag)
+        )
         if mc:
-            results.append(run(src, dst, "MC", int(mc.lstrip("!"), 16), count, args.gap, tag))
+            results.append(
+                run(src, dst, "MC", int(mc.lstrip("!"), 16), count, args.gap, tag)
+            )
         tag += "b"
     dut.close()
     peer.close()
